@@ -229,6 +229,15 @@ impl Row {
         }
     }
 
+    pub fn steps(&self, band: &str, param: &str) -> &'static [&'static str] {
+        match self {
+            Row::Midi(_) => MidiRow::steps(band, param),
+            Row::Core(_) => Params::steps(band, param),
+            Row::Effect(slot) => slot.params.steps(band, param),
+            Row::Bus(_) => &[],
+        }
+    }
+
     pub fn set_travel(&mut self, band: &str, param: &str, travel: f64) -> bool {
         match self {
             Row::Midi(midi) => midi.set_travel(band, param, travel),

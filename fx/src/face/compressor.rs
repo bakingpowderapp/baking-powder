@@ -6,7 +6,7 @@ pub(crate) const CELLS: [Cell<Compressor>; 19] = [
     desc(wide(switch(2, 5, &["MAX", "SUM"], "DETECT", "STEREO", flag!(sum)), 3), "SUM sums channels; MAX uses louder channel"),
     desc(wide(toggle(2, 8, "BRANCHING", "DETECT", "BRANCHING", flag!(branching)), 3), "Separate attack and release smoothing; off, ATTACK smooths both"),
     title(1, 11, "LOOKAHEAD"),
-    desc(pick(2, 11, 3, "DETECT", "LOOKAHEAD", choose!(Lookahead::ALL, lookahead), Lookahead::LABELS), "Lookahead"),
+    desc(held(pick(2, 11, 3, "DETECT", "LOOKAHEAD", choose!(Lookahead::ALL, lookahead), Lookahead::LABELS)), "Lookahead"),
     title(3, 2, "COMPRESS"),
     desc(wide(value(Rise, 4, 2, "THRESHOLD", params::compressor::THRESHOLD, Decibels), 3), "Compression threshold"),
     desc(wide(value(Rise, 4, 5, "RATIO", params::compressor::RATIO, Ratio), 3), "Compression ratio"),

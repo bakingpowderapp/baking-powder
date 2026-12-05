@@ -1,4 +1,4 @@
-use super::{GAIN, MIX, SEND, SEND_NAMES, SongNote, Track, VOL, beats};
+use super::{GAIN, MIX, Row, SEND, SEND_NAMES, SongNote, Track, VOL, beats};
 use crate::arp::{Join, MidiRow};
 use sdk::division::Division;
 use sdk::dsp::{sample_hold, square, triangle};
@@ -94,20 +94,47 @@ pub struct Node {
 pub struct Curve {
     pub aim: Aim,
     pub lfo: Option<LfoField>,
+    pub steps: usize,
     pub nodes: Vec<Node>,
 }
 
 impl Curve {
     pub fn at(&self, beat: f64) -> f64 {
-        travel_at(&self.nodes, beat)
+        heard_at(&self.nodes, self.steps, beat)
+    }
+
+    fn set_steps(&mut self, steps: usize) {
+        self.steps = steps;
+        for node in &mut self.nodes {
+            *node = stepped(steps, *node);
+        }
+    }
+
+    fn pin(&mut self, start: i32, end: i32) -> Curve {
+        let pinned = pinned(&self.nodes, self.steps, start, end);
+        let fresh = pinned.iter().filter(|pin| self.nodes.iter().all(|node| node.tick != pin.tick)).copied().collect();
+        self.nodes = pinned;
+        Curve { aim: self.aim.clone(), lfo: self.lfo, steps: self.steps, nodes: fresh }
+    }
+
+    fn unpin(&mut self, tick: i32) {
+        if let Some(held) = self.nodes.iter().position(|node| node.tick == tick)
+            && redundant(&self.nodes, self.steps, held)
+        {
+            self.nodes.remove(held);
+        }
     }
 }
 
-fn curve_at(curves: &mut Vec<Curve>, aim: &Aim, lfo: Option<LfoField>) -> usize {
+pub fn stepped(steps: usize, node: Node) -> Node {
+    if steps == 0 { node } else { Node { travel: param::snapped(steps, f64::from(node.travel)) as f32, bend: 0.0, ..node } }
+}
+
+fn curve_at(curves: &mut Vec<Curve>, aim: &Aim, lfo: Option<LfoField>, steps: usize) -> usize {
     match curves.iter().position(|curve| curve.aim == *aim && curve.lfo == lfo) {
         Some(at) => at,
         None => {
-            curves.push(Curve { aim: aim.clone(), lfo, nodes: Vec::new() });
+            curves.push(Curve { aim: aim.clone(), lfo, steps, nodes: Vec::new() });
             curves.len() - 1
         }
     }
@@ -323,6 +350,14 @@ pub fn travel_at(nodes: &[Node], beat: f64) -> f64 {
     }
 }
 
+pub fn heard_at(nodes: &[Node], steps: usize, beat: f64) -> f64 {
+    if steps == 0 {
+        return travel_at(nodes, beat);
+    }
+    let after = nodes.partition_point(|node| beats(node.tick) <= beat);
+    nodes.get(after.saturating_sub(1)).map_or(0.0, |held| f64::from(held.travel))
+}
+
 const STEEPEST: f64 = 32.0;
 const LEAST: f64 = 1e-10;
 const SLACK: f64 = 1e-6;
@@ -345,13 +380,14 @@ fn same_lane(curve: &Curve, other: &Curve) -> bool {
     curve.aim == other.aim && curve.lfo == other.lfo
 }
 
-fn redundant(nodes: &[Node], index: usize) -> bool {
+fn redundant(nodes: &[Node], steps: usize, index: usize) -> bool {
     let node = nodes[index];
     let before = index.checked_sub(1).map(|at| nodes[at]);
     match (before, nodes.get(index + 1).copied()) {
         (None, None) => false,
         (None, Some(next)) => next.travel == node.travel,
         (Some(prev), None) => prev.travel == node.travel,
+        (Some(prev), Some(_)) if steps > 0 => prev.travel == node.travel,
         (Some(prev), Some(next)) => {
             let t = f64::from(node.tick - prev.tick) / f64::from(next.tick - prev.tick);
             prev.bend == 0.0 && node.bend == 0.0 && (f64::from(node.travel) - bow(prev, next, t)).abs() <= SLACK
@@ -390,19 +426,22 @@ fn bend_between(nodes: &[Node], from: Node, to: Node) -> f32 {
     bend_through(f64::from(from.travel), f64::from(to.travel), (knee - a) / (b - a), bow(start, end, knee))
 }
 
-fn cut(nodes: &[Node], at: [i32; 2]) -> Vec<Node> {
-    let fresh = at.into_iter().filter(|tick| *tick >= 0 && nodes.iter().all(|node| node.tick != *tick)).map(|tick| Node { tick, travel: travel_at(nodes, beats(tick)) as f32, bend: 0.0 });
+fn cut(nodes: &[Node], steps: usize, at: [i32; 2]) -> Vec<Node> {
+    let fresh = at.into_iter().filter(|tick| *tick >= 0 && nodes.iter().all(|node| node.tick != *tick)).map(|tick| Node { tick, travel: heard_at(nodes, steps, beats(tick)) as f32, bend: 0.0 });
     let mut cut: Vec<Node> = nodes.iter().copied().chain(fresh).collect();
     cut.sort_by_key(|node| node.tick);
     cut.dedup_by_key(|node| node.tick);
+    if steps > 0 {
+        return cut;
+    }
     for index in 1..cut.len() {
         cut[index - 1].bend = bend_between(nodes, cut[index - 1], cut[index]);
     }
     cut
 }
 
-fn pinned(nodes: &[Node], start: i32, end: i32) -> Vec<Node> {
-    let mut pinned = cut(nodes, [start - 1, end]);
+fn pinned(nodes: &[Node], steps: usize, start: i32, end: i32) -> Vec<Node> {
+    let mut pinned = cut(nodes, steps, [start - 1, end]);
     if let Some(pin) = pinned.iter_mut().find(|node| node.tick == start - 1) {
         pin.bend = nodes.iter().find(|node| node.tick == start - 1).map_or(0.0, |node| node.bend);
     }
@@ -498,15 +537,25 @@ impl Automation {
         self.lfos.retain_mut(|lfo| lfo.aim.remap(&to));
     }
 
-    pub fn set_node(&mut self, aim: &Aim, lfo: Option<LfoField>, node: Node) {
+    pub fn settle_steps(&mut self, rack: &[Row]) {
+        for curve in &mut self.curves {
+            let steps = match (&curve.aim, curve.lfo) {
+                (Aim::Knob { row, band, name }, None) => rack.get(*row).map_or(0, |row| row.steps(band, name).len()),
+                _ => 0,
+            };
+            curve.set_steps(steps);
+        }
+    }
+
+    pub fn set_node(&mut self, aim: &Aim, lfo: Option<LfoField>, steps: usize, node: Node) {
         if lfo.is_none() {
             self.remove_lfo(aim);
         }
-        self.lay_node(aim, lfo, node);
+        self.lay_node(aim, lfo, steps, stepped(steps, node));
     }
 
-    fn lay_node(&mut self, aim: &Aim, lfo: Option<LfoField>, node: Node) {
-        let at = curve_at(&mut self.curves, aim, lfo);
+    fn lay_node(&mut self, aim: &Aim, lfo: Option<LfoField>, steps: usize, node: Node) {
+        let at = curve_at(&mut self.curves, aim, lfo, steps);
         let nodes = &mut self.curves[at].nodes;
         match nodes.iter_mut().find(|held| held.tick == node.tick) {
             Some(held) => *held = node,
@@ -522,7 +571,7 @@ impl Automation {
         let after: Vec<Node> = self.curve(aim).map_or_else(Vec::new, |curve| curve.nodes.iter().filter(|node| node.tick > until).copied().collect());
         self.curves.retain(|curve| curve.aim != *aim);
         self.remove_lfo(aim);
-        self.curves.push(Curve { aim: aim.clone(), lfo: None, nodes: nodes.into_iter().chain(after).collect() });
+        self.curves.push(Curve { aim: aim.clone(), lfo: None, steps: 0, nodes: nodes.into_iter().chain(after).collect() });
     }
 
     pub fn bend_node(&mut self, aim: &Aim, lfo: Option<LfoField>, tick: i32, bend: f32) {
@@ -549,7 +598,7 @@ impl Automation {
         };
         let mut without = curve.nodes.clone();
         let node = without.remove(at);
-        let heard = if without.is_empty() { base } else { travel_at(&without, beats(tick)) as f32 };
+        let heard = if without.is_empty() { base } else { heard_at(&without, curve.steps, beats(tick)) as f32 };
         if heard == node.travel {
             curve.nodes = without;
         }
@@ -557,18 +606,18 @@ impl Automation {
     }
 
     pub fn hold(&mut self, aim: &Aim, tick: i32, travel: f32, next: Option<i32>, base: f32) {
-        let nodes = self.curve(aim).map(|curve| curve.nodes.clone()).unwrap_or_default();
-        let heard = |at: i32| if nodes.is_empty() { base } else { travel_at(&nodes, beats(at)) as f32 };
+        let (steps, nodes) = self.curve(aim).map(|curve| (curve.steps, curve.nodes.clone())).unwrap_or_default();
+        let heard = |at: i32| if nodes.is_empty() { base } else { heard_at(&nodes, steps, beats(at)) as f32 };
         let before = (tick > 0).then(|| (tick - 1, heard(tick - 1)));
         let after = next.map(|next| (next, heard(next)));
         if let Some((next, _)) = after {
             self.clear_curves(&|curve| curve.lfo.is_none() && curve.aim == *aim, tick + 1, next);
         }
-        let steps: Vec<(i32, f32)> = before.into_iter().chain([(tick, travel)]).chain(after.into_iter().flat_map(|(next, kept)| [(next - 1, travel), (next, kept)])).collect();
-        for &(at, travel) in &steps {
-            self.set_node(aim, None, Node { tick: at, travel, bend: 0.0 });
+        let held: Vec<(i32, f32)> = before.into_iter().chain([(tick, travel)]).chain(after.into_iter().flat_map(|(next, kept)| [(next - 1, travel), (next, kept)])).collect();
+        for &(at, travel) in &held {
+            self.set_node(aim, None, steps, Node { tick: at, travel, bend: 0.0 });
         }
-        for &(at, _) in &steps {
+        for &(at, _) in &held {
             self.tidy_node(aim, at, base);
         }
     }
@@ -577,7 +626,7 @@ impl Automation {
         let last = end - 1;
         let (mut curves, mut edges) = (Vec::new(), Vec::new());
         for curve in self.curves.iter().filter(|curve| !curve.nodes.is_empty()) {
-            let cut = cut(&curve.nodes, [start, last]);
+            let cut = cut(&curve.nodes, curve.steps, [start, last]);
             let moved = |node: &Node| Node { tick: node.tick - start, ..*node };
             let held: Vec<Node> = cut.iter().filter(|node| (start..end).contains(&node.tick) && curve.nodes.iter().any(|kept| kept.tick == node.tick)).map(moved).collect();
             if !held.is_empty() {
@@ -592,10 +641,7 @@ impl Automation {
     fn pin_around(&mut self, chosen: &impl Fn(&Curve) -> bool, start: i32, end: i32) -> Vec<Curve> {
         let mut pins = Vec::new();
         for curve in self.curves.iter_mut().filter(|curve| chosen(curve) && curve.nodes.iter().any(|node| node.tick < start || end <= node.tick)) {
-            let pinned = pinned(&curve.nodes, start, end);
-            let fresh = pinned.iter().filter(|pin| curve.nodes.iter().all(|node| node.tick != pin.tick)).copied().collect();
-            pins.push(Curve { aim: curve.aim.clone(), lfo: curve.lfo, nodes: fresh });
-            curve.nodes = pinned;
+            pins.push(curve.pin(start, end));
         }
         pins
     }
@@ -615,30 +661,36 @@ impl Automation {
             };
             let taken = |tick: i32| curves.iter().any(|curve| same_lane(curve, fresh) && curve.nodes.iter().any(|node| node.tick + start == tick));
             for tick in fresh.nodes.iter().map(|node| node.tick + at).filter(|&tick| !taken(tick)) {
-                let nodes = &mut self.curves[index].nodes;
-                if let Some(held) = nodes.iter().position(|node| node.tick == tick)
-                    && redundant(nodes, held)
-                {
-                    nodes.remove(held);
-                }
+                self.curves[index].unpin(tick);
             }
         }
     }
 
     pub fn open(&mut self, at: i32, by: i32) {
-        self.pin_edges(at, at);
+        let pins = self.pin_edges(at, at);
         self.shift(at, by);
+        self.unpin_steps(&pins, |tick| if tick >= at { tick + by } else { tick });
     }
 
     pub fn close(&mut self, start: i32, end: i32) {
-        self.pin_edges(start, end);
+        let pins = self.pin_edges(start, end);
         self.clear_curves(&|_| true, start, end);
         self.shift(end, start - end);
+        self.unpin_steps(&pins, |tick| if tick >= end { tick + start - end } else { tick });
     }
 
-    fn pin_edges(&mut self, start: i32, end: i32) {
-        for curve in self.curves.iter_mut().filter(|curve| curve.nodes.iter().any(|node| node.tick >= start)) {
-            curve.nodes = pinned(&curve.nodes, start, end);
+    fn pin_edges(&mut self, start: i32, end: i32) -> Vec<Curve> {
+        self.curves.iter_mut().filter(|curve| curve.nodes.iter().any(|node| node.tick >= start)).map(|curve| curve.pin(start, end)).collect()
+    }
+
+    fn unpin_steps(&mut self, pins: &[Curve], moved: impl Fn(i32) -> i32) {
+        for pin in pins.iter().filter(|pin| pin.steps > 0) {
+            let Some(curve) = self.curves.iter_mut().find(|curve| same_lane(curve, pin)) else {
+                continue;
+            };
+            for node in &pin.nodes {
+                curve.unpin(moved(node.tick));
+            }
         }
     }
 
@@ -658,7 +710,7 @@ impl Automation {
     pub fn lay_curves(&mut self, curves: &[Curve], at: i32) {
         for curve in curves {
             for node in &curve.nodes {
-                self.lay_node(&curve.aim, curve.lfo, Node { tick: node.tick + at, ..*node });
+                self.lay_node(&curve.aim, curve.lfo, curve.steps, Node { tick: node.tick + at, ..*node });
             }
         }
     }

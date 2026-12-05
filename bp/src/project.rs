@@ -293,6 +293,15 @@ impl Project {
         }
     }
 
+    pub fn settle_steps(&mut self) {
+        for track in &mut self.tracks {
+            track.automation.settle_steps(&track.rack);
+        }
+        for ret in self.returns_mut() {
+            ret.automation.settle_steps(&ret.rack);
+        }
+    }
+
     pub fn add_midi_track(&mut self, at: usize) -> bool {
         self.add_track(at, Track::blank())
     }

@@ -166,12 +166,35 @@ impl App {
         }
     }
 
+    pub(super) fn lane_steps(&self, host: Host, armed: &Armed) -> &'static [&'static str] {
+        match (&armed.aim, armed.lfo) {
+            (Aim::Knob { row, band, name }, None) => self.project.rack(host).get(*row).map(|entry| entry.steps(band, name)).unwrap_or_default(),
+            _ => &[],
+        }
+    }
+
+    pub(super) fn lane_step(&self, host: Host, armed: &Armed) -> Option<usize> {
+        let steps = self.lane_steps(host, armed).len();
+        let Aim::Knob { row, band, name } = &armed.aim else {
+            return None;
+        };
+        if steps == 0 {
+            return None;
+        }
+        let travel = match &self.drag {
+            Some(Drag::Auto { host: owner, armed: held, drag: AutoDrag::Node { travel, .. }, .. }) if *owner == host && held == armed => f64::from(*travel),
+            _ => self.automated_row(host, *row).travel_of(band, name)?,
+        };
+        Some(sdk::param::step_at(steps, travel))
+    }
+
     pub(super) fn node_down(&mut self, host: Host, armed: Armed, slot: usize, x: i32, y: i32, clicks: i32) -> bool {
         if self.project.lock {
             return false;
         }
         let lane = self.lane(self.track_tile(slot));
         let nodes = self.armed_nodes(host, &armed);
+        let steps = self.lane_steps(host, &armed).len();
         if let Some(held) = nodes.iter().copied().filter(|node| (lane.x_of(node.tick) - x).abs() <= AUTO_GRAB).min_by_key(|node| (auto_y(lane, node.travel) - y).abs()) {
             if clicks >= 2 {
                 self.project.automation_mut(host).remove_node(&armed.aim, armed.lfo, held.tick);
@@ -182,6 +205,9 @@ impl App {
             return true;
         }
         if self.shift && self.lane_wave(host, &armed).is_none() {
+            if steps > 0 {
+                return false;
+            }
             self.drag = self.bend_down(host, &armed, lane, (x, y), clicks, &nodes).map(|drag| Drag::Auto { host, armed, slot, drag });
             return true;
         }
@@ -189,16 +215,19 @@ impl App {
         let travel = self.line_travel(host, &armed, &nodes, tick);
         let bend = match nodes.iter().find(|node| node.tick == tick) {
             Some(held) => held.bend,
+            None if steps > 0 => 0.0,
             None => self.split_bow(host, &armed, &nodes, Node { tick, travel, bend: 0.0 }),
         };
-        self.project.automation_mut(host).set_node(&armed.aim, armed.lfo, Node { tick, travel, bend });
+        self.project.automation_mut(host).set_node(&armed.aim, armed.lfo, steps, Node { tick, travel, bend });
         let (lo, hi) = neighbors(&nodes, tick);
         self.drag = Some(Drag::Auto { host, armed, slot, drag: AutoDrag::Node { tick, lo, hi, travel, bend, grab: y - auto_y(lane, travel) } });
         true
     }
 
     fn line_travel(&self, host: Host, armed: &Armed, nodes: &[Node], tick: i32) -> f32 {
-        if nodes.is_empty() { self.base_travel(host, armed).unwrap_or(0.0) as f32 } else { travel_at(nodes, beats(tick)) as f32 }
+        let steps = self.lane_steps(host, armed).len();
+        let travel = if nodes.is_empty() { self.base_travel(host, armed).unwrap_or(0.0) } else { heard_at(nodes, steps, beats(tick)) };
+        sdk::param::snapped(steps, travel) as f32
     }
 
     pub(super) fn split_bow(&mut self, host: Host, armed: &Armed, nodes: &[Node], laid: Node) -> f32 {
@@ -231,14 +260,15 @@ impl App {
         let lane = self.lane(self.track_tile(slot));
         match drag {
             AutoDrag::Node { tick: held, lo, hi, bend, grab, .. } => {
-                let travel = auto_travel(lane, y - grab);
+                let steps = self.lane_steps(host, &armed).len();
+                let travel = sdk::param::snapped(steps, f64::from(auto_travel(lane, y - grab))) as f32;
                 let snapped = lane.snapped(x).max(0);
                 let tick = snapped.clamp(lo, hi);
                 let lanes = self.project.automation_mut(host);
                 if tick != held {
                     lanes.remove_node(&armed.aim, armed.lfo, held);
                 }
-                lanes.set_node(&armed.aim, armed.lfo, Node { tick, travel, bend });
+                lanes.set_node(&armed.aim, armed.lfo, steps, Node { tick, travel, bend });
                 self.drag = Some(Drag::Auto { host, armed, slot, drag: AutoDrag::Node { tick, lo, hi, travel, bend, grab } });
             }
             AutoDrag::Bend { at, travel, y: pressed } => {
@@ -607,7 +637,8 @@ impl App {
             return false;
         }
         let base = self.base_travel(host, armed).unwrap_or(0.0) as f32;
-        let y_at = |px: i32| auto_y(lane, if nodes.is_empty() { base } else { travel_at(&nodes, lane.beats_at(px)) as f32 });
+        let steps = self.lane_steps(host, armed).len();
+        let y_at = |px: i32| auto_y(lane, if nodes.is_empty() { base } else { heard_at(&nodes, steps, lane.beats_at(px)) as f32 });
         (x - AUTO_GRAB..=x + AUTO_GRAB).all(|px| {
             let (a, b) = (y_at(px), y_at(px + 1));
             y + AUTO_GRAB < a.min(b) || y - AUTO_GRAB >= a.max(b) + AUTO_LINE

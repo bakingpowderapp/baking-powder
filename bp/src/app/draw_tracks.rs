@@ -9,6 +9,8 @@ use super::files::ADD_ITEMS;
 pub(super) const AUTO_NODE: i32 = 9;
 pub(super) const AUTO_HALO: i32 = 13;
 const TRACE_STEPS: i32 = 4;
+const STEP_EDGE: i32 = 1;
+const STEP_GAP: i32 = 2;
 const PASTE_TICK: i32 = 8;
 const PASTE_HALO: i32 = 1;
 const STRIP_GAP: i32 = 2;
@@ -29,9 +31,34 @@ fn trace(list: &mut DrawList, lane: Lane, columns: std::ops::Range<i32>, travel:
 }
 
 impl App {
+    fn draw_step_bands(&mut self, host: Host, lane: Lane, armed: &Armed) {
+        let words = self.lane_steps(host, armed);
+        let steps = words.len();
+        if steps == 0 {
+            return;
+        }
+        let edge = |step: usize| auto_y(lane, step as f32 / steps as f32) + AUTO_LINE / 2;
+        for step in 0..=steps {
+            self.list.fill(Rect::new(lane.rect.x, edge(step), lane.rect.w, STEP_EDGE), Tone::Ink50);
+        }
+        let current = self.lane_step(host, armed);
+        let named = if host.track().is_none() { font::width(&return_name(host), TEXT_SCALE) + HEADER_PAD } else { 0 };
+        let x = lane.rect.x + HEADER_PAD + named;
+        let glyph = font::GLYPH_H * face::LABEL_SCALE;
+        let stride = (1..=steps).find(|stride| edge(0) - edge(*stride) >= glyph + STEP_GAP).unwrap_or(steps);
+        let y_of = |step: usize| (edge(step) + edge(step + 1) + STEP_EDGE - glyph) / 2;
+        for step in (0..steps).step_by(stride).filter(|step| current.is_none_or(|current| current.abs_diff(*step) >= stride)) {
+            self.list.text(x, y_of(step), words[step], Tone::Ink50, face::LABEL_SCALE);
+        }
+        if let Some(step) = current {
+            self.list.text(x, y_of(step), words[step], Tone::Ink100, face::LABEL_SCALE);
+        }
+    }
+
     pub(super) fn draw_curve_line(&mut self, host: Host, lane: Lane, armed: &Armed) {
         let rect = lane.rect;
         let (left, right) = (rect.x, rect.x + rect.w);
+        let steps = self.lane_steps(host, armed).len();
         if let Some(lfo) = self.lane_wave(host, armed) {
             if lfo.shape == LfoShape::Drawn {
                 let selected = self.lane_sketch.node.filter(|_| self.sketch_lane.as_ref().is_some_and(|(owner, sketched)| *owner == host && sketched == armed));
@@ -41,11 +68,11 @@ impl App {
             let (curves, notes) = (&self.project.automation(host).curves, self.project.song_notes_of(host));
             let bpm = self.project.bpm;
             let share = self.project.rack(host).get(armed.aim.row_or_top()).map_or(1.0, |row| row.lane_share(&lfo.aim));
-            trace(&mut self.list, lane, left..right, |at| lfo.travel(curves, &notes, at, bpm, share));
+            trace(&mut self.list, lane, left..right, |at| sdk::param::snapped(steps, lfo.travel(curves, &notes, at, bpm, share)));
             return;
         }
         let nodes = self.armed_nodes(host, armed);
-        let flat = nodes.is_empty().then(|| self.base_travel(host, armed).unwrap_or(0.0) as f32);
+        let flat = nodes.is_empty().then(|| sdk::param::snapped(steps, self.base_travel(host, armed).unwrap_or(0.0)) as f32);
         let list = &mut self.list;
         if let Some(travel) = flat {
             list.fill(Rect::new(left, auto_y(lane, travel), rect.w, AUTO_LINE), Tone::Ink100);
@@ -61,6 +88,11 @@ impl App {
         }
         for pair in points.windows(2) {
             let ((x0, y0), (x1, y1)) = (pair[0], pair[1]);
+            if steps > 0 {
+                list.fill(Rect::new(x0, y0, x1 - x0, AUTO_LINE), Tone::Ink100);
+                list.fill(Rect::new(x1 - AUTO_LINE / 2, y0.min(y1), AUTO_LINE, (y0 - y1).abs() + AUTO_LINE), Tone::Ink100);
+                continue;
+            }
             if x1 - x0 <= 1 {
                 list.fill(Rect::new(x0, y0.min(y1), 1, (y0 - y1).abs() + AUTO_LINE), Tone::Ink100);
                 continue;
@@ -334,6 +366,7 @@ impl App {
             list.fill(region_rect(lane, region), Tone::Ink25);
         }
         lane.draw(list);
+        self.draw_step_bands(host, lane, &armed);
         self.draw_curve_line(host, lane, &armed);
         if host.track().is_none() {
             self.list.text(lane.rect.x + HEADER_PAD, lane.rect.y + HEADER_PAD, &return_name(host), Tone::Ink50, TEXT_SCALE);
@@ -350,7 +383,8 @@ impl App {
         let spacing = font::GLYPH_H * TEXT_SCALE + 2;
         let (band, param) = armed.aim.words();
         let field = armed.lfo.map(|field| format!("LFO {}", field.label()));
-        let lines = [Some(band), Some(param), field.as_deref()].into_iter().flatten();
+        let step = self.lane_step(host, &armed).map(|step| self.lane_steps(host, &armed)[step]);
+        let lines = [Some(band), Some(param), field.as_deref().or(step)].into_iter().flatten();
         let clear = tile_clear(tile);
         let glyphs = font::glyphs_in(clear.x - inner.x - HEADER_PAD, TEXT_SCALE);
         for (line, text) in lines.enumerate() {

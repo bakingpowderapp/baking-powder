@@ -1,6 +1,6 @@
 use super::*;
 use crate::json::Json;
-use crate::param::{joined, knobs};
+use crate::param::{Scale, joined, knobs};
 use Format::*;
 use Kind::*;
 
@@ -98,19 +98,23 @@ pub const fn value<P>(kind: Kind, row: i32, column: i32, label: &'static str, pa
 }
 
 pub const fn toggle<P>(row: i32, column: i32, label: &'static str, band: &'static str, param: &'static str, field: Field<P>) -> Cell<P> {
-    Cell { row, column, span: 1, kind: Kind::Toggle, label, named: None, menu: None, param: Param::new(band, param, field, UNIT), format: Format::Percent, options: &[], inert: never, refuses: never, icon: None, tempo: None, desc: "", page: None, pages: 1, held: false, tray: None }
+    Cell { row, column, span: 1, kind: Kind::Toggle, label, named: None, menu: None, param: Param::new(band, param, field, Scale::Steps(&OFF_ON)), format: Format::Percent, options: &[], inert: never, refuses: never, icon: None, tempo: None, desc: "", page: None, pages: 1, held: false, tray: None }
 }
 
 pub const fn switch<P>(row: i32, column: i32, words: &'static [&'static str], band: &'static str, param: &'static str, field: Field<P>) -> Cell<P> {
-    Cell { row, column, span: 1, kind: Kind::Switch, label: "", named: None, menu: None, param: Param::new(band, param, field, linear(0.0, last_word(words))), format: Format::Percent, options: words, inert: never, refuses: never, icon: None, tempo: None, desc: "", page: None, pages: 1, held: false, tray: None }
+    Cell { row, column, span: 1, kind: Kind::Switch, label: "", named: None, menu: None, param: Param::new(band, param, field, Scale::Steps(worded(words))), format: Format::Percent, options: words, inert: never, refuses: never, icon: None, tempo: None, desc: "", page: None, pages: 1, held: false, tray: None }
 }
 
-const fn last_word(words: &[&str]) -> f64 {
-    if words.len() > 1 { (words.len() - 1) as f64 } else { 1.0 }
+const fn worded(words: &'static [&'static str]) -> &'static [&'static str] {
+    if words.len() > 1 { words } else { &OFF_ON }
+}
+
+const fn chosen(options: &'static [&'static str]) -> Scale {
+    if options.len() > 1 { Scale::Steps(options) } else { UNIT }
 }
 
 pub const fn pick<P>(row: i32, column: i32, span: i32, band: &'static str, param: &'static str, field: Field<P>, options: &'static [&'static str]) -> Cell<P> {
-    Cell { row, column, span, kind: Kind::Pick, label: "", named: None, menu: None, param: Param::new(band, param, field, UNIT), format: Format::Integer, options, inert: never, refuses: never, icon: None, tempo: None, desc: "", page: None, pages: 1, held: false, tray: None }
+    Cell { row, column, span, kind: Kind::Pick, label: "", named: None, menu: None, param: Param::new(band, param, field, chosen(options)), format: Format::Integer, options, inert: never, refuses: never, icon: None, tempo: None, desc: "", page: None, pages: 1, held: false, tray: None }
 }
 
 pub const fn button<P>(row: i32, column: i32, label: &'static str, band: &'static str, param: &'static str, act: Act) -> Cell<P> {
@@ -244,12 +248,16 @@ pub const fn flat<P, const N: usize>(parts: &[&[Cell<P>]]) -> [Cell<P>; N] {
 
 pub const EMPTY: [Cell<()>; 0] = [];
 
+fn stepped<P>(cell: &Cell<P>) -> bool {
+    matches!(cell.kind, Toggle | Switch | Pick) && cell.param.scale.steps() > 1
+}
+
 pub fn armable<P>(cell: &Cell<P>) -> bool {
-    !cell.held && matches!(cell.kind, Rise | Centre | Pan | Toggle | Switch)
+    !cell.held && (matches!(cell.kind, Rise | Centre | Pan) || stepped(cell))
 }
 
 fn switching<P>(cell: &Cell<P>) -> bool {
-    !cell.held && matches!(cell.kind, Toggle | Switch)
+    !cell.held && stepped(cell)
 }
 
 pub fn holds<P>(cells: &[Cell<P>], band: &str, param: &str) -> bool {

@@ -85,6 +85,10 @@ impl MidiRow {
         param_of(band, name).map(|param| param.seed)
     }
 
+    pub fn steps(band: &str, name: &str) -> &'static [&'static str] {
+        param_of(band, name).map(|param| param.scale.words()).unwrap_or_default()
+    }
+
     pub fn travel_of(&self, band: &str, name: &str) -> Option<f64> {
         param_of(band, name).map(|param| param.travel_of(self))
     }

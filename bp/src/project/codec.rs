@@ -352,6 +352,7 @@ impl Project {
         project.next_number = project.tracks.iter().filter_map(|track| track.name.strip_prefix(track.kind())?.strip_prefix(' ')?.parse::<u32>().ok()).max().unwrap_or(0).saturating_add(1);
         project.seed();
         project.fit_times();
+        project.settle_steps();
         Some(project)
     }
 
@@ -439,8 +440,23 @@ impl Units {
 
     fn of_lfo(self, field: Option<LfoField>) -> Units {
         match field {
-            Some(field) if field != LfoField::Center => Units::Share,
-            _ => self,
+            Some(LfoField::Center) => self.centred(),
+            Some(LfoField::Amount | LfoField::Phase) => Units::Share,
+            None => self,
+        }
+    }
+
+    fn centred(self) -> Units {
+        match self {
+            Units::Knob(knob) if knob.scale.steps() > 0 => Units::Share,
+            Units::Gain | Units::Share | Units::Knob(_) => self,
+        }
+    }
+
+    fn steps(self, field: Option<LfoField>) -> usize {
+        match (self, field) {
+            (Units::Knob(knob), None) => knob.scale.steps(),
+            _ => 0,
         }
     }
 }
@@ -516,7 +532,7 @@ params!(pub(super) impl LaneLfo (fields, read, document) {
 
 pub(crate) fn lfo_to_json(lfo: &LaneLfo, rows: Rows) -> Option<Json> {
     let mut fields = Fields::new();
-    let units = aim_to_json(&mut fields, &lfo.aim, rows)?;
+    let units = aim_to_json(&mut fields, &lfo.aim, rows)?.centred();
     fields.push("amount", Json::Number(lfo.amount));
     fields.push("center", Json::Number(units.value(lfo.centre)));
     if units.spoken(lfo.centre) != lfo.centre {
@@ -543,7 +559,7 @@ fn lfo_from_json(json: &Json, rows: Landing) -> Option<LaneLfo> {
     let mut lfo = LaneLfo { amount, ..LaneLfo::blank(aim) };
     lfo.read(Some(json));
     lfo.set_audio(lfo.audio);
-    lfo.centre = json.get("center").and_then(Json::as_f64).map_or(lfo.centre, |center| units.position(center, json.get("centerTravel").and_then(Json::as_f64)));
+    lfo.centre = json.get("center").and_then(Json::as_f64).map_or(lfo.centre, |center| units.centred().position(center, json.get("centerTravel").and_then(Json::as_f64)));
     Some(lfo)
 }
 
@@ -701,12 +717,15 @@ pub(crate) fn curve_to_json(curve: &Curve, rows: Rows) -> Option<Json> {
     if let Some(field) = curve.lfo {
         fields.push("lfoParam", Json::String(String::from(field.name())));
     }
-    let units = aimed.of_lfo(curve.lfo);
+    let (units, steps) = (aimed.of_lfo(curve.lfo), aimed.steps(curve.lfo));
     let nodes = curve.nodes.iter().map(|node| {
         let mut fields = Fields::new();
         fields.push("beat", Json::Number(beats(node.tick)));
         let travel = single(node.travel);
         fields.push("value", Json::Number(units.value(travel)));
+        if steps > 0 {
+            return fields.into_json();
+        }
         if units.spoken(travel) as f32 != node.travel {
             fields.push("travel", Json::Number(travel));
         }
@@ -727,7 +746,7 @@ fn curve_from_json(json: &Json, rows: Landing) -> Option<Curve> {
         None => None,
         Some(key) => Some(key.as_str().and_then(LfoField::from_name)?),
     };
-    let units = units.of_lfo(lfo);
+    let (units, steps) = (units.of_lfo(lfo), units.steps(lfo));
     let pairs = json.get("nodes").and_then(Json::as_array)?.iter().filter_map(|node| {
         let beat = match (node.get("beat").and_then(Json::as_f64), node.get("bar").and_then(Json::as_f64)) {
             (Some(beat), _) => beat,
@@ -742,12 +761,12 @@ fn curve_from_json(json: &Json, rows: Landing) -> Option<Curve> {
         };
         let travel = units.position(value, node.get("travel").and_then(Json::as_f64)) as f32;
         let bend = node.get("bend").and_then(Json::as_f64).unwrap_or(0.0) as f32;
-        (0..=LONGEST_TICKS).contains(&tick).then_some(Node { tick, travel, bend: bend.clamp(-1.0, 1.0) })
+        (0..=LONGEST_TICKS).contains(&tick).then_some(stepped(steps, Node { tick, travel, bend: bend.clamp(-1.0, 1.0) }))
     });
     let mut nodes: Vec<Node> = pairs.collect();
     nodes.sort_by_key(|node| node.tick);
     nodes.dedup_by_key(|node| node.tick);
-    (!nodes.is_empty()).then_some(Curve { aim, lfo, nodes })
+    (!nodes.is_empty()).then_some(Curve { aim, lfo, steps, nodes })
 }
 
 pub(crate) fn inside_of(patch: &Params, band: &str, param: &str) -> Vec<(String, &'static str, f64)> {

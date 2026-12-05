@@ -211,6 +211,12 @@ macro_rules! effects {
                 }
             }
 
+            pub fn steps(&self, band: &str, name: &str) -> &'static [&'static str] {
+                match self {
+                    $(Params::$kind(_) => face::param_of::<params::$kind>(params::$module::PARAMS, band, name).map(|param| param.scale.words()).unwrap_or_default(),)+
+                }
+            }
+
             pub fn set_travel(&mut self, band: &str, name: &str, travel: f64) -> bool {
                 match self {
                     $(Params::$kind(p) => match face::param_of::<params::$kind>(params::$module::PARAMS, band, name) {

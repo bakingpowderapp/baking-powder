@@ -9,6 +9,19 @@ pub enum Scale {
     Range,
     Floored { lo: f64, hi: f64 },
     LimiterRelease,
+    Steps(&'static [&'static str]),
+}
+
+pub fn step_at(steps: usize, travel: f64) -> usize {
+    ((travel.clamp(0.0, 1.0) * steps as f64) as usize).min(steps.saturating_sub(1))
+}
+
+pub fn step_travel(steps: usize, step: usize) -> f64 {
+    (step.min(steps.saturating_sub(1)) as f64 + 0.5) / steps.max(1) as f64
+}
+
+pub fn snapped(steps: usize, travel: f64) -> f64 {
+    if steps == 0 { travel } else { step_travel(steps, step_at(steps, travel)) }
 }
 
 impl Scale {
@@ -35,6 +48,7 @@ impl Scale {
                 }
             }
             Scale::LimiterRelease => 1.0 - limiter_release().travel(release_ms(value)),
+            Scale::Steps(words) => step_travel(words.len(), value.round().max(0.0) as usize),
         }
     }
 
@@ -43,6 +57,7 @@ impl Scale {
             Scale::Linear { lo, hi, .. } => hi - lo,
             Scale::Log { lo, hi } => (hi / lo).ln(),
             Scale::Ratio | Scale::Range | Scale::Floored { .. } | Scale::LimiterRelease => 1.0,
+            Scale::Steps(words) => words.len().saturating_sub(1).max(1) as f64,
         }
     }
 
@@ -70,7 +85,23 @@ impl Scale {
                 }
             }
             Scale::LimiterRelease => 6000.0 / limiter_release().value(1.0 - travel),
+            Scale::Steps(words) => step_at(words.len(), travel) as f64,
         })
+    }
+
+    pub fn words(self) -> &'static [&'static str] {
+        match self {
+            Scale::Steps(words) => words,
+            Scale::Linear { .. } | Scale::Log { .. } | Scale::Ratio | Scale::Range | Scale::Floored { .. } | Scale::LimiterRelease => &[],
+        }
+    }
+
+    pub fn steps(self) -> usize {
+        self.words().len()
+    }
+
+    pub fn snapped(self, travel: f64) -> f64 {
+        snapped(self.steps(), travel)
     }
 }
 
@@ -140,6 +171,10 @@ pub const fn log(lo: f64, hi: f64) -> Scale {
 
 pub const fn floored(lo: f64, hi: f64) -> Scale {
     Scale::Floored { lo, hi }
+}
+
+pub const fn steps(words: &'static [&'static str]) -> Scale {
+    Scale::Steps(words)
 }
 
 pub fn position<T: PartialEq>(options: &[T], current: T) -> f64 {
@@ -271,7 +306,7 @@ impl Knob {
 
     pub fn travel(&self, value: f64) -> f64 {
         match [0.0, 1.0].into_iter().find(|end| self.value(*end) == value) {
-            Some(end) => end,
+            Some(end) => self.scale.snapped(end),
             None => self.scale.travel((self.read)(value)),
         }
     }
@@ -280,8 +315,12 @@ impl Knob {
 const PROBES: [f64; 3] = [0.2, 0.5, 0.8];
 
 pub fn lanes(knobs: &[Knob]) -> Json {
-    let paths: Vec<&str> = knobs.iter().map(|knob| knob.path.as_str()).collect();
-    Json::from(format!("the keys a curve or LFO lane may move, by path: {}", paths.join(", ")))
+    let listed = |knob: &Knob| match knob.scale.words() {
+        [] => knob.path.clone(),
+        words => format!("{} ({})", knob.path, words.join("|")),
+    };
+    let paths: Vec<String> = knobs.iter().map(listed).collect();
+    Json::from(format!("the keys a curve or LFO lane may move, by path, a stepped key with its steps in brackets: {}", paths.join(", ")))
 }
 
 pub fn knobs<P: Copy>(params: &[Param<P>], default: P, spell: impl Fn(&P, &P) -> Json) -> Vec<Knob> {

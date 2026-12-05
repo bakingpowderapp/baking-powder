@@ -135,6 +135,7 @@ impl App {
     fn finish_step(&mut self, gesture: Option<f32>) {
         self.project.seed();
         self.project.unloop_gates();
+        self.project.settle_steps();
         self.settle_stock();
         self.settle_roll();
         match gesture {

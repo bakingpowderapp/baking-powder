@@ -14,5 +14,5 @@ pub(crate) const CELLS: [Cell<Gate>; 14] = [
     desc(wide(value(Rise, 6, 5, "HOLD", params::gate::HOLD, Millis), 3), "Hold time below threshold"),
     desc(wide(value(Rise, 6, 8, "RELEASE", params::gate::RELEASE, Millis), 3), "Closing time after HOLD"),
     title(5, 11, "LOOKAHEAD"),
-    desc(pick(6, 11, 3, "GATE", "LOOKAHEAD", choose!(Lookahead::ALL, lookahead), Lookahead::LABELS), "Lookahead"),
+    desc(held(pick(6, 11, 3, "GATE", "LOOKAHEAD", choose!(Lookahead::ALL, lookahead), Lookahead::LABELS)), "Lookahead"),
 ];

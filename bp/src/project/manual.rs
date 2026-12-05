@@ -163,11 +163,11 @@ fn curve() -> Json {
     let mut node = Fields::new();
     node.push("beat", Json::from("number 0 or more: beats from the song's start"));
     node.push("bar", Json::from("number 1 or more in place of beat: bars from the song's start, 16.5 halfway through bar 16"));
-    node.push("value", Json::from("parameter value, overriding the written one; LFO amount/startPhase use 0-1"));
+    node.push("value", Json::from("parameter value, overriding the written one; LFO amount/startPhase use 0-1; a stepped key takes the step counted from 0, as the row's lanes list its steps, the nearest one"));
     node.push("valueDb", Json::from("decibels in place of value on a gain lane, 0 unity"));
-    node.push("travel", Json::from("number 0 to 1: exact control position for value"));
-    node.manual("bend", bounded(0.0, -1.0..=1.0, false), "bows the segment to the next node toward the higher value above 0, the lower below; 1 is steepest");
-    fields.push("nodes", listed("beat order; holds first/last values outside the nodes", node.into_json()));
+    node.push("travel", Json::from("number 0 to 1: exact control position for value; a stepped key needs none"));
+    node.manual("bend", bounded(0.0, -1.0..=1.0, false), "bows the segment to the next node toward the higher value above 0, the lower below; 1 is steepest; a stepped key takes none");
+    fields.push("nodes", listed("beat order; holds first/last values outside the nodes; a stepped key holds each node's step until the next node, then jumps", node.into_json()));
     fields.into_json()
 }
 
@@ -177,7 +177,7 @@ fn lfo() -> Json {
     fields.push("param", Json::from(LANE_PARAM));
     fields.push("send", Json::from(SEND_LANE));
     fields.push("amount", Json::from("number 0 to 1: swing, peak to peak, as a share of the key's range around center: pan 0.35 swings ±0.35, a 0–1 key ±0.175; 0 removes the lane; read with fromBeat and untilBeat samples it"));
-    fields.push("center", Json::from("swing centre, in the key's units"));
+    fields.push("center", Json::from("swing centre, in the key's units; on a stepped key 0 to 1 across its steps"));
     fields.push("centerTravel", Json::from("number 0 to 1: exact control position for center"));
     LaneLfo::document(&LaneLfo::blank(Aim::Gain), &mut fields);
     fields.into_json()

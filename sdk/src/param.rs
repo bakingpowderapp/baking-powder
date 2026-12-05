@@ -173,10 +173,6 @@ pub const fn floored(lo: f64, hi: f64) -> Scale {
     Scale::Floored { lo, hi }
 }
 
-pub const fn steps(words: &'static [&'static str]) -> Scale {
-    Scale::Steps(words)
-}
-
 pub fn position<T: PartialEq>(options: &[T], current: T) -> f64 {
     options.iter().position(|option| *option == current).unwrap_or(0) as f64
 }

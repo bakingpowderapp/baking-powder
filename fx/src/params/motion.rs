@@ -115,7 +115,7 @@ params!(Motion {
     };
     choice slope: FreakSlope = FreakSlope::Linkwitz, "crossoverSlope";
     number output_db = 0.0, "outputDb", -24.0..=12.0;
-    custom bands: [MotionBand; MOTION_BANDS] = [MotionBand::DEFAULT; MOTION_BANDS], "bands", bands_manual(), |p, d, f| if p.bands != d.bands { f.push("bands", Json::Array(p.bands.iter().map(|band| nested(|fields| band.fields(&MotionBand::DEFAULT, fields))).collect())) }, |json, d| {
+    custom bands: [MotionBand; MOTION_BANDS] = [MotionBand::DEFAULT; MOTION_BANDS], "bands", bands_manual(), |p, d, f| if p.bands != d.bands { f.push("bands", Json::Array(p.bands.iter().zip(&d.bands).map(|(band, default)| nested(|fields| band.fields(default, fields))).collect())) }, |json, d| {
         let mut bands = d.bands;
         for (slot, item) in bands.iter_mut().zip(items(json, "bands")) {
             *slot = MotionBand::from_json(Some(item), MotionBand::DEFAULT);

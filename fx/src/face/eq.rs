@@ -38,7 +38,7 @@ macro_rules! eq_band {
             desc(inert(refuses(value(Centre, $n, 3, "GAI", $params.gain, Decibels), |p| !p.bands[$n].shape.has_gain()), |p| !p.bands[$n].on || !p.bands[$n].shape.has_gain()), "Band gain; maximum dynamic gain with DYN"),
             desc(inert(refuses(value(Rise, $n, 4, "Q", $params.q, TwoPlaces), |p| !p.bands[$n].shape.has_q()), |p| !p.bands[$n].on || !p.bands[$n].shape.has_q()), "Band Q"),
             paged(desc(inert(pick($n, 5, 2, $band, "CHANNEL", choose!(Channel::ALL, bands[$n].channel), Channel::LABELS), |p| !p.bands[$n].on), "Stereo, mid or side processing"), 0),
-            desc(unless(toggle($n, 7, "SOL", $band, "SOLO", field!(|p| if p.solo == Some($n) { 1.0 } else { 0.0 }, |p, v| set_solo(p, $n, v))), |p| !p.bands[$n].on), "Solo band input"),
+            desc(held(unless(toggle($n, 7, "SOL", $band, "SOLO", field!(|p| if p.solo == Some($n) { 1.0 } else { 0.0 }, |p, v| set_solo(p, $n, v))), |p| !p.bands[$n].on)), "Solo band input"),
             paged(desc(inert(refuses(toggle($n, 1, "DYN", $band, "DYNAMIC", flag!(bands[$n].dynamic)), |p| !p.bands[$n].shape.has_gain()), |p| !p.bands[$n].on || !p.bands[$n].shape.has_gain()), "Apply gain as the band exceeds its surroundings"), 1),
             paged(desc(inert(value(Rise, $n, 5, "THR", $params.threshold, DecibelsUnsigned), |p| asleep(&p.bands[$n])), "Threshold above surrounding energy; white noise reads 0 dB"), 1),
             paged(desc(inert(value(Rise, $n, 8, "RTO", $params.ratio, Ratio), |p| asleep(&p.bands[$n])), "Ratio above THR; gain capped at GAI"), 1),

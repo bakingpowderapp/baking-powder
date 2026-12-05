@@ -238,7 +238,7 @@ params!(Freak {
     number bias_lfo_depth = 0.0, "biasLfoDepth", 0.0..=Freak::MAX_BIAS;
     number bias_lfo_spread = 0.5, "biasLfoSpread", 0.0..=1.0;
     number bias_lfo_phase = 0.0, "biasLfoStartPhase", 0.0..=1.0;
-    custom bands: [FreakBand; FREAK_BANDS] = [FreakBand::DEFAULT; FREAK_BANDS], "bands", bands_manual(), |p, d, f| if p.bands != d.bands { f.push("bands", Json::Array(p.bands.iter().map(|band| nested(|fields| band.fields(&FreakBand::DEFAULT, fields))).collect())) }, |json, d| {
+    custom bands: [FreakBand; FREAK_BANDS] = [FreakBand::DEFAULT; FREAK_BANDS], "bands", bands_manual(), |p, d, f| if p.bands != d.bands { f.push("bands", Json::Array(p.bands.iter().zip(&d.bands).map(|(band, default)| nested(|fields| band.fields(default, fields))).collect())) }, |json, d| {
         let mut bands = d.bands;
         for (slot, item) in bands.iter_mut().zip(items(json, "bands")) {
             *slot = FreakBand::from_json(Some(item), FreakBand::DEFAULT);

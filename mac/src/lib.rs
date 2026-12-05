@@ -191,10 +191,15 @@ extern "C" fn draw_rect(this: id, _: Sel, _: NSRect) {
     });
 }
 
-pub(crate) fn units_at(view: id, window_point: NSPoint) -> (i32, i32) {
+fn exact_units_at(view: id, window_point: NSPoint) -> (f64, f64) {
     let point: NSPoint = msg!(view, c"convertPoint:fromView:", window_point, nil);
     let lens = lens(view);
-    (lens.units(point.x).floor() as i32, lens.units(point.y).floor() as i32)
+    (lens.units(point.x), lens.units(point.y))
+}
+
+pub(crate) fn units_at(view: id, window_point: NSPoint) -> (i32, i32) {
+    let (x, y) = exact_units_at(view, window_point);
+    (x.floor() as i32, y.floor() as i32)
 }
 
 pub(crate) fn location(view: id, event: id) -> (i32, i32) {
@@ -371,6 +376,15 @@ extern "C" fn mouse_moved(this: id, _: Sel, event: id) {
     deliver(this, Event::Move { x, y });
 }
 
+extern "C" fn mouse_dragged(this: id, _: Sel, event: id) {
+    sync_modifiers(this, event);
+    let (x, y) = exact_units_at(this, msg!(event, c"locationInWindow"));
+    let delta_x: f64 = msg!(event, c"deltaX");
+    let delta_y: f64 = msg!(event, c"deltaY");
+    let lens = lens(this);
+    deliver(this, Event::Drag { x, y, dx: lens.units(delta_x), dy: lens.units(delta_y) });
+}
+
 extern "C" fn mouse_down(this: id, _: Sel, event: id) {
     sync_modifiers(this, event);
     let (x, y) = location(this, event);
@@ -433,10 +447,10 @@ fn view(frame: NSRect) -> id {
         (c"acceptsFirstMouse:", accepts_first_mouse as *const c_void, c"B@:@"),
         (c"drawRect:", draw_rect as *const c_void, c"v@:{CGRect={CGPoint=dd}{CGSize=dd}}"),
         (c"mouseMoved:", mouse_moved as *const c_void, c"v@:@"),
-        (c"mouseDragged:", mouse_moved as *const c_void, c"v@:@"),
+        (c"mouseDragged:", mouse_dragged as *const c_void, c"v@:@"),
         (c"mouseDown:", mouse_down as *const c_void, c"v@:@"),
         (c"rightMouseDown:", right_mouse_down as *const c_void, c"v@:@"),
-        (c"rightMouseDragged:", mouse_moved as *const c_void, c"v@:@"),
+        (c"rightMouseDragged:", mouse_dragged as *const c_void, c"v@:@"),
         (c"otherMouseDown:", other_mouse_down as *const c_void, c"v@:@"),
         (c"mouseUp:", mouse_up as *const c_void, c"v@:@"),
         (c"rightMouseUp:", mouse_up as *const c_void, c"v@:@"),

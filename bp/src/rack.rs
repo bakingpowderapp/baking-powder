@@ -377,6 +377,10 @@ impl Rack {
         self.mix.is_some() || self.level.is_some() || self.grip.is_some() || self.marquee.is_some()
     }
 
+    pub fn by_travel(&self) -> bool {
+        self.mix.is_some() || self.level.is_some()
+    }
+
     pub fn panel_open(&self) -> bool {
         self.panel.is_some()
     }

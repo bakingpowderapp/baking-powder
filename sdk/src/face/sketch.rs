@@ -48,6 +48,10 @@ impl Sketch {
         self.drag.is_some()
     }
 
+    pub fn by_travel(&self) -> bool {
+        matches!(self.drag, Some(Drag::Segment { .. }))
+    }
+
     pub fn down(&mut self, x: i32, y: i32, plot: Rect, drawn: &mut Drawn, shift: bool, clicks: i32) -> bool {
         self.origin = (x, y);
         self.armed = false;

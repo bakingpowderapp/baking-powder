@@ -183,9 +183,10 @@ pub enum Dropped {
     Document,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Event {
     Move { x: i32, y: i32 },
+    Drag { x: f64, y: f64, dx: f64, dy: f64 },
     Down { x: i32, y: i32, clicks: i32 },
     RightDown { x: i32, y: i32 },
     MiddleDown { x: i32, y: i32 },
@@ -414,6 +415,7 @@ pub struct App {
     wave_view: Option<wave::WaveView>,
     rename: Option<keys::Rename>,
     drag: Option<Drag>,
+    reach: (input::Reach, input::Reach),
     monitored: Option<Host>,
     generators: Vec<generator::Generator>,
     soloed: Option<usize>,

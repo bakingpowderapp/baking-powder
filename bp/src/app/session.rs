@@ -65,6 +65,7 @@ impl App {
             wave_view: None,
             rename: None,
             drag: None,
+            reach: Default::default(),
             monitored: None,
             generators: Vec::new(),
             soloed: None,
@@ -368,6 +369,17 @@ impl App {
 
     pub(super) fn dragging(&self) -> bool {
         self.drag.is_some() || self.wave_face.dragging() || self.face.dragging() || self.lfo_face.dragging() || self.picture.dragging() || self.tv.dragging() || self.lane_sketch.dragging() || self.rack.dragging() || self.roll.dragging() || self.ruler.dragging() || self.active_palette().is_some() || self.browser.dragging() || self.lanes.dragging()
+    }
+
+    pub(super) fn by_travel(&self) -> bool {
+        let held = match &self.drag {
+            Some(Drag::Contrast(_) | Drag::ScreenZoom(_) | Drag::Preview(_) | Drag::Buffer(_) | Drag::Tempo(_) | Drag::Zoom(_) | Drag::ZoomAt(_) | Drag::Volume(_) | Drag::Delay(_) | Drag::Master(_) | Drag::Send(_) | Drag::WaveZoom(_) | Drag::WaveZoomAt(_)) => true,
+            Some(Drag::Auto { drag, .. }) => matches!(drag, automation::AutoDrag::Bend { .. }),
+            Some(Drag::Span(drag)) => drag.part == wave::SpanPart::Level,
+            Some(Drag::Fade(drag)) => matches!(drag, wave::FadeDrag::Bend { .. }),
+            Some(Drag::Track(_) | Drag::Clip(_) | Drag::Chord(_) | Drag::Ghost(_) | Drag::Marquee(_) | Drag::Region(_) | Drag::TrackMarquee(_) | Drag::Head | Drag::Select(_)) | None => false,
+        };
+        held || self.face.dragging() || self.lfo_face.dragging() || self.wave_face.dragging() || self.lane_sketch.by_travel() || self.tv.by_travel() || self.picture.by_travel(self.command, self.shift) || self.rack.by_travel() || self.roll.by_travel()
     }
 
     pub(super) fn replace_project(&mut self, project: Project, path: Option<String>) {

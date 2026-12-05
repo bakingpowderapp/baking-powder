@@ -292,6 +292,10 @@ impl Tv {
         self.drag.is_some() || self.sketch.dragging()
     }
 
+    pub fn by_travel(&self) -> bool {
+        self.sketch.by_travel()
+    }
+
     pub fn sketched(&self) -> Option<Shown> {
         self.sketching.filter(|_| self.sketch.dragging())
     }

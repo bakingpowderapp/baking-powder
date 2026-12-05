@@ -124,6 +124,16 @@ impl Picture {
         self.drag.is_some() || self.sketch.dragging()
     }
 
+    pub fn by_travel(&self, command: bool, shift: bool) -> bool {
+        let held = match self.drag {
+            Some(Drag::Gain { .. }) => true,
+            Some(Drag::Handle { .. }) => command,
+            Some(Drag::Crossover { .. }) => shift,
+            Some(Drag::Cut { .. } | Drag::Idle) | None => false,
+        };
+        held || self.sketch.by_travel()
+    }
+
     pub fn down(&mut self, x: i32, y: i32, inner: Rect, slot: &mut Slot, shift: bool, clicks: i32) -> bool {
         self.origin = (x, y);
         self.armed = false;

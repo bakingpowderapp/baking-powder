@@ -426,6 +426,10 @@ impl Roll {
         self.drag.is_some()
     }
 
+    pub fn by_travel(&self) -> bool {
+        matches!(self.drag, Some(Drag::Zoom(_) | Drag::Time(_) | Drag::TimeAt(_) | Drag::Dial { .. }))
+    }
+
     pub fn sounding(&self) -> Option<u8> {
         self.sounding.filter(|_| self.preview)
     }

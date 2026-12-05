@@ -7,24 +7,57 @@ use super::transport::Latch;
 const FEEDBACK_URL: &str = "https://bakingpowder.app/feedback";
 const WHEEL_REST: f32 = 0.5;
 
+const EDGE_PUSH: f64 = 1.5 * settings::ZOOM_DEFAULT as f64;
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct Reach {
+    at: f64,
+    pushed: f64,
+    past_edge: f64,
+}
+
+impl Reach {
+    fn free(at: f64) -> Reach {
+        Reach { at, ..Reach::default() }
+    }
+
+    fn dragged(self, at: f64, travel: f64) -> Reach {
+        if at == self.at { Reach { pushed: self.pushed + travel, ..self } } else { Reach { at, pushed: 0.0, past_edge: self.past_edge() } }
+    }
+
+    fn past_edge(self) -> f64 {
+        if self.pushed.abs() > EDGE_PUSH { self.past_edge + self.pushed } else { self.past_edge }
+    }
+}
+
 impl App {
     pub fn event(&mut self, event: Event) -> bool {
         self.face.name_list(self.track_names(), self.withheld_name());
         self.face.asleep(Act::Flatten, self.flat_refusal());
-        if self.small() && matches!(event, Event::Move { .. } | Event::Down { .. } | Event::RightDown { .. } | Event::MiddleDown { .. } | Event::Up { .. } | Event::Scroll { .. }) {
+        if self.small() && matches!(event, Event::Move { .. } | Event::Drag { .. } | Event::Down { .. } | Event::RightDown { .. } | Event::MiddleDown { .. } | Event::Up { .. } | Event::Scroll { .. }) {
             return false;
         }
-        if !matches!(event, Event::Move { .. } | Event::Leave | Event::Scroll { .. } | Event::Key { repeat: true, .. }) {
+        if !matches!(event, Event::Move { .. } | Event::Drag { .. } | Event::Leave | Event::Scroll { .. } | Event::Key { repeat: true, .. }) {
             self.gesture = None;
         }
         let noticed = matches!(event, Event::Down { .. } | Event::RightDown { .. } | Event::MiddleDown { .. } | Event::Key { .. }) && self.notice.take().is_some();
-        let hovering = matches!(event, Event::Move { .. } | Event::Leave) && !self.dragging();
+        let hovering = matches!(event, Event::Move { .. } | Event::Drag { .. } | Event::Leave) && !self.dragging();
         let zoom = self.zoomed();
         let changed = match event {
             Event::Move { x, y } => self.moved(x, y),
+            Event::Drag { x, y, dx, dy } => {
+                let (x, y) = self.dragged_to(x, y, dx, dy);
+                self.moved(x, y)
+            }
             Event::Leave => self.unhover(),
-            Event::Down { x, y, clicks } => self.press(x, y, clicks),
-            Event::RightDown { x, y } => self.right_press(x, y),
+            Event::Down { x, y, clicks } => {
+                self.point_at(x, y);
+                self.press(x, y, clicks)
+            }
+            Event::RightDown { x, y } => {
+                self.point_at(x, y);
+                self.right_press(x, y)
+            }
             Event::MiddleDown { x, y } => self.middle_press(x, y),
             Event::Up { x, y } => self.release(x, y),
             Event::Scroll { x, y, dx, dy } => self.scroll(x, y, dx, dy),
@@ -64,6 +97,19 @@ impl App {
             }
         }
         noticed | changed
+    }
+
+    fn point_at(&mut self, x: i32, y: i32) {
+        if !self.by_travel() {
+            self.reach = (Reach::free(f64::from(x)), Reach::free(f64::from(y)));
+        }
+    }
+
+    fn dragged_to(&mut self, x: f64, y: f64, dx: f64, dy: f64) -> (i32, i32) {
+        let glass = f64::from(self.zoomed());
+        let (across, down) = if self.by_travel() { (self.reach.0.dragged(x, dx * glass), self.reach.1.dragged(y, dy * glass)) } else { (Reach::free(x), Reach::free(y)) };
+        self.reach = (across, down);
+        ((x + across.past_edge() / glass).floor() as i32, (y + down.past_edge() / glass).floor() as i32)
     }
 
     fn unhover(&mut self) -> bool {

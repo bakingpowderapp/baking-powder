@@ -359,8 +359,8 @@ impl App {
         if self.stock_offered() && self.stock_square().contains(x, y) {
             return Some(Hover::Button(Button::Stock));
         }
-        if self.save_cell().contains(x, y) {
-            return Some(if self.shown().is_some() { Hover::Button(Button::Save) } else { Hover::Nothing });
+        if self.save_cell().contains(x, y) && self.shown().is_some() {
+            return Some(Hover::Button(Button::Save));
         }
         if self.load_cell().contains(x, y) {
             return Some(Hover::Load);
@@ -375,6 +375,9 @@ impl App {
             && self.own_square().contains(x, y)
         {
             return Some(Hover::Button(Button::Show(aside)));
+        }
+        if let Some(hover) = self.audition_hover_at(x, y) {
+            return Some(hover);
         }
         if self.face_rect().contains(x, y) {
             return Some(Hover::Face);

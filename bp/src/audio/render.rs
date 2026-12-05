@@ -19,28 +19,79 @@ pub(super) struct Pour {
     pub(super) origin: f64,
 }
 
+#[derive(Clone, Copy)]
+struct Tail {
+    at: f64,
+    cursor: usize,
+    left: usize,
+}
+
 struct Preview {
     cue: Box<Cue>,
     at: f64,
     played: usize,
     wait: usize,
     cursor: usize,
+    tail: Option<Tail>,
+    sought: Option<f64>,
 }
 
 impl Preview {
     fn new(cue: Box<Cue>, wait: usize) -> Preview {
-        Preview { cue, at: 0.0, played: 0, wait, cursor: 0 }
+        let played = if cue.warp.is_some() { SPLICE } else { 0 };
+        Preview { cue, at: 0.0, played, wait, cursor: 0, tail: None, sought: None }
     }
 
-    fn pour(&mut self, l: &mut [f32], r: &mut [f32], sample_rate: f64, fading: bool, level: f32) {
+    fn seek(&mut self, to: f64) {
+        self.sought = Some(to);
+    }
+
+    fn land(&mut self, to: f64, beat: Option<f64>) {
+        let to = to.clamp(0.0, 1.0);
+        let (at, cursor) = match &self.cue.warp {
+            Some(warp) => {
+                let end = warp.end();
+                let at = match beat {
+                    Some(beat) => {
+                        let phase = self.at % beat;
+                        let most = (((end - phase) / beat).ceil() - 1.0).max(0.0);
+                        ((to * end - phase) / beat).round().clamp(0.0, most) * beat + phase
+                    }
+                    None => to * end,
+                };
+                (at, warp.cursor_at(at))
+            }
+            None => (to * self.cue.wave.frames() as f64, 0),
+        };
+        self.tail = (self.wait == 0 && self.played > 0).then(|| Tail { at: self.at, cursor: self.cursor, left: self.played.min(SPLICE) });
+        (self.at, self.cursor, self.played) = (at, cursor, 0);
+    }
+
+    fn pour(&mut self, l: &mut [f32], r: &mut [f32], sample_rate: f64, pulse: Option<f64>, fading: bool, level: f32) {
         let n = l.len().min(r.len());
+        let step = self.cue.wave.rate / sample_rate;
+        if !fading && self.tail.is_none() && let Some(to) = self.sought.take() {
+            self.land(to, pulse.map(|frames| frames * step));
+        }
         let skip = self.wait.min(n);
         self.wait -= skip;
         let (l, r) = (&mut l[skip..n], &mut r[skip..n]);
-        let step = self.cue.wave.rate / sample_rate;
-        match &self.cue.warp {
-            Some(warp) => Preview::pour_warped(warp, &self.cue.wave, &mut self.at, &mut self.cursor, l, r, step, fading, level),
-            None => Preview::pour_raw(&self.cue.wave, self.cue.once, &mut self.at, &mut self.played, l, r, step, fading, level),
+        let n = l.len();
+        let fall = |i: usize| if fading { (n - i) as f32 / n as f32 } else { 1.0 };
+        let Cue { wave, warp, once } = &*self.cue;
+        if let Some(mut tail) = self.tail.take() {
+            let (reach, left, mut risen) = (tail.left.min(n), tail.left, SPLICE);
+            let ebb = |i: usize| fall(i).min((left - i) as f32 / FADE);
+            match warp {
+                Some(warp) => Preview::pour_warped(warp, wave, &mut tail.at, &mut tail.cursor, &mut risen, &mut l[..reach], &mut r[..reach], step, ebb, level),
+                None => Preview::pour_raw(wave, true, &mut tail.at, &mut risen, &mut l[..reach], &mut r[..reach], step, ebb, level),
+            }
+            tail.left -= reach;
+            self.tail = Some(tail).filter(|tail| tail.left > 0);
+        }
+        match warp {
+            Some(warp) => Preview::pour_warped(warp, wave, &mut self.at, &mut self.cursor, &mut self.played, l, r, step, fall, level),
+            None => Preview::pour_raw(wave, *once, &mut self.at, &mut self.played, l, r, step, fall, level),
         }
     }
 
@@ -51,6 +102,10 @@ impl Preview {
         warp.ratio *= ratio;
         self.at *= ratio;
         self.cursor = warp.cursor_at(self.at);
+        if let Some(tail) = &mut self.tail {
+            tail.at *= ratio;
+            tail.cursor = warp.cursor_at(tail.at);
+        }
         let held = self.wait.saturating_sub(output);
         self.wait = self.wait - held + (held as f64 * ratio).round() as usize;
     }
@@ -63,10 +118,9 @@ impl Preview {
         (frame / self.cue.wave.frames().max(1) as f64).clamp(0.0, 1.0)
     }
 
-    fn pour_raw(wave: &Wave, once: bool, at: &mut f64, played: &mut usize, l: &mut [f32], r: &mut [f32], step: f64, fading: bool, level: f32) {
-        let n = l.len();
+    fn pour_raw(wave: &Wave, once: bool, at: &mut f64, played: &mut usize, l: &mut [f32], r: &mut [f32], step: f64, span: impl Fn(usize) -> f32, level: f32) {
         let frames = wave.frames() as f64;
-        for i in 0..n {
+        for i in 0..l.len() {
             if *at >= frames {
                 if once {
                     return;
@@ -76,8 +130,7 @@ impl Preview {
             }
             let (left, right) = wave.at(*at, step);
             let remaining = ((frames - *at) / step) as f32;
-            let span = if fading { (n - i) as f32 / n as f32 } else { 1.0 };
-            let gain = level * span.min((*played as f32 + 1.0) / FADE).min(remaining / FADE).clamp(0.0, 1.0);
+            let gain = level * span(i).min((*played as f32 + 1.0) / FADE).min(remaining / FADE).clamp(0.0, 1.0);
             l[i] += left * gain;
             r[i] += right * gain;
             *at += step;
@@ -85,18 +138,18 @@ impl Preview {
         }
     }
 
-    fn pour_warped(warp: &Warped, wave: &Wave, at: &mut f64, cursor: &mut usize, l: &mut [f32], r: &mut [f32], step: f64, fading: bool, level: f32) {
-        let n = l.len();
-        for i in 0..n {
+    fn pour_warped(warp: &Warped, wave: &Wave, at: &mut f64, cursor: &mut usize, played: &mut usize, l: &mut [f32], r: &mut [f32], step: f64, span: impl Fn(usize) -> f32, level: f32) {
+        for i in 0..l.len() {
             if *at >= warp.end() {
                 *at -= warp.end();
                 *cursor = 0;
             }
             let (left, right) = warp.sample(wave, *at, step, 1.0, cursor);
-            let gain = level * if fading { (n - i) as f32 / n as f32 } else { 1.0 };
+            let gain = level * span(i).min((*played as f32 + 1.0) / FADE);
             l[i] += left * gain;
             r[i] += right * gain;
             *at += step;
+            *played += 1;
         }
     }
 }
@@ -723,12 +776,13 @@ impl Renderer {
         self.blend(out_l, out_r, n, &d);
         self.table.feed_mixed(&self.table.master, &self.master_rows, &mut self.master_signal_l[..n], &mut self.master_signal_r[..n], &d);
         run_rows(&self.table.master, Host::Master, &mut out_l[..n], &mut out_r[..n], &self.meters, &d, &self.master_rows, &self.table.segments, d.measured);
+        let pulse = self.playing.then_some(frames_per_beat);
         if let Some(mut fading) = self.fading.take() {
-            fading.pour(&mut out_l[..n], &mut out_r[..n], self.sample_rate, true, self.preview_gain);
+            fading.pour(&mut out_l[..n], &mut out_r[..n], self.sample_rate, pulse, true, self.preview_gain);
             self.retire(Displaced::Preview(fading.cue));
         }
         if let Some(preview) = &mut self.preview {
-            preview.pour(&mut out_l[..n], &mut out_r[..n], self.sample_rate, false, self.preview_gain);
+            preview.pour(&mut out_l[..n], &mut out_r[..n], self.sample_rate, pulse, false, self.preview_gain);
         }
         publish(&self.meters.preview_progress, self.preview.as_ref().map_or(f64::NAN, Preview::progress));
         publish(&self.meters.rehearsal_beat, self.rehearsal.as_ref().map_or(f64::NAN, |_| (now - self.rehearsal_began) as f64 / frames_per_beat));

@@ -322,6 +322,10 @@ impl Audio {
         self.link.send(Message::Preview(cue));
     }
 
+    pub fn preview_from(&self, to: f64) {
+        self.link.send(Message::PreviewFrom { to });
+    }
+
     pub fn beats_of(&mut self, wave: &Arc<Wave>) -> Arc<Beats> {
         sync::beats_of(&mut self.beats, wave)
     }

@@ -4,7 +4,9 @@ use super::pool::{Landing, Peek, Score};
 use super::presets::{STOCK_DESC, Site, stocked};
 
 const WAVE_HINT: &str = "Press to hear, double-press for a new audio track";
-const WAVE_PLAYING_HINT: &str = "Press again to stop it; double-press for a new audio track";
+const WAVE_LOADING_HINT: &str = "Press again to stop it; double-press for a new audio track";
+const WAVE_PLAYING_HINT: &str = "Press again to stop it, or the wave to play from there; double-press for a new audio track";
+const WAVE_HELD_HINT: &str = "Press the wave to play from there; press the file again to stop it";
 const MIDI_HINT: &str = "Press to hear through the selected track; double-press for a new MIDI track";
 const MIDI_PLAYING_HINT: &str = "Press again to stop it; double-press for a new MIDI track";
 const TIMES_HINT: &str = "Press for 2, 3 or 4 of this row; drag to move it";
@@ -13,8 +15,14 @@ const SCORE_ROWS: i32 = 7;
 const SCORE_ROW_H: f32 = 6.0;
 const NOTE_GAP: i32 = 1;
 const PLAYHEAD_HALO: i32 = 1;
+const SKIP_LINE_W: i32 = 1;
+const SKIP_H: i32 = 9;
+const SKIP_TIP_W: i32 = (SKIP_H + 1) / 2;
+const SKIP_BAR_W: i32 = 2;
+const SKIP_GAP: i32 = 1;
+const SKIP_PAD: i32 = 2;
 
-fn draw_overview(list: &mut DrawList, area: Rect, wave: &Wave, progress: Option<f64>) {
+fn draw_overview(list: &mut DrawList, area: Rect, wave: &Wave, progress: Option<f64>, skip: Option<i32>) {
     let half = area.h / 2;
     let middle = area.y + half;
     list.fill(Rect::new(area.x, middle, area.w, 1), Tone::Ink25);
@@ -31,6 +39,24 @@ fn draw_overview(list: &mut DrawList, area: Rect, wave: &Wave, progress: Option<
     if let Some(progress) = progress {
         draw_playhead(list, area, area.x + (progress * f64::from(area.w)) as i32);
     }
+    if let Some(column) = skip {
+        draw_skip(list, area, area.x + column);
+    }
+}
+
+fn draw_skip(list: &mut DrawList, area: Rect, x: i32) {
+    let x = x.clamp(area.x, area.x + area.w - SKIP_LINE_W);
+    list.fill(Rect::new(x - PLAYHEAD_HALO, area.y, SKIP_LINE_W + 2 * PLAYHEAD_HALO, area.h), Tone::Ground);
+    list.fill(Rect::new(x, area.y, SKIP_LINE_W, area.h), Tone::Ink50);
+    let (w, h) = (SKIP_TIP_W + SKIP_GAP + SKIP_BAR_W + 2 * SKIP_PAD, SKIP_H + 2 * SKIP_PAD);
+    let right = x + SKIP_LINE_W + PLAYHEAD_HALO;
+    let left = if right + w <= area.x + area.w { right } else { x - PLAYHEAD_HALO - w };
+    let top = area.y + area.h - h;
+    list.fill(Rect::new(left, top, w, h), Tone::Ground);
+    for row in 0..SKIP_H {
+        list.fill(Rect::new(left + SKIP_PAD, top + SKIP_PAD + row, row.min(SKIP_H - 1 - row) + 1, 1), Tone::Ink100);
+    }
+    list.fill(Rect::new(left + SKIP_PAD + SKIP_TIP_W + SKIP_GAP, top + SKIP_PAD, SKIP_BAR_W, SKIP_H), Tone::Ink100);
 }
 
 fn draw_score(list: &mut DrawList, area: Rect, score: &Score, beat: Option<f64>) {
@@ -106,7 +132,8 @@ impl App {
             return;
         }
         let lit = |on: bool| String::from(if on { "ON" } else { "OFF" });
-        let glimpsed = self.glimpsed();
+        let held = self.audition_held();
+        let glimpsed = self.glimpsed(held);
         let shown: Option<(&str, String, String, &str)> = match self.hover {
             Hover::Button(Button::Save) => Some(("PRESET", String::from("SAVE"), String::new(), "Saves this row, the whole rack or its effects alone as a JSON file")),
             Hover::Load => Some(("PRESET", String::from("LOAD"), String::new(), "Opens a preset; a Core rack replaces, others join")),
@@ -188,7 +215,7 @@ impl App {
                 }),
                 Under::Project { name, tracks, length } => ("PROJECT", format!("{name} \u{b7} {}", counted(bars(length), "BAR")), counted(tracks as i32, "TRACK"), "Double-press to open, or drag outside the window as a file"),
                 Under::Unreadable { name } => ("FILE", String::from(name), String::from(UNREADABLE), "Not a preset or project; Delete trashes it"),
-                Under::Wave { name, path } if self.pool.auditioning(path) => (AUDIO, String::from(name), String::from("PLAYING"), WAVE_PLAYING_HINT),
+                Under::Wave { name, path } if self.pool.auditioning(path) => (AUDIO, String::from(name), String::from("PLAYING"), WAVE_LOADING_HINT),
                 Under::Wave { name, .. } => (AUDIO, String::from(name), String::from("WAV"), WAVE_HINT),
                 Under::Midi { name, path, .. } if self.pool.auditioning(path) => (MIDI, String::from(name), String::from("PLAYING"), MIDI_PLAYING_HINT),
                 Under::Midi { name, extension, .. } => (MIDI, String::from(name), extension.trim_start_matches('.').to_ascii_uppercase(), MIDI_HINT),
@@ -223,8 +250,18 @@ impl App {
         match glimpsed {
             Some((name, Peek::Wave(wave), playing)) => {
                 let progress = playing.then(|| audio.and_then(Audio::preview_progress)).flatten();
-                let hint = if playing { WAVE_PLAYING_HINT } else { WAVE_HINT };
-                face::show_pictured(&mut self.list, rows, AUDIO, &name, hint, |list, area| draw_overview(list, area, &wave, progress));
+                let hint = if held {
+                    WAVE_HELD_HINT
+                } else if playing {
+                    WAVE_PLAYING_HINT
+                } else {
+                    WAVE_HINT
+                };
+                let skip = match self.hover {
+                    Hover::Audition(column) if held => column,
+                    _ => None,
+                };
+                face::show_pictured(&mut self.list, rows, AUDIO, &name, hint, |list, area| draw_overview(list, area, &wave, progress, skip));
             }
             Some((name, Peek::Score(score), playing)) => {
                 let beat = playing.then(|| audio.and_then(Audio::rehearsal_beat)).flatten();
@@ -239,7 +276,42 @@ impl App {
         }
     }
 
-    fn glimpsed(&self) -> Option<(String, Peek, bool)> {
+    pub(super) fn readout_free(&self) -> bool {
+        !(self.face.typing() || self.face.panel_open() || self.rack.panel_open() || self.lfo_face.panel_open())
+    }
+
+    pub(super) fn audition_hover_at(&self, x: i32, y: i32) -> Option<Hover> {
+        if !self.readout_free() || !self.pool.auditioning_wave() {
+            return None;
+        }
+        let (face, rows) = (self.face_rect(), self.readout_rows());
+        let (fx, fy) = self.face_point(x, y);
+        let beside = Rect::new(face.w, 0, tile_inner(self.aside_cell()).x - face::FRAME - face.x - face.w, face.h);
+        if !face::readout_rect(rows).contains(fx, fy) && !beside.contains(fx, fy) {
+            return None;
+        }
+        let wave = face::pictured_rect(rows);
+        Some(Hover::Audition(wave.contains(fx, fy).then_some(fx - wave.x)))
+    }
+
+    pub(super) fn skip_to(&mut self, column: Option<i32>) -> bool {
+        let Some(column) = column else {
+            return false;
+        };
+        let width = face::pictured_rect(self.readout_rows()).w.max(1);
+        self.skip_audition((f64::from(column) + 0.5) / f64::from(width))
+    }
+
+    fn audition_held(&self) -> bool {
+        let beside = matches!(self.hover, Hover::Audition(_) | Hover::Load | Hover::Button(Button::Show(_) | Button::Stock | Button::Save));
+        beside && self.readout_free() && self.pool.sounding().is_some()
+    }
+
+    fn glimpsed(&self, held: bool) -> Option<(String, Peek, bool)> {
+        if held {
+            let (path, wave) = self.pool.sounding()?;
+            return Some((stem_of(path), Peek::Wave(Arc::clone(wave)), true));
+        }
         if self.hover != Hover::Browser {
             return None;
         }

@@ -173,6 +173,9 @@ impl App {
         if self.core_shown() && self.view.aside == Aside::Wave && (self.wave_body().contains(x, y) || self.wave_lane().contains(x, y)) {
             return self.wave_wheel(x, dx, dy);
         }
+        if self.core_shown() && self.audition_hover_at(x, y).is_some() {
+            return false;
+        }
         if self.core_shown() && (self.face_rect().contains(x, y) || self.over_big(x, y)) {
             let (fx, fy) = self.face_point(x, y);
             let changed = self.face_wheel(fx, fy, dy);
@@ -297,7 +300,7 @@ impl App {
                 return true;
             }
         }
-        let finished = left | self.finish_typing() | (target != Hover::Browser && self.browser.unpick());
+        let finished = left | self.finish_typing() | (!matches!(target, Hover::Browser | Hover::Audition(_)) && self.browser.unpick());
         let changed = match self.modal_press(target, x, y, clicks) {
             Some(changed) => changed,
             None => self.press_on(target, x, y, clicks),
@@ -383,6 +386,7 @@ impl App {
             }
             Hover::Lanes => self.lanes_down(x, y),
             Hover::Browser => self.browser_down(x, y, clicks),
+            Hover::Audition(column) => self.skip_to(column),
             Hover::Setting(name) => self.settings_press(name, y, reset),
             Hover::Version(index) => self.restore_version(index),
             Hover::Edit(index) => self.restore_edit(index),

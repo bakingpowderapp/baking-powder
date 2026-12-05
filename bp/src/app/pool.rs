@@ -49,6 +49,7 @@ pub(super) struct Audition {
     kind: browser::Kind,
     left: f32,
     awaited: bool,
+    wave: Option<Arc<Wave>>,
 }
 
 #[derive(Clone)]
@@ -242,6 +243,9 @@ impl Pool {
     }
 
     pub(super) fn peeked(&self, path: &str) -> Option<Peek> {
+        if let Some((_, wave)) = self.sounding().filter(|(sounding, _)| *sounding == path) {
+            return Some(Peek::Wave(Arc::clone(wave)));
+        }
         if let Some(wave) = self.wave_at(path).filter(|wave| wave.frames() > 0) {
             return Some(Peek::Wave(Arc::clone(wave)));
         }
@@ -262,6 +266,15 @@ impl Pool {
 
     pub(super) fn auditioned(&self) -> Option<&str> {
         self.audition.as_ref().map(|audition| audition.path.as_str())
+    }
+
+    pub(super) fn auditioning_wave(&self) -> bool {
+        self.audition.as_ref().is_some_and(|audition| audition.kind == browser::Kind::Wave)
+    }
+
+    pub(super) fn sounding(&self) -> Option<(&str, &Arc<Wave>)> {
+        let audition = self.audition.as_ref()?;
+        audition.wave.as_ref().map(|wave| (audition.path.as_str(), wave))
     }
 
     pub(super) fn tick_audition(&mut self, seconds: f32) -> bool {
@@ -572,7 +585,7 @@ impl App {
             self.silence(playing.kind);
         }
         let cached = kind == browser::Kind::Wave && self.pool.wave_at(&path).is_some_and(|wave| wave.frames() > 0);
-        self.pool.audition = Some(Audition { path: path.clone(), kind, left: f32::INFINITY, awaited: !cached });
+        self.pool.audition = Some(Audition { path: path.clone(), kind, left: f32::INFINITY, awaited: !cached, wave: None });
         if cached {
             self.start_audition();
         } else if !self.pool.peeking.contains(&path) {
@@ -604,8 +617,11 @@ impl App {
             return;
         };
         let once = wave.seconds() < ONE_SHOT_SECONDS;
-        if once && let Some(audition) = &mut self.pool.audition {
-            audition.left = wave.seconds() as f32;
+        if let Some(audition) = &mut self.pool.audition {
+            audition.wave = Some(Arc::clone(&wave));
+            if once {
+                audition.left = wave.seconds() as f32;
+            }
         }
         let bpm = self.project.bpm;
         let tempo = if once { None } else { warp::tempo_of(&stem_of_wave(&wave), wave.seconds(), bpm) };
@@ -613,6 +629,22 @@ impl App {
             let warp = tempo.map(|tempo| Warped { beats: audio.beats_of(&wave), ratio: tempo / bpm, mode: warp::Loop::Rest, tau: warp::decay_frames(ENVELOPE_MAX, wave.rate) });
             audio.preview(Some(Box::new(audio::Cue { wave, warp, once })));
         }
+    }
+
+    pub(super) fn skip_audition(&mut self, to: f64) -> bool {
+        let Some(audition) = &mut self.pool.audition else {
+            return false;
+        };
+        let Some(wave) = &audition.wave else {
+            return false;
+        };
+        if audition.left.is_finite() {
+            audition.left = (wave.seconds() * (1.0 - to)) as f32;
+        }
+        if let Some(audio) = &self.audio {
+            audio.preview_from(to);
+        }
+        true
     }
 
     fn rehearse(&mut self, path: &str, bytes: Option<&[u8]>) {

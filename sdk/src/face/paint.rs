@@ -89,10 +89,15 @@ pub fn show_readout(list: &mut DrawList, rows: i32, band: &str, param: &str, val
     show_hint(list, &lines, desc);
 }
 
+pub fn pictured_rect(rows: i32) -> Rect {
+    let lines = lines(rows);
+    let inner = interior(readout_rect(rows));
+    Rect::new(lines.x, lines.top, inner.w - 2 * READOUT_PAD, lines.hint_y - lines.top - READOUT_PAD)
+}
+
 pub fn show_pictured(list: &mut DrawList, rows: i32, band: &str, param: &str, desc: &str, picture: impl FnOnce(&mut DrawList, Rect)) {
     let lines = readout_lines(list, rows, band, param);
-    let inner = interior(readout_rect(rows));
-    picture(list, Rect::new(lines.x, lines.top, inner.w - 2 * READOUT_PAD, lines.hint_y - lines.top - READOUT_PAD));
+    picture(list, pictured_rect(rows));
     show_hint(list, &lines, desc);
 }
 

@@ -279,6 +279,7 @@ enum Hover {
     WaveSave,
     WaveAll,
     Browser,
+    Audition(Option<i32>),
     Lanes,
     Roll,
     Ruler,

@@ -177,6 +177,11 @@ impl Renderer {
             }
             Message::Master { gain } => self.master.set(gain),
             Message::PreviewGain { gain } => self.preview_gain = gain,
+            Message::PreviewFrom { to } => {
+                if let Some(preview) = &mut self.preview {
+                    preview.seek(to);
+                }
+            }
             Message::Return { send, gain } => {
                 if let Some(cell) = self.table.sends.get(send)
                     && let Some(mut ret) = grab(&cell.strip)

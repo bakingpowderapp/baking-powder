@@ -202,6 +202,7 @@ pub struct Browser {
     search: Option<Search>,
     grip: Option<Grip>,
     hold: Option<Hold>,
+    playing: Option<String>,
 }
 
 impl Default for Browser {
@@ -212,11 +213,17 @@ impl Default for Browser {
 
 impl Browser {
     pub fn new() -> Browser {
-        Browser { w: 0, h: 0, roots: Vec::new(), remembered: Vec::new(), arranged: Vec::new(), hearts: Vec::new(), loved: Vec::new(), owed: Vec::new(), asked: Vec::new(), moving: Vec::new(), parked: None, scroll: 0, wheel: 0, hover: Hit::Nothing, copied: false, selected: None, wanted: None, rename: None, search: None, grip: None, hold: None }
+        Browser { w: 0, h: 0, roots: Vec::new(), remembered: Vec::new(), arranged: Vec::new(), hearts: Vec::new(), loved: Vec::new(), owed: Vec::new(), asked: Vec::new(), moving: Vec::new(), parked: None, scroll: 0, wheel: 0, hover: Hit::Nothing, copied: false, selected: None, wanted: None, rename: None, search: None, grip: None, hold: None, playing: None }
     }
 
-    pub fn layout(&mut self, w: i32, h: i32) {
+    pub fn layout(&mut self, w: i32, h: i32, playing: Option<&str>) {
         (self.w, self.h) = (w, h);
+        if self.playing.as_deref() != playing {
+            self.playing = playing.map(String::from);
+        }
+        if self.hover == Hit::Locate && self.playing.is_none() {
+            self.hover = Hit::Search;
+        }
         self.settle();
     }
 
@@ -415,10 +422,16 @@ impl Browser {
     }
 
     fn bar(&self) -> Bar {
+        self.bar_when(self.playing.is_some())
+    }
+
+    fn bar_when(&self, sounding: bool) -> Bar {
         let spare = (self.w / PITCH - NAME_MIN_CELLS - 3).clamp(0, EXTRAS);
-        let (mark, name) = self.row(0, 0, 2 + spare);
-        let seat = |needs: i32, at: i32| (spare >= needs).then(|| self.slot(at, 0));
-        Bar { mark, name, refresh: seat(3, 4), grow: seat(1, (spare + 1).min(3)), target: seat(2, 2), square: self.slot(1, 0), heart: self.slot(0, 0) }
+        let seat = |shown: bool, at: i32| shown.then(|| self.slot(at, 0));
+        let (grow, refresh, target) = (seat(spare >= 1, 2), seat(spare >= 3, 3), seat(spare >= 2 && sounding, spare + 1));
+        let seats = [grow, refresh, target].into_iter().flatten().count() as i32;
+        let (mark, name) = self.row(0, 0, 2 + seats);
+        Bar { mark, name, refresh, grow, target, square: self.slot(1, 0), heart: self.slot(0, 0) }
     }
 
     fn landing(&self, hold: &Hold) -> usize {

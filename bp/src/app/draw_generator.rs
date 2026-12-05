@@ -221,7 +221,7 @@ impl App {
     pub(super) fn draw_browser(&mut self) {
         let (rect, big) = (self.lay_browser(), self.browser_big());
         self.list.transform((rect.x, rect.y), 1.0);
-        self.browser.draw(&mut self.list, self.pool.auditioned(), big);
+        self.browser.draw(&mut self.list, big);
         self.list.transform((0, 0), 1.0);
     }
 

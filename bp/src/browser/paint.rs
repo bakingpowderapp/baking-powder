@@ -40,8 +40,9 @@ const CLIP_H: i32 = 4;
 const CLIP_GAP: i32 = 2;
 
 impl Browser {
-    pub fn draw(&self, list: &mut DrawList, playing: Option<&str>, big: bool) {
-        self.draw_bar(list, playing.is_some(), big);
+    pub fn draw(&self, list: &mut DrawList, big: bool) {
+        self.draw_bar(list, big);
+        let playing = self.playing.as_deref();
         let lines = self.shown();
         let adding = self.adding();
         let held = self.hold.as_ref().filter(|hold| hold.armed);
@@ -69,7 +70,7 @@ impl Browser {
         }
     }
 
-    fn draw_bar(&self, list: &mut DrawList, playing: bool, big: bool) {
+    fn draw_bar(&self, list: &mut DrawList, big: bool) {
         let Bar { mark, name, refresh, grow, target, square, heart } = self.bar();
         let (hovered, filtering) = (self.hover == Hit::Search, self.filtering());
         draw_heart(list, heart, self.hearting(), self.hearting(), self.hover == Hit::Hearts);
@@ -80,13 +81,9 @@ impl Browser {
         if let Some(grow) = grow {
             face::draw_word_cell(list, grow, BIG, big, self.hover == Hit::Big);
         }
-        match target {
-            Some(target) if playing => {
-                let (inner, ink) = face::lit(list, target, false, self.hover == Hit::Locate);
-                draw_mark(list, inner, &TARGET_MARK, TARGET_SIZE, ink);
-            }
-            Some(target) => list.frame(target, FRAME, Tone::Ink100),
-            None => {}
+        if let Some(target) = target {
+            let (inner, ink) = face::lit(list, target, false, self.hover == Hit::Locate);
+            draw_mark(list, inner, &TARGET_MARK, TARGET_SIZE, ink);
         }
         if filtering {
             face::draw_word_cell(list, square, "X", false, self.hover == Hit::Clear);

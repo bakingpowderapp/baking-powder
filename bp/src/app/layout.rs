@@ -573,7 +573,7 @@ impl App {
 
     pub(super) fn lay_browser(&mut self) -> Rect {
         let rect = self.browser_rect();
-        self.browser.layout(rect.w, rect.h);
+        self.browser.layout(rect.w, rect.h, self.pool.auditioned());
         rect
     }
 

@@ -96,7 +96,7 @@ impl Browser {
     }
 
     fn search_limit(&self) -> usize {
-        font::glyphs_in(self.bar().name.w - 2 * FRAME - 3 * PAD - COUNT_ROOM, NAME_SCALE)
+        font::glyphs_in(self.bar_when(true).name.w - 2 * FRAME - 3 * PAD - COUNT_ROOM, NAME_SCALE)
     }
 
     fn typed(&mut self, c: char, command: bool) -> (bool, Option<Action>) {

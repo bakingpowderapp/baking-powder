@@ -342,7 +342,7 @@ impl App {
             Menu::Key => Root::ALL.iter().map(|root| flat_spelled(root.name())).collect(),
             Menu::Scale => ScaleName::LABELS.iter().map(|label| String::from(*label)).collect(),
             Menu::Fit => self.fits.iter().map(|fit| fit.label()).collect(),
-            Menu::Add(track) => ADD_ITEMS.iter().map(|(_, label)| String::from(*label)).chain((!self.project.follow_sources(track).is_empty()).then(|| String::from(FOLLOW))).chain(std::iter::once(String::from(DELAY))).collect(),
+            Menu::Add(track) => ADD_ITEMS.iter().map(|(_, label)| String::from(*label)).chain(self.project.follow_offered(track).then(|| String::from(FOLLOW))).chain(std::iter::once(String::from(DELAY))).collect(),
             Menu::Follow(track) => self.project.follow_sources(track).iter().map(|&source| font::shortened(&self.project.tracks[source].name, RECENT_CHARS)).collect(),
         }
     }
@@ -381,7 +381,7 @@ impl App {
         let Menu::Add(track) = menu else {
             return None;
         };
-        (index == ADD_ITEMS.len() + usize::from(!self.project.follow_sources(track).is_empty())).then_some(track)
+        (index == ADD_ITEMS.len() + usize::from(self.project.follow_offered(track))).then_some(track)
     }
 
     pub(super) fn palette_rect(&self, deck: usize) -> Rect {

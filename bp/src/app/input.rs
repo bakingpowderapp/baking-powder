@@ -545,7 +545,11 @@ impl App {
                         self.select(track + 1);
                     }
                 }
-                None => self.menu = Some(Menu::Follow(track)),
+                None => {
+                    if self.project.tracks[track].follows.take().is_none() {
+                        self.menu = Some(Menu::Follow(track));
+                    }
+                }
             },
             Menu::Follow(track) => {
                 if let Some(&source) = self.project.follow_sources(track).get(index) {

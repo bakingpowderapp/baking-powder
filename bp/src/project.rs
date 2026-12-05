@@ -457,6 +457,10 @@ impl Project {
         (0..self.tracks.len()).filter(|&source| source != track && self.tracks[source].generates()).collect()
     }
 
+    pub fn follow_offered(&self, track: usize) -> bool {
+        self.tracks.get(track).is_some_and(|owner| owner.follows.is_some()) || !self.follow_sources(track).is_empty()
+    }
+
     pub fn move_track(&mut self, from: usize, to: usize) {
         for member in self.members_of(from) {
             self.tracks[member].inside = false;

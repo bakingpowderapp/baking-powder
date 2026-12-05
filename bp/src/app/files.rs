@@ -1136,7 +1136,7 @@ impl App {
             Menu::Key => Some(self.project.root.index()),
             Menu::Scale => Some(self.project.scale.index()),
             Menu::Fit => self.fits.iter().position(|fit| (fit.root, fit.scale) == (self.project.root, self.project.scale)),
-            Menu::Add(track) => (self.menu == Some(Menu::Follow(track))).then_some(ADD_ITEMS.len()),
+            Menu::Add(track) => (self.menu == Some(Menu::Follow(track)) || self.project.tracks.get(track).is_some_and(|owner| owner.follows.is_some())).then_some(ADD_ITEMS.len()),
             Menu::Follow(track) => self.project.tracks.get(track).and_then(|owner| owner.follows).and_then(|source| self.project.follow_sources(track).iter().position(|&listed| listed == source)),
         }
     }

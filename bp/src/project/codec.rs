@@ -759,7 +759,8 @@ fn curve_from_json(json: &Json, rows: Landing) -> Option<Curve> {
             (None, Some(db)) if matches!(units, Units::Gain) => 10f64.powf(db / 20.0),
             _ => return None,
         };
-        let travel = units.position(value, node.get("travel").and_then(Json::as_f64)) as f32;
+        let kept = node.get("travel").and_then(Json::as_f64).filter(|_| steps == 0);
+        let travel = units.position(value, kept) as f32;
         let bend = node.get("bend").and_then(Json::as_f64).unwrap_or(0.0) as f32;
         (0..=LONGEST_TICKS).contains(&tick).then_some(stepped(steps, Node { tick, travel, bend: bend.clamp(-1.0, 1.0) }))
     });

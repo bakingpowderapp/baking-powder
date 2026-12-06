@@ -43,7 +43,8 @@ impl Renderer {
         let (now, until, frames_per_beat) = (self.frame, self.frame + frames as i64, self.frames_per_beat);
         loop {
             let began = self.rehearsal_began;
-            let frame_of = |beat: f64| (began + (beat * frames_per_beat).round() as i64).max(now);
+            let line = Transport { beat: 0.0, frame: began, frames_per_beat };
+            let frame_of = |beat: f64| line.frame_of(beat).max(now);
             let inside = |beat: f64| frame_of(beat) < until;
             let mut index = 0;
             while index < self.rehearsed.len() {

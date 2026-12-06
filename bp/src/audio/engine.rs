@@ -202,8 +202,12 @@ impl Segment {
         Segment { frame, beat: 0.0, bpm: 0.0, frames_per_beat: 0.0, playing: false }
     }
 
+    pub(super) fn transport(&self) -> Transport {
+        Transport { beat: self.beat, frame: self.frame, frames_per_beat: self.frames_per_beat }
+    }
+
     pub(super) fn beat_at(&self, frame: i64) -> f64 {
-        self.beat + (frame - self.frame) as f64 / self.frames_per_beat
+        self.transport().beat_at(frame)
     }
 }
 
@@ -280,7 +284,7 @@ pub(super) struct Dispatch {
     pub(super) frames_per_beat: f64,
     pub(super) transport: Option<Transport>,
     pub(super) pour: Option<Pour>,
-    pub(super) tail: Option<(f64, Ramp)>,
+    pub(super) tail: Option<(Transport, Ramp)>,
     pub(super) clock: Clock,
     pub(super) mark: Mark,
     pub(super) targets: [Target; SCOPES],
@@ -338,7 +342,7 @@ impl Dispatch {
         }
         let (line, playing) = (self.line, self.now < window.to);
         let beat = playing.then_some(Beat { anchor: line.beat, since: self.now - line.frame, frames_per_beat: line.frames_per_beat });
-        let transport = playing.then(|| Transport { beat: line.beat_at(self.now) });
+        let transport = playing.then(|| line.transport());
         Some(job(&Dispatch { transport, pour: None, tail: None, clock: Clock { beat, ..self.clock }, window: Some(window), ..*self }))
     }
 
@@ -466,11 +470,12 @@ fn faded(l: &mut [f32], r: &mut [f32], gain: &mut Fader) -> (f32, f32) {
     (peak_l, peak_r)
 }
 
-pub(super) fn pour(plays: &[Play], beat: f64, ramp: Ramp, frames_per_beat: f64, sample_rate: f64, l: &mut [f32], r: &mut [f32]) {
+pub(super) fn pour(plays: &[Play], transport: Transport, now: i64, ramp: Ramp, sample_rate: f64, l: &mut [f32], r: &mut [f32]) {
     let n = l.len().min(r.len()) as i64;
+    let since = now - transport.frame;
     for play in plays {
-        let first = ((play.start - beat) * frames_per_beat).ceil() as i64;
-        let last = ((play.end - beat) * frames_per_beat).ceil() as i64;
+        let first = transport.frame_of(play.start) - now;
+        let last = transport.frame_of(play.end) - now;
         let (from, to) = (first.max(0), last.min(n));
         if from >= to {
             continue;
@@ -478,18 +483,19 @@ pub(super) fn pour(plays: &[Play], beat: f64, ramp: Ramp, frames_per_beat: f64, 
         let rate = play.wave.rate / sample_rate;
         let step = rate * play.ratio;
         let smear = Span::RAMP * play.wave.rate;
-        let origin = (beat - play.anchor) * frames_per_beat;
+        let lead = (transport.beat - play.anchor) * transport.frames_per_beat;
+        let elapsed_at = |i: i64| (since + i) as f64 + lead;
         let stop = match &play.warp {
-            Some(warp) => play.stop * warp.ratio / rate - origin,
-            None => play.stop / step - origin,
+            Some(warp) => play.stop * warp.ratio / rate,
+            None => play.stop / step,
         };
-        let mut cursor = play.warp.as_ref().map_or(0, |warp| warp.cursor_at((origin + from as f64) * rate));
+        let mut cursor = play.warp.as_ref().map_or(0, |warp| warp.cursor_at(elapsed_at(from) * rate));
         for i in from..to {
-            let left_to_play = stop - i as f64;
+            let elapsed = elapsed_at(i);
+            let left_to_play = stop - elapsed;
             if left_to_play <= 0.0 {
                 break;
             }
-            let elapsed = origin + i as f64;
             let (frame, (left, right)) = match &play.warp {
                 Some(warp) => {
                     let d = elapsed * rate;
@@ -514,10 +520,9 @@ fn pour_window(plays: &[Play], window: Window, d: &Dispatch, l: &mut [f32], r: &
     if first >= last {
         return;
     }
-    let beat = d.line.beat_at(d.now + first);
-    let since = ((beat - d.line.beat_at(window.from)) * d.frames_per_beat).max(0.0);
+    let at = d.now + first;
     let (first, last) = (first as usize, last as usize);
-    pour(plays, beat, Ramp::Up(since), d.frames_per_beat, d.clock.sample_rate, &mut l[first..last], &mut r[first..last]);
+    pour(plays, d.line.transport(), at, Ramp::Up((at - window.from).max(0) as f64), d.clock.sample_rate, &mut l[first..last], &mut r[first..last]);
 }
 
 fn won<G>(tried: std::sync::TryLockResult<G>) -> Option<G> {
@@ -738,10 +743,10 @@ impl Table {
             pour_window(&plays[..], window, d, l, r);
         }
         if let Some(live) = d.pour {
-            pour(&plays[..], live.beat, Ramp::Up(((live.beat - live.origin) * d.frames_per_beat).max(0.0)), d.frames_per_beat, d.clock.sample_rate, l, r);
+            pour(&plays[..], live.transport, d.now, Ramp::Up((d.now - live.origin).max(0) as f64), d.clock.sample_rate, l, r);
         }
         if let Some((tail, ramp)) = d.tail {
-            pour(&plays[..], tail, ramp, d.frames_per_beat, d.clock.sample_rate, l, r);
+            pour(&plays[..], tail, d.now, ramp, d.clock.sample_rate, l, r);
         }
         let mut twin = twin.as_deref_mut().filter(|twin| *listened && twin.holds(n));
         if let Some(twin) = twin.as_deref_mut() {

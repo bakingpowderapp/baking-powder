@@ -82,10 +82,10 @@ impl Renderer {
         if self.span.is_some() {
             return;
         }
-        let (now, position, frames_per_beat) = (self.frame, self.position, self.frames_per_beat);
+        let (now, position, line) = (self.frame, self.position, self.line().transport());
         for (track, notes) in self.song.iter().enumerate() {
             let cursor = self.cursors.get(track).copied().unwrap_or(0);
-            let began = now - ((position - held(&notes[..cursor]).start) * frames_per_beat).round() as i64;
+            let began = line.frame_of(held(&notes[..cursor]).start);
             for (note, end) in under(notes, cursor, position) {
                 if self.active.len() == self.active.capacity() || self.active.iter().any(|active| active.track == track && active.pitch == note.pitch) {
                     continue;
@@ -110,7 +110,8 @@ impl Renderer {
     }
 
     fn open_window(&mut self, track: usize, from: i64) {
-        let (now, frames_per_beat, beat) = (self.frame, self.frames_per_beat, self.line().beat_at(from));
+        let (now, line) = (self.frame, self.line().transport());
+        let beat = line.beat_at(from);
         let Some(notes) = self.song.get(track) else {
             return;
         };
@@ -118,7 +119,7 @@ impl Renderer {
         if let Some(slot) = self.cursors.get_mut(track) {
             *slot = cursor;
         }
-        let began = from - ((beat - held(&notes[..cursor]).start) * frames_per_beat).round() as i64;
+        let began = line.frame_of(held(&notes[..cursor]).start);
         for (note, end) in under(notes, cursor, beat) {
             if self.active.len() == self.active.capacity() || self.active.iter().any(|active| active.track == track && active.pitch == note.pitch) {
                 continue;
@@ -180,7 +181,7 @@ impl Renderer {
         self.anchor_frame = self.frame;
         self.lanes_due = true;
         self.begin_segment();
-        self.origin = beat;
+        self.origin = self.frame;
         self.seek_cursors();
         self.keys = [None; TRACKS];
         let (frame, frames_per_beat) = (self.frame, self.frames_per_beat);
@@ -216,11 +217,11 @@ impl Renderer {
     }
 
     fn roll_to(&mut self, track: usize, from: f64, lead: Lead) {
-        let (now, position, frames_per_beat, count) = (self.frame, self.position, self.frames_per_beat, self.count);
-        let (line, half_frame) = (self.line(), 0.5 / frames_per_beat);
+        let (now, frames_per_beat, count) = (self.frame, self.frames_per_beat, self.count);
+        let line = self.line().transport();
         let clock = Clock { sample_rate: self.sample_rate, bpm: self.bpm, beat: None };
         let chunk = ((lead.step * frames_per_beat) as usize).clamp(self.max_frames, LEAD_BLOCKS * self.max_frames) as i64;
-        let start = now + ((from - position) * frames_per_beat).round() as i64;
+        let start = line.frame_of(from);
         let Renderer { song, table, active, .. } = self;
         let Some(notes) = song.get(track) else {
             return;
@@ -228,7 +229,7 @@ impl Renderer {
         let mut cursor = notes.partition_point(|note| note.start < from);
         if let Some(last) = cursor.checked_sub(1) {
             let restart = if lead.each_note { notes[last].start } else { chords(notes, from).last().map_or(from, |(start, _)| start) };
-            let began = start - ((from - restart) * frames_per_beat).round() as i64;
+            let began = line.frame_of(restart);
             for (note, end) in notes[..cursor].iter().map(|note| (note, ends_at(notes, note))).filter(|(_, end)| *end > from) {
                 if active.len() == active.capacity() || active.iter().any(|active| active.track == track && active.pitch == note.pitch) {
                     continue;
@@ -240,9 +241,8 @@ impl Renderer {
         let mut at = start;
         while at < now {
             let end = (at + chunk).min(now);
-            let (beat, limit) = (line.beat_at(at), line.beat_at(end));
-            let inside = |time: f64| time < limit - half_frame;
-            let frame_of = |time: f64| at + (((time - beat) * frames_per_beat).round() as i64).max(0);
+            let inside = |time: f64| line.frame_of(time) < end;
+            let frame_of = |time: f64| line.frame_of(time).max(at);
             let mut index = 0;
             while index < active.len() {
                 if active[index].track == track && inside(active[index].end) {
@@ -268,7 +268,7 @@ impl Renderer {
                     each_midi(table, count, track, at, |runner, stream| runner.cue_off(note.pitch, off, stream));
                 }
             }
-            table.roll(track, &Dispatch { frames: (end - at) as usize, now: at, frames_per_beat, transport: Some(Transport { beat }), clock, ..Dispatch::idle() });
+            table.roll(track, &Dispatch { frames: (end - at) as usize, now: at, frames_per_beat, transport: Some(line), clock, ..Dispatch::idle() });
             at = end;
         }
     }
@@ -282,7 +282,7 @@ impl Renderer {
             return None;
         }
         let (_, end) = self.range.filter(|(_, end)| self.position < end - BEAT_EPSILON)?;
-        Some(((end - self.position) * self.frames_per_beat).round().max(1.0) as usize)
+        Some((self.line().transport().frame_of(end) - self.frame).max(1) as usize)
     }
 
     pub(super) fn frames_to_lane_grid(&self) -> usize {
@@ -305,10 +305,10 @@ impl Renderer {
     }
 
     fn frames_to_cross(&self, nodes: &[Node], back: usize, clocking: lanes::Clocking) -> Option<usize> {
-        let segment = self.segment_of(back, clocking);
-        let beat = segment.beat_at(self.frame - back as i64);
+        let (line, from) = (self.segment_of(back, clocking).transport(), self.frame - back as i64);
+        let beat = line.beat_at(from);
         let next = nodes.get(nodes.partition_point(|node| beats(node.tick) <= beat))?;
-        Some((((beats(next.tick) - beat) * segment.frames_per_beat).round() as usize).max(1))
+        Some((line.frame_of(beats(next.tick)) - from).max(1) as usize)
     }
 
     pub(super) fn backs(&self, mut each: impl FnMut(usize)) {
@@ -355,17 +355,14 @@ impl Renderer {
         if !self.playing && !windows.iter().flatten().any(|window| window.moved && window.to >= now) {
             return;
         }
-        let frames_per_beat = self.frames_per_beat;
-        let position = if self.playing { self.position } else { self.line().beat_at(now) };
-        let block_end = self.anchor + (end - self.anchor_frame) as f64 / frames_per_beat;
-        let half_frame = 0.5 / frames_per_beat;
-        let limits: [Option<f64>; TRACKS] = std::array::from_fn(|track| match windows[track] {
-            None => self.playing.then_some(block_end),
+        let line = self.line().transport();
+        let limits: [Option<i64>; TRACKS] = std::array::from_fn(|track| match windows[track] {
+            None => self.playing.then_some(end),
             Some(window) if window.waits(now, frames) || window.to < now || (!window.moved && !self.playing) => None,
-            Some(window) => Some(if window.to < end { self.line().beat_at(window.to) } else { block_end }),
+            Some(window) => Some(window.to.min(end)),
         });
-        let inside = |track: usize, beat: f64| limits.get(track).copied().flatten().is_some_and(|limit| beat < limit - half_frame);
-        let frame_of = |beat: f64| now + (((beat - position) * frames_per_beat).round() as i64).max(0);
+        let inside = |track: usize, beat: f64| limits.get(track).copied().flatten().is_some_and(|limit| line.frame_of(beat) < limit);
+        let frame_of = |beat: f64| line.frame_of(beat).max(now);
         for (track, window) in windows.iter().enumerate() {
             if let Some(window) = window.filter(|window| (now..end).contains(&window.from)) {
                 self.open_window(track, window.from);
@@ -408,7 +405,7 @@ impl Renderer {
             }
         }
         if self.playing {
-            self.position = block_end;
+            self.position = line.beat_at(end);
             self.publish();
         }
     }

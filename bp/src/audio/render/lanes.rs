@@ -188,7 +188,7 @@ impl Renderer {
             let back = self.lag_of(cell, &lfo.aim, clocking);
             let segment = self.segment_of(back, clocking);
             let (at, lane) = self.behind(at, lane, back, clocking);
-            let noted = self.noted(index, cell, lfo, notes, at, back, frames, segment);
+            let noted = self.noted(index, cell, lfo, notes, back, frames, segment);
             let (sweep, seconds, cycles) = self.swept(lfo, lane, curves, at, segment, noted.as_ref().and_then(|(since, _)| *since));
             match lfo.audio_rate() {
                 Some(knob) => {
@@ -205,7 +205,7 @@ impl Renderer {
                             .iter()
                             .filter(|other| shares(other))
                             .map(|other| {
-                                let noted = self.noted(index, cell, other, notes, at, back, frames, segment).and_then(|(since, _)| since);
+                                let noted = self.noted(index, cell, other, notes, back, frames, segment).and_then(|(since, _)| since);
                                 let (sweep, seconds, cycles) = self.swept(other, lane, curves, at, segment, noted);
                                 sweep.faded(seconds).swing(cycles)
                             })
@@ -219,17 +219,17 @@ impl Renderer {
         }
     }
 
-    fn noted(&self, index: usize, cell: &TrackCell, lfo: &LaneLfo, notes: &[SongNote], at: f64, back: usize, frames: usize, segment: Segment) -> Option<(Option<Lane>, Restarts)> {
+    fn noted(&self, index: usize, cell: &TrackCell, lfo: &LaneLfo, notes: &[SongNote], back: usize, frames: usize, segment: Segment) -> Option<(Option<Lane>, Restarts)> {
         let aimed = lfo.aim.row_or_top().min(RACK_ROWS - 1);
         let cells = self.meters.sequenced.get(index).and_then(|rows| rows.get(aimed));
-        let noted = lfo.restarting().then(|| self.struck(index, cell, &lfo.aim, notes, at, back, frames, segment, lfo.audio_rate().is_none(), lfo.phrased())).flatten();
+        let noted = lfo.restarting().then(|| self.struck(index, cell, &lfo.aim, notes, back, frames, segment, lfo.audio_rate().is_none(), lfo.phrased())).flatten();
         if let Some(cells) = cells {
             noted.as_ref().and_then(|(since, _)| *since).unwrap_or(Lane::UNCLOCKED).store(cells);
         }
         noted
     }
 
-    fn struck(&self, index: usize, cell: &TrackCell, aim: &Aim, notes: &[SongNote], at: f64, back: usize, frames: usize, segment: Segment, early: bool, phrased: bool) -> Option<(Option<Lane>, Restarts)> {
+    fn struck(&self, index: usize, cell: &TrackCell, aim: &Aim, notes: &[SongNote], back: usize, frames: usize, segment: Segment, early: bool, phrased: bool) -> Option<(Option<Lane>, Restarts)> {
         let from = self.frame - back as i64;
         let to = from + frames as i64;
         let (anchor, restarts) = match source(&cell.rows, aim)? {
@@ -244,22 +244,22 @@ impl Renderer {
                 (anchor, restarts)
             }
             Source::Input => {
-                let fpb = segment.frames_per_beat;
-                let ahead = at + frames as f64 / fpb;
+                let line = segment.transport();
                 let played: &[SongNote] = if segment.playing { notes } else { &[] };
+                let landings = || struck(played, phrased).map(|start| line.frame_of(start)).take_while(|landed| *landed < to);
                 let (mut latest, mut first) = (None, None);
-                for start in struck(played, phrased).take_while(|start| *start < ahead) {
-                    if start <= at {
-                        latest = Some(start);
+                for landed in landings() {
+                    if landed <= from {
+                        latest = Some(landed);
                     } else {
-                        first = first.or(Some(start));
+                        first = first.or(Some(landed));
                     }
                 }
-                let heard = first.filter(|_| early).or(latest).map(|start| (from - ((at - start) * fpb).round() as i64, 0.0));
+                let heard = first.filter(|_| early).or(latest).map(|landed| (landed, 0.0));
                 let keyed = self.keys.get(index).copied().flatten().map(|key| (key.frame, key.drift));
                 let led = self.leaders.get(index).copied().flatten().and_then(|leader| self.led(leader, from, to, early, phrased));
                 let anchor = heard.into_iter().chain(keyed).chain(led).max_by_key(|(frame, _)| *frame);
-                let restarts = Restarts::of(struck(played, phrased).map(|start| (start - at) * fpb).skip_while(|landing| *landing < 0.5).take_while(|landing| landing.round() < frames as f64));
+                let restarts = Restarts::of(landings().skip_while(|landed| *landed <= from).map(|landed| (landed - from) as f64));
                 (anchor, restarts)
             }
         };

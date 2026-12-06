@@ -1,3 +1,4 @@
+use crate::arp::Transport;
 use crate::project::BEATS_PER_BAR;
 
 const DOWNBEAT_HZ: f64 = 1000.0;
@@ -21,21 +22,20 @@ impl Metronome {
         Metronome { sample_rate, decay, envelope: 0.0, phase: 0.0, step: 0.0 }
     }
 
-    pub fn render(&mut self, l: &mut [f32], r: &mut [f32], beat: Option<f64>, frames_per_beat: f64) {
+    pub fn render(&mut self, l: &mut [f32], r: &mut [f32], now: i64, transport: Option<Transport>) {
         let n = l.len().min(r.len());
         let mut at = 0;
-        if let Some(start) = beat {
-            let half_frame = 0.5 / frames_per_beat;
-            let mut next = (start - half_frame).ceil();
+        if let Some(transport) = transport {
+            let mut beat = transport.first(now, transport.beat_at(now).ceil() as i64, |beat| beat as f64);
             loop {
-                let frame = ((next - start) * frames_per_beat).round().max(0.0) as usize;
+                let frame = (transport.frame_of(beat as f64) - now) as usize;
                 if frame >= n {
                     break;
                 }
                 self.ring(&mut l[at..frame], &mut r[at..frame]);
-                self.strike(next.rem_euclid(f64::from(BEATS_PER_BAR)) == 0.0);
+                self.strike(beat.rem_euclid(i64::from(BEATS_PER_BAR)) == 0);
                 at = frame;
-                next += 1.0;
+                beat += 1;
             }
         }
         self.ring(&mut l[at..n], &mut r[at..n]);

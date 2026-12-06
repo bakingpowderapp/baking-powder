@@ -291,8 +291,7 @@ impl Stream {
         loop {
             let until = fed.get(cued).map_or(d.frames, |(at, _)| ((at - d.now).max(0) as usize).clamp(done, d.frames));
             if until > done {
-                let transport = d.transport.map(|transport| Transport { beat: transport.beat + done as f64 / d.frames_per_beat });
-                runner.render(self, d.now + done as i64, until - done, d.frames_per_beat, d.clock.sample_rate, transport, |stream, _, to| stream.now = d.now + (done + to) as i64);
+                runner.render(self, d.now + done as i64, until - done, d.frames_per_beat, d.clock.sample_rate, d.transport, |stream, _, to| stream.now = d.now + (done + to) as i64);
                 done = until;
             }
             if cued >= fed.len() {

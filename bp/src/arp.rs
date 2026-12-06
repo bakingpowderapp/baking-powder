@@ -587,9 +587,8 @@ fn lines_before(beat: f64, step: f64) -> i64 {
     (beat / step - LINE_EPSILON).ceil() as i64
 }
 
-fn swung_lines_before(beat: f64, step: f64, delay: f64) -> i64 {
-    let line = lines_before(beat, step);
-    if (line - 1).rem_euclid(2) == 1 && (line - 1) as f64 * step + delay >= beat - LINE_EPSILON * step { line - 1 } else { line }
+fn swung(line: i64, step: f64, delay: f64) -> f64 {
+    line as f64 * step + if line.rem_euclid(2) == 1 { delay } else { 0.0 }
 }
 
 #[derive(Clone, Copy)]
@@ -611,6 +610,30 @@ fn transposed(midi: u8, semitones: i8) -> Option<u8> {
 #[derive(Clone, Copy)]
 pub struct Transport {
     pub beat: f64,
+    pub frame: i64,
+    pub frames_per_beat: f64,
+}
+
+impl Transport {
+    pub fn beat_at(&self, frame: i64) -> f64 {
+        self.beat + (frame - self.frame) as f64 / self.frames_per_beat
+    }
+
+    pub fn frame_of(&self, beat: f64) -> i64 {
+        self.frame + ((beat - self.beat) * self.frames_per_beat + 0.5).floor() as i64
+    }
+
+    pub fn first(&self, from: i64, guess: i64, beat_of: impl Fn(i64) -> f64) -> i64 {
+        let lands = |index: i64| self.frame_of(beat_of(index));
+        let mut index = guess;
+        while lands(index - 1) >= from {
+            index -= 1;
+        }
+        while lands(index) < from {
+            index += 1;
+        }
+        index
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -634,8 +657,8 @@ impl Cue {
 }
 
 struct Grid {
-    at: f64,
-    stride: f64,
+    transport: Transport,
+    step: f64,
     delay: f64,
     line: i64,
     to: i64,
@@ -643,12 +666,15 @@ struct Grid {
 
 impl Grid {
     fn peek(&self) -> Option<i64> {
-        (self.line < self.to).then(|| (self.at + if self.line.rem_euclid(2) == 1 { self.delay } else { 0.0 }).round() as i64)
+        (self.line < self.to).then(|| self.transport.frame_of(swung(self.line, self.step, self.delay)))
     }
 
     fn take(&mut self) {
-        self.at += self.stride;
         self.line += 1;
+    }
+
+    fn next(&self) -> f64 {
+        self.transport.frame as f64 + (self.line as f64 * self.step - self.transport.beat) * self.transport.frames_per_beat
     }
 }
 
@@ -673,7 +699,7 @@ pub struct Runner {
     playing: Option<i64>,
     sounding: [(u8, u8, u8); HELD],
     sounding_len: usize,
-    placed: Option<(i64, f64, f64)>,
+    placed: Option<Transport>,
     snapper: Snapper,
     transpose: i8,
     entered: [u8; 128],
@@ -774,7 +800,7 @@ impl Runner {
     }
 
     pub fn place(&mut self, frame: i64, beat: f64, frames_per_beat: f64) {
-        self.placed = Some((frame, beat, frames_per_beat));
+        self.placed = Some(Transport { beat, frame, frames_per_beat });
         self.snapper.restart();
     }
 
@@ -788,7 +814,7 @@ impl Runner {
     }
 
     fn drawn(&self, now: i64) -> i64 {
-        self.placed.map_or(now, |(frame, beat, frames_per_beat)| ((beat + (now - frame) as f64 / frames_per_beat) * DRAWS_PER_BEAT).round() as i64)
+        self.placed.map_or(now, |placed| (placed.beat_at(now) * DRAWS_PER_BEAT).round() as i64)
     }
 
     pub fn retime(&mut self, now: i64, ratio: f64) {
@@ -1023,19 +1049,11 @@ impl Runner {
         }
     }
 
-    fn grid(&self, transport: Transport, now: i64, frames: usize, frames_per_beat: f64) -> Grid {
-        let step_beats = self.arp.rate.beats();
-        let half_frame = 0.5 / frames_per_beat;
-        let block_end = transport.beat + frames as f64 / frames_per_beat;
-        let delay_beats = self.arp.swing * HALF_STEP * step_beats;
-        let from = swung_lines_before(transport.beat - half_frame, step_beats, delay_beats);
-        Grid {
-            at: now as f64 + (from as f64 * step_beats - transport.beat) * frames_per_beat,
-            stride: step_beats * frames_per_beat,
-            delay: delay_beats * frames_per_beat,
-            line: from,
-            to: swung_lines_before(block_end - half_frame, step_beats, delay_beats),
-        }
+    fn grid(&self, transport: Transport, now: i64, frames: usize) -> Grid {
+        let step = self.arp.rate.beats();
+        let delay = self.arp.swing * HALF_STEP * step;
+        let first = |at: i64| transport.first(at, lines_before(transport.beat_at(at), step), |line| swung(line, step, delay));
+        Grid { transport, step, delay, line: first(now), to: first(now + frames as i64) }
     }
 
     fn due_step(&self, step_frames: f64) -> i64 {
@@ -1043,11 +1061,11 @@ impl Runner {
     }
 
     pub fn render<S: Sink>(&mut self, sink: &mut S, now: i64, frames: usize, frames_per_beat: f64, frames_per_second: f64, transport: Option<Transport>, mut span: impl FnMut(&mut S, usize, usize)) {
-        self.placed = transport.map(|transport| (now, transport.beat, frames_per_beat));
+        self.placed = transport;
         let end = now + frames as i64;
         let step_frames = self.arp.step_frames(frames_per_beat, frames_per_second);
         let stride = step_frames.max(1.0);
-        let mut grid = transport.filter(|_| self.arp.sync && !self.arp.retrigger).map(|transport| self.grid(transport, now, frames, frames_per_beat));
+        let mut grid = transport.filter(|_| self.arp.sync && !self.arp.retrigger).map(|transport| self.grid(transport, now, frames));
         if self.arp.on && grid.is_none() {
             self.catch_up(now, stride, step_frames);
         }
@@ -1091,7 +1109,7 @@ impl Runner {
         if let Some(grid) = grid
             && self.arp.on
         {
-            self.next = grid.at;
+            self.next = grid.next();
         }
     }
 

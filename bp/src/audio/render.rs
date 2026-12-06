@@ -15,8 +15,8 @@ const TIMED_SPANS: u64 = 16;
 
 #[derive(Clone, Copy)]
 pub(super) struct Pour {
-    pub(super) beat: f64,
-    pub(super) origin: f64,
+    pub(super) transport: Transport,
+    pub(super) origin: i64,
 }
 
 #[derive(Clone, Copy)]
@@ -169,13 +169,13 @@ struct Active {
 
 #[derive(Clone, Copy)]
 struct Outgoing {
-    beat: f64,
+    transport: Transport,
     done: usize,
 }
 
 impl Outgoing {
-    fn at(beat: f64) -> Outgoing {
-        Outgoing { beat, done: 0 }
+    fn on(transport: Transport) -> Outgoing {
+        Outgoing { transport, done: 0 }
     }
 }
 
@@ -223,7 +223,7 @@ pub struct Renderer {
     rest_seconds: f64,
     anchor: f64,
     anchor_frame: i64,
-    origin: f64,
+    origin: i64,
     tail: Option<Outgoing>,
     lanes_due: bool,
     preview: Option<Preview>,
@@ -357,7 +357,7 @@ impl Renderer {
             rest_seconds: 0.0,
             anchor: 0.0,
             anchor_frame: 0,
-            origin: 0.0,
+            origin: 0,
             tail: None,
             lanes_due: true,
             preview: None,
@@ -675,7 +675,7 @@ impl Renderer {
             }
             if seek.is_some_and(|frames| frames == span) && let Some((start, _)) = self.range {
                 self.wraps = self.wraps.wrapping_add(1);
-                self.tail = Some(Outgoing::at(self.position));
+                self.tail = Some(Outgoing::on(self.line().transport()));
                 self.seek(start);
             }
         }
@@ -704,11 +704,11 @@ impl Renderer {
         self.advance(n);
         self.rehearse(n);
         let (now, frames_per_beat) = (self.frame, self.frames_per_beat);
-        let transport = beat.map(|beat| Transport { beat });
-        let pour = beat.map(|beat| Pour { beat, origin: self.origin });
+        let transport = beat.map(|_| self.line().transport());
+        let pour = transport.map(|transport| Pour { transport, origin: self.origin });
         let tail = self.tail.take();
-        self.tail = tail.filter(|outgoing| outgoing.done + n < SPLICE).map(|outgoing| Outgoing { beat: outgoing.beat + n as f64 / frames_per_beat, done: outgoing.done + n });
-        let tail = tail.map(|outgoing| (outgoing.beat, Ramp::Down { over: SPLICE, done: outgoing.done }));
+        self.tail = tail.filter(|outgoing| outgoing.done + n < SPLICE).map(|outgoing| Outgoing { done: outgoing.done + n, ..outgoing });
+        let tail = tail.map(|outgoing| (outgoing.transport, Ramp::Down { over: SPLICE, done: outgoing.done }));
         let laned = std::mem::take(&mut self.lanes_due) || lane_step.is_none();
         let reach = lane_step.unwrap_or(n);
         if laned {
@@ -788,8 +788,8 @@ impl Renderer {
         publish(&self.meters.rehearsal_beat, self.rehearsal.as_ref().map_or(f64::NAN, |_| (now - self.rehearsal_began) as f64 / frames_per_beat));
         let heard = now - self.output as i64;
         let struck = self.table.segments.at(self.mark, heard);
-        let (ticked, spacing) = if struck.frame == self.anchor_frame { (beat.map(|beat| beat - self.output as f64 / frames_per_beat), frames_per_beat) } else { (beat.map(|_| struck.beat_at(heard)), struck.frames_per_beat) };
-        self.metronome.render(&mut out_l[..n], &mut out_r[..n], ticked.filter(|_| self.click), spacing);
+        let ticking = beat.and(Some(struck)).filter(|struck| self.click && struck.playing).map(|struck| struck.transport());
+        self.metronome.render(&mut out_l[..n], &mut out_r[..n], heard, ticking);
         let splice = self.splice;
         let (mut peak_l, mut peak_r) = (0.0f32, 0.0f32);
         for i in 0..n {

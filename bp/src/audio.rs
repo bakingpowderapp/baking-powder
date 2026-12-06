@@ -743,8 +743,7 @@ pub fn bounce(name: String, clips: &[Clip], waves: &[Arc<Wave>], bpm: f64, start
             let n = EXPORT_BLOCK.min(frames - done);
             left[..n].fill(0.0);
             right[..n].fill(0.0);
-            let beat = beats(start) + done as f64 / frames_per_beat;
-            pour(&plays, beat, Ramp::Up(f64::from(FADE)), frames_per_beat, rate, &mut left[..n], &mut right[..n]);
+            pour(&plays, Transport { beat: beats(start), frame: 0, frames_per_beat }, done as i64, Ramp::Up(f64::from(FADE)), rate, &mut left[..n], &mut right[..n]);
             for (at, (l, r)) in left[..n].iter().zip(&right[..n]).enumerate() {
                 let fade = faded(done + at);
                 let (l, r) = (l / fade * scale, r / fade * scale);

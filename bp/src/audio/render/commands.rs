@@ -303,7 +303,7 @@ impl Renderer {
             Message::Stop => {
                 self.release_active();
                 if self.playing {
-                    self.tail = Some(Outgoing::at(self.position));
+                    self.tail = Some(Outgoing::on(self.line().transport()));
                     self.rest();
                     self.playing = false;
                     self.begin_segment();
@@ -333,7 +333,7 @@ impl Renderer {
         }
         restart_rows(&self.table.master, cold);
         if self.playing {
-            self.tail = Some(Outgoing::at(self.position));
+            self.tail = Some(Outgoing::on(self.line().transport()));
         }
         self.playing = true;
         self.plays = self.plays.wrapping_add(1);

@@ -130,7 +130,7 @@ pub(super) struct Flattening {
 
 pub(super) enum Bound {
     File(String),
-    Track { at: usize, start: i32, length: i32 },
+    Track { at: usize, joins: bool, start: i32, length: i32 },
     Flatten { flattening: Flattening, rest: Vec<Flattening>, total: usize, unflattened: Box<Project> },
 }
 
@@ -951,11 +951,21 @@ impl App {
         let Some(export) = audio::Export::start(&self.project, &self.pool.waves, (start, end), audio::Tail::Cut) else {
             return false;
         };
-        let at = self.project.tracks.len();
+        let (at, joins) = self.bounce_slot();
         let name = self.pool.fresh_name(&format!("Master {BOUNCE}"));
         let title = format!("{BOUNCING} · {}", spanned(end - start).to_uppercase());
-        self.disk.exporting = Some(Exporting { rendering: Rendering::Sound(Bound::Track { at, start, length: end - start }, export), name, title, age: 0.0 });
+        self.disk.exporting = Some(Exporting { rendering: Rendering::Sound(Bound::Track { at, joins, start, length: end - start }, export), name, title, age: 0.0 });
         true
+    }
+
+    fn bounce_slot(&self) -> (usize, bool) {
+        let tracks = &self.project.tracks;
+        let soloed: Vec<usize> = (0..tracks.len()).filter(|&track| tracks[track].solo).collect();
+        match soloed[..] {
+            [group] if tracks[group].group => (group + 1 + self.project.members_of(group).len(), false),
+            [track] => (track + 1, true),
+            _ => (tracks.len(), false),
+        }
     }
 
     pub(super) fn flatten_targets(&self) -> Vec<Flattening> {
@@ -1049,7 +1059,7 @@ impl App {
         }
     }
 
-    fn land_bounce(&mut self, name: String, at: usize, start: i32, length: i32, bytes: Option<Vec<u8>>) {
+    fn land_bounce(&mut self, name: String, at: usize, joins: bool, start: i32, length: i32, bytes: Option<Vec<u8>>) {
         let Some(mut wave) = bytes.and_then(|bytes| Wave::parse(name.clone(), String::new(), &bytes).ok()) else {
             self.disk.export_stem = Some(name);
             self.disk.saved_note = Some((Saved::ExportFailed, FAILED_SECONDS));
@@ -1058,8 +1068,11 @@ impl App {
         wave.path = None;
         self.pool.keep(wave, None);
         let at = at.min(self.project.tracks.len());
-        if !self.insert_track(at, Track { name: name.clone(), ..Track::audio() }, false) {
+        if !self.insert_track(at, Track { name: name.clone(), ..Track::audio() }, joins) {
             return;
+        }
+        if let Some(group) = self.project.group_of(at) {
+            self.project.tracks[group].folded = false;
         }
         self.select(at);
         let bpm = self.project.bpm;
@@ -1096,7 +1109,7 @@ impl App {
                             Some(bytes) => self.requests.push(Request::Exported { path, bytes }),
                             None => self.exported(path, false),
                         },
-                        Bound::Track { at, start, length } => self.land_bounce(exporting.name, at, start, length, bytes),
+                        Bound::Track { at, joins, start, length } => self.land_bounce(exporting.name, at, joins, start, length, bytes),
                         Bound::Flatten { flattening, rest, total, unflattened } => self.land_flatten(flattening, rest, total, unflattened, bytes),
                     }
                 }

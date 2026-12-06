@@ -39,15 +39,23 @@ pub(super) struct MasterDrag {
 pub(super) const TRIM_DESC: &str = "Drag to move every track up to 3 dB";
 const TRIM_PX_PER_TENTH: i32 = 3;
 const TRIM_MOST_TENTHS: i32 = 30;
+const TRIM_ROOM_SLACK: f32 = 1e-3;
 
 #[derive(Clone)]
 pub(super) struct TrimDrag {
     pub(super) origin_y: i32,
     pub(super) tenths: i32,
+    pub(super) rise: i32,
     pub(super) origins: Vec<(usize, f32, Automation)>,
 }
 
 impl TrimDrag {
+    pub(super) fn new(origin_y: i32, origins: Vec<(usize, f32, Automation)>) -> TrimDrag {
+        let room = origins.iter().map(|(_, gain, automation)| headroom(*gain, automation)).fold(f32::INFINITY, f32::min);
+        let rise = (room * 10.0 + TRIM_ROOM_SLACK).floor().clamp(0.0, TRIM_MOST_TENTHS as f32) as i32;
+        TrimDrag { origin_y, tenths: 0, rise, origins }
+    }
+
     pub(super) fn label(&self) -> String {
         let sign = match self.tenths.signum() {
             1 => "+",
@@ -59,7 +67,7 @@ impl TrimDrag {
     }
 
     pub(super) fn moved(&mut self, y: i32, tracks: &mut [Track]) -> bool {
-        let tenths = ((self.origin_y - y) / TRIM_PX_PER_TENTH).clamp(-TRIM_MOST_TENTHS, TRIM_MOST_TENTHS);
+        let tenths = ((self.origin_y - y) / TRIM_PX_PER_TENTH).clamp(-TRIM_MOST_TENTHS, self.rise);
         if tenths == self.tenths {
             return false;
         }
@@ -84,9 +92,27 @@ fn trimmed_travel(travel: f32, db: f32) -> f32 {
     if db == 0.0 { travel } else { gain_to_position(trimmed_gain(position_to_gain(travel.clamp(0.0, 1.0)), db)).clamp(0.0, 1.0) }
 }
 
+fn gain_room(gain: f32) -> f32 {
+    20.0 * (position_to_gain(1.0) / gain).log10()
+}
+
+fn travel_room(travel: f32) -> f32 {
+    gain_room(position_to_gain(travel.clamp(0.0, 1.0)))
+}
+
+fn trims(curve: &Curve) -> bool {
+    curve.aim == Aim::Gain && matches!(curve.lfo, None | Some(LfoField::Center))
+}
+
+fn headroom(gain: f32, automation: &Automation) -> f32 {
+    let nodes = automation.curves.iter().filter(|curve| trims(curve)).flat_map(|curve| curve.nodes.iter().map(|node| node.travel));
+    let centres = automation.lfos.iter().filter(|lfo| lfo.aim == Aim::Gain).map(|lfo| lfo.centre as f32);
+    nodes.chain(centres).map(travel_room).fold(gain_room(gain), f32::min)
+}
+
 fn trimmed_automation(automation: &Automation, db: f32) -> Automation {
     let mut trimmed = automation.clone();
-    for curve in trimmed.curves.iter_mut().filter(|curve| curve.aim == Aim::Gain && matches!(curve.lfo, None | Some(LfoField::Center))) {
+    for curve in trimmed.curves.iter_mut().filter(|curve| trims(curve)) {
         for node in &mut curve.nodes {
             node.travel = trimmed_travel(node.travel, db);
         }
@@ -612,7 +638,7 @@ impl App {
             audio.clear_clip();
         }
         let origins = self.project.tracks.iter().enumerate().filter(|(_, track)| !track.group).map(|(index, track)| (index, track.gain, track.automation.clone())).collect();
-        self.drag = Some(Drag::Trim(TrimDrag { origin_y: y, tenths: 0, origins }));
+        self.drag = Some(Drag::Trim(TrimDrag::new(y, origins)));
         true
     }
 

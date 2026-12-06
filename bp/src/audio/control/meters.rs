@@ -158,8 +158,9 @@ impl Audio {
     }
 
     pub fn settled(&mut self, playing: bool) -> bool {
+        let landed = self.lids.landed();
         if self.link.sending() {
-            return false;
+            return landed;
         }
         let batches = self.link.batches();
         let mut settled = false;
@@ -176,7 +177,7 @@ impl Audio {
                 }
             }
         }
-        settled
+        settled || landed
     }
 
     pub(crate) fn deepen(&self, hosts: &[Host], deepest: &mut [[f32; RACK_ROWS]]) {

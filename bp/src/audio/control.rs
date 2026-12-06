@@ -207,6 +207,7 @@ impl Audio {
             rehearsal_beat: unpublished(),
         });
         let playhead = Arc::new(AtomicU64::new(pack(0.0, 0, 0)));
+        let lids = if matches!(seer, Seer::Thread { .. }) { Lids::spawn() } else { Lids::default() };
         let audio = Audio {
             link: Link { sender, held: RefCell::new(VecDeque::new()), batch: Cell::new(None), batches: Cell::new(0), sample_rate, max_frames },
             reclaim,
@@ -244,7 +245,7 @@ impl Audio {
             timing: Timing::default(),
             cleared: false,
             beats: Vec::new(),
-            lids: Lids::default(),
+            lids,
         };
         let table = Arc::new(Table::new(max_frames, cap(sample_rate), Arc::clone(&meters)));
         table.warm();

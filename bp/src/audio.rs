@@ -716,7 +716,7 @@ fn fade_out(left: &mut [f32], right: &mut [f32], to_end: usize) {
 
 pub fn bounce(name: String, clips: &[Clip], waves: &[Arc<Wave>], bpm: f64, start: i32, end: i32) -> Option<(Wave, f64)> {
     let track = Track { clips: clips.to_vec(), ..Track::audio() };
-    let plays = control::plays(&track, waves, bpm, &mut Vec::new(), &mut Lids::default());
+    let plays = control::plays(0, &track, waves, bpm, &mut Vec::new(), &mut Lids::default());
     let rate = plays.first()?.wave.rate;
     let channels = if plays.iter().any(|play| play.wave.channels == 2) { 2 } else { 1 };
     let frames_per_beat = frames_per_beat(rate, bpm);

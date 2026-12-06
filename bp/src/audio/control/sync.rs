@@ -24,16 +24,17 @@ pub(in crate::audio) fn beats_of(cache: &mut Vec<(Arc<Wave>, Arc<Beats>)>, wave:
     beats
 }
 
-pub(in crate::audio) fn plays(track: &Track, waves: &[Arc<Wave>], bpm: f64, cache: &mut Vec<(Arc<Wave>, Arc<Beats>)>, lidding: &mut Lids) -> Vec<Play> {
+pub(in crate::audio) fn plays(index: usize, track: &Track, waves: &[Arc<Wave>], bpm: f64, cache: &mut Vec<(Arc<Wave>, Arc<Beats>)>, lidding: &mut Lids) -> Vec<Play> {
     let mut plays: Vec<Play> = track
         .clips
         .iter()
-        .filter_map(|clip| {
+        .enumerate()
+        .filter_map(|(at, clip)| {
             let file = clip.file.as_ref()?;
             let wave = waves.iter().find(|wave| wave.name == file.name).filter(|wave| wave.frames() > 0)?;
             let regions: Vec<Region> = file.spans.iter().map(|span| Region { from: span.from * wave.rate, to: span.to * wave.rate, gain: span.gain() as f32 }).collect();
             let gain = file.gain() as f32;
-            let lids = lidding.of(wave, gain, &regions, file.fades, &file.ceilings);
+            let lids = lidding.of((index, at), wave, gain, &regions, file.fades, &file.ceilings);
             let warp = file.warp.then(|| Warped { beats: beats_of(cache, wave), ratio: file.warp_ratio(bpm), mode: file.gap, tau: warp::decay_frames(file.envelope as f32, wave.rate) });
             Some(Play { start: beats(clip.start), end: beats(clip.end()), anchor: file.anchor(beats(clip.start), bpm), ratio: file.ratio(), stop: file.stop(wave.frames(), wave.rate), gain, wave: Arc::clone(wave), regions, fades: file.fades, lids, warp })
         })
@@ -409,7 +410,7 @@ impl Audio {
                     self.link.renew(Host::Track(index), row, *entry, false);
                 }
             }
-            let plays = plays(track, waves, project.bpm, &mut self.beats, &mut self.lids);
+            let plays = plays(index, track, waves, project.bpm, &mut self.beats, &mut self.lids);
             if mirror.plays != plays {
                 mirror.plays = plays.clone();
                 self.link.send(Message::Plays { track: index, plays });

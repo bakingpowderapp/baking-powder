@@ -1,9 +1,7 @@
 use sdk::draw::{DrawList, Rect, Tone};
 use sdk::font;
-use sdk::json::Json;
-use sdk::schema::{Fields, number};
-use crate::grid::{Lane, Line, PHRASE_BARS, PLAYHEAD_W, nearest_line};
-use crate::project::{BEATS_PER_BAR, LONGEST_TICKS, TICKS_PER_BAR, beats, ticks};
+use crate::grid::{Lane, Line, Loop, PHRASE_BARS, PLAYHEAD_W, nearest_line};
+use crate::project::{BEATS_PER_BAR, TICKS_PER_BAR, beats};
 
 pub const H: i32 = 18;
 const LINE_W: i32 = 2;
@@ -20,57 +18,6 @@ const NUMBER_TOP: i32 = 1;
 const NUMBER_GAP: i32 = 3;
 const NUMBER_ROOM: i32 = 6;
 const NUMBER_EVERY: [i32; 4] = [1, 4, 16, 64];
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct Loop {
-    pub start: i32,
-    pub end: i32,
-}
-
-impl Loop {
-    pub fn bar(tick: i32) -> Loop {
-        let start = tick.div_euclid(TICKS_PER_BAR) * TICKS_PER_BAR;
-        Loop { start, end: start + TICKS_PER_BAR }
-    }
-
-    fn at(self, start: i32) -> Loop {
-        Loop { start, end: start + self.end - self.start }
-    }
-
-    pub fn valid(self) -> bool {
-        self.start >= 0 && self.end > self.start
-    }
-
-    pub fn contains(self, beat: f64) -> bool {
-        beat >= beats(self.start) && beat < beats(self.end)
-    }
-
-    pub fn beats(self) -> (f64, f64) {
-        (beats(self.start), beats(self.end))
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-pub struct Marks {
-    pub range: Option<Loop>,
-    pub from: i32,
-}
-
-impl Marks {
-    pub fn spell(self, fields: &mut Fields) {
-        fields.number("playheadBeat", beats(self.from), 0.0);
-        if let Some(range) = self.range {
-            fields.push("loopStartBeat", Json::Number(beats(range.start)));
-            fields.push("loopEndBeat", Json::Number(beats(range.end)));
-        }
-    }
-
-    pub fn read(json: &Json) -> Marks {
-        let tick = |key: &str, default: f64| ticks(number(Some(json), key, default)).min(LONGEST_TICKS);
-        let range = Some(Loop { start: tick("loopStartBeat", -1.0), end: tick("loopEndBeat", -1.0) }).filter(|range| range.valid());
-        Marks { range, from: tick("playheadBeat", 0.0).max(0) }
-    }
-}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Hit {

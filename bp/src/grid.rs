@@ -1,6 +1,8 @@
 use sdk::division::Division;
 use sdk::draw::{DrawList, Rect, Tone};
-use crate::project::{BEATS_PER_BAR, Clip, File, TICKS_PER_BAR, TICKS_PER_BEAT, beats, ticks};
+use sdk::json::Json;
+use sdk::schema::{Fields, number};
+use crate::project::{BEATS_PER_BAR, Clip, File, LONGEST_TICKS, TICKS_PER_BAR, TICKS_PER_BEAT, beats, ticks};
 use crate::wav::Wave;
 
 pub const SNAPS: [Division; 15] = [
@@ -52,6 +54,57 @@ pub enum Line {
     Phrase,
     Bar,
     Step,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Loop {
+    pub start: i32,
+    pub end: i32,
+}
+
+impl Loop {
+    pub fn bar(tick: i32) -> Loop {
+        let start = tick.div_euclid(TICKS_PER_BAR) * TICKS_PER_BAR;
+        Loop { start, end: start + TICKS_PER_BAR }
+    }
+
+    pub fn at(self, start: i32) -> Loop {
+        Loop { start, end: start + self.end - self.start }
+    }
+
+    pub fn valid(self) -> bool {
+        self.start >= 0 && self.end > self.start
+    }
+
+    pub fn contains(self, beat: f64) -> bool {
+        beat >= beats(self.start) && beat < beats(self.end)
+    }
+
+    pub fn beats(self) -> (f64, f64) {
+        (beats(self.start), beats(self.end))
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct Marks {
+    pub range: Option<Loop>,
+    pub from: i32,
+}
+
+impl Marks {
+    pub fn spell(self, fields: &mut Fields) {
+        fields.number("playheadBeat", beats(self.from), 0.0);
+        if let Some(range) = self.range {
+            fields.push("loopStartBeat", Json::Number(beats(range.start)));
+            fields.push("loopEndBeat", Json::Number(beats(range.end)));
+        }
+    }
+
+    pub fn read(json: &Json) -> Marks {
+        let tick = |key: &str, default: f64| ticks(number(Some(json), key, default)).min(LONGEST_TICKS);
+        let range = Some(Loop { start: tick("loopStartBeat", -1.0), end: tick("loopEndBeat", -1.0) }).filter(|range| range.valid());
+        Marks { range, from: tick("playheadBeat", 0.0).max(0) }
+    }
 }
 
 pub fn step_of(snap: Division) -> i32 {

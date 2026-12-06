@@ -155,7 +155,7 @@ impl App {
         self.refresh();
         self.reread();
         self.recover_missing();
-        self.roll.remember(number(Some(&json), "roll_zoom", f64::from(roll::ZOOM_DEFAULT)) as i32, flag(Some(&json), "roll_big", false), flag(Some(&json), "roll_guide", false), flag(Some(&json), "roll_preview", true), number(Some(&json), "roll_time", f64::from(roll::TIME_MIN)) as f32);
+        self.roll.remember(number(Some(&json), "roll_zoom", f64::from(roll::ZOOM_DEFAULT)) as i32, flag(Some(&json), "roll_big", false), flag(Some(&json), "roll_guide", false), flag(Some(&json), "roll_in_key", false), flag(Some(&json), "roll_preview", true), number(Some(&json), "roll_time", f64::from(roll::TIME_MIN)) as f32);
         self.selection.clips = items(Some(&json), "picked").iter().filter_map(pick_key).collect();
         self.selection.paste_point = json.get("paste_point").and_then(pick_key).filter(|(track, _)| *track < self.project.tracks.len());
         self.drop_lost_picks();
@@ -255,6 +255,7 @@ impl App {
         fields.number("roll_zoom", f64::from(self.roll.zoom()), f64::from(roll::ZOOM_DEFAULT));
         fields.flag("roll_big", self.roll.big(), false);
         fields.flag("roll_guide", self.roll.guide(), false);
+        fields.flag("roll_in_key", self.roll.in_key(), false);
         fields.flag("roll_preview", self.roll.preview(), true);
         fields.number("roll_time", f64::from(self.roll.time()), f64::from(roll::TIME_MIN));
         fields.list("picked", self.selection.clips.iter().map(|&(track, start)| Json::Array(vec![Json::Number(track as f64), Json::Number(beats(start))])).collect());

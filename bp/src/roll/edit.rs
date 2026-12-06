@@ -1,6 +1,6 @@
 use crate::arp::Join;
 use crate::project::{Clip, Note, TICKS_PER_BEAT};
-use super::{LOW, TOP, PITCHES, TOUCH, Dial, Hit, NoteKey, Shift, Stretch, Drag, Roll, Side, key, least, quantized, reversed, shown, snap_after, snap_before, snap_round, shifted, stretched};
+use super::{LOW, TOP, TOUCH, Dial, Hit, NoteKey, Shift, Stretch, Drag, Roll, Side, key, least, quantized, reversed, snap_after, snap_before, snap_round, shifted, stretched};
 
 fn joins_after(notes: &[Note]) -> Vec<Join> {
     let mut joins = vec![Join::Play; notes.len()];
@@ -121,7 +121,7 @@ impl Roll {
     }
 
     pub fn paste(&mut self, clip: &mut Clip, notes: &[Note]) -> bool {
-        let fitted = within(notes.iter().copied(), clip.beats());
+        let fitted = within(notes.iter().map(|note| Note { pitch: self.nearest(note.pitch), ..*note }), clip.beats());
         if self.drag.is_some() || fitted.is_empty() {
             return false;
         }
@@ -176,7 +176,7 @@ impl Roll {
             return false;
         }
         let (all, beats) = (self.picked.is_empty(), clip.beats());
-        let Some(snapped) = quantize(clip, self.snap, |_, note| if all { shown(note, beats) } else { self.picked.contains(&key(note)) }) else {
+        let Some(snapped) = quantize(clip, self.snap, |_, note| if all { self.seen(note, beats) } else { self.picked.contains(&key(note)) }) else {
             return false;
         };
         self.picked = if all { Vec::new() } else { snapped.iter().map(key).collect() };
@@ -290,9 +290,16 @@ impl Roll {
     pub(super) fn shift_of(&self, shift: &Shift, clip: &Clip) -> (f32, i32) {
         let raw = (shift.at.0 - shift.origin.0) as f32 / self.beat_w(clip.beats());
         let beats = snap_round(shift.anchor.start + raw, self.snap) - shift.anchor.start;
-        let row_h = self.span() as f32 / PITCHES as f32;
+        let row_h = self.span() as f32 / self.count() as f32;
         let rows = ((shift.origin.1 - shift.at.1) as f32 / row_h).round() as i32;
-        bounded(&shift.notes, beats, rows, clip.beats())
+        self.climb(&shift.notes, beats, rows, clip.beats())
+    }
+
+    fn climb(&self, notes: &[Note], beats: f32, rows: i32, length: f32) -> (f32, i32) {
+        let (beats, _) = bounded(notes, beats, 0, length);
+        let highest = notes.iter().map(|note| self.index_of(note.pitch)).min().unwrap_or(0);
+        let lowest = notes.iter().map(|note| self.index_of(note.pitch)).max().unwrap_or(self.count() - 1);
+        (beats, rows.clamp((lowest - (self.count() - 1)).min(0), highest.max(0)))
     }
 
     pub fn nudge(&mut self, clip: &mut Clip, direction: i32, rows: i32) -> bool {
@@ -306,12 +313,12 @@ impl Roll {
             std::cmp::Ordering::Less => snap_before(first, self.snap) - first,
             std::cmp::Ordering::Equal => 0.0,
         };
-        let (beats, rows) = bounded(&moved, beats, rows, clip.beats());
+        let (beats, rows) = self.climb(&moved, beats, rows, clip.beats());
         if beats == 0.0 && rows == 0 {
             return false;
         }
         for note in &mut moved {
-            *note = shifted(note, beats, rows);
+            *note = self.stepped(note, beats, rows);
         }
         self.sounding = moved.first().map(|note| note.pitch);
         self.lay(clip, &rest, &moved);

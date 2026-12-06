@@ -5,7 +5,7 @@ use sdk::font;
 use crate::grid::{self, PLAYHEAD_W};
 use crate::project::{BEATS_PER_BAR, Clip, Note, TICKS_PER_BAR, TICKS_PER_BEAT, beats};
 use crate::theory::{Root, flat_spelled};
-use super::{LOW, TOP, KEYS, READOUT_SCALE, GUTTER, KEY_X, BLACK_W, BLACK, FIELD, CHOP, DASH, GRAB, NOTE_CELLS, STEP_PX, Ghost, Hit, Drag, Roll, key, handle_w, shown, shifted, step_of};
+use super::{LOW, TOP, KEYS, READOUT_SCALE, GUTTER, KEY_X, BLACK_W, BLACK, FIELD, CHOP, DASH, GRAB, NOTE_CELLS, STEP_PX, Ghost, Hit, Drag, Roll, key, handle_w, step_of};
 
 fn black(pitch: u8) -> bool {
     BLACK[usize::from(pitch % 12)]
@@ -81,7 +81,7 @@ impl Roll {
         let lo = self.pitch_at(self.h - 1).unwrap_or(LOW);
         let zooming = self.hover == Hit::Zoom;
         let outside = |pitch: u8| !scale.contains(&i32::from(pitch % 12));
-        for pitch in lo..=hi {
+        for pitch in self.rows_between(lo, hi) {
             let (y, h) = (self.row_y(pitch), self.row_h(pitch));
             let gutter = Rect::new(FRAME, y + frame, GUTTER, h - frame);
             let key_inner = Rect::new(KEY_X, y + frame, KEYS - KEY_X, h - frame);
@@ -113,12 +113,12 @@ impl Roll {
                     list.fill(key_inner.intersect(rows), FIELD[step]);
                 }
             }
-            if pitch % 12 == 0 {
+            if self.opens_octave(pitch) {
                 let text = name(pitch);
                 list.text(gutter.x + (gutter.w - font::width(&text, 1)) / 2, gutter.y + (gutter.h - font::GLYPH_H) / 2, &text, Tone::Ink100, 1);
             }
         }
-        for note in beside.iter().filter(|note| shown(note, length)) {
+        for note in beside.iter().filter(|note| self.seen(note, length)) {
             list.fill(self.note_rect(note, length).intersect(grid), Tone::Ink50);
         }
         let hovered = match self.hover {
@@ -126,7 +126,7 @@ impl Roll {
             _ => None,
         };
         let breath = self.breath();
-        for ghost in self.ghosts.iter().filter(|ghost| shown(&ghost.note, length)) {
+        for ghost in self.ghosts.iter().filter(|ghost| self.seen(&ghost.note, length)) {
             let rect = self.note_rect(&ghost.note, length);
             let lit = self.held == Some(ghost.hold()) || hovered == Some(ghost.hold());
             let (body, rim, lifted) = if lit { (Tone::Ink50, Tone::Ink75, Tone::Ink100) } else { (Tone::Ink25, Tone::Ink50, Tone::Ink75) };
@@ -150,7 +150,7 @@ impl Roll {
                 tick += step;
             }
         }
-        for pitch in lo..=hi {
+        for pitch in self.rows_between(lo, hi) {
             list.fill(Rect::new(0, self.row_y(pitch), w, frame).intersect(rows), Tone::Ink100);
         }
         list.fill(Rect::new(0, self.row_y(lo) + self.row_h(lo), w, frame).intersect(rows), Tone::Ink100);
@@ -160,7 +160,7 @@ impl Roll {
         for beat in (0..=length.floor() as i32).step_by(BEATS_PER_BAR as usize).filter(|&beat| fits_bars || beat == 0 || beat as f32 == length) {
             list.fill(Rect::new(self.x_of(beat as f32, length), PITCH, FRAME, self.visible()).intersect(grid), Tone::Ink100);
         }
-        for note in clip.notes.iter().filter(|note| shown(note, length)) {
+        for note in clip.notes.iter().filter(|note| self.seen(note, length)) {
             let rect = self.note_rect(note, length);
             block(list, rect, grid, outside(note.pitch), self.picked.contains(&key(note)), self.bracketed(note).then(|| handle_w(rect.w)));
             joined(list, rect, grid, note.articulation.join);
@@ -171,7 +171,7 @@ impl Roll {
         {
             let (beats, rows) = self.shift_of(shift, clip);
             for note in &shift.notes {
-                framed(list, self.note_rect(&shifted(note, beats, rows), length), grid, FRAME, Tone::Ink25);
+                framed(list, self.note_rect(&self.stepped(note, beats, rows), length), grid, FRAME, Tone::Ink25);
             }
         }
         if let Some(Drag::Marquee(marquee)) = &self.drag
@@ -182,7 +182,7 @@ impl Roll {
         if let Some(beat) = playhead.filter(|beat| *beat >= 0.0 && *beat < length) {
             list.fill(Rect::new(self.x_of(beat, length), PITCH, PLAYHEAD_W, self.visible()).intersect(grid), Tone::Ink100);
         }
-        let [(big, _), (save, _), (preview, _), (guide, _), (fit, _), (down, _), (up, _), (reverse, _), (halve, _), (double, _), (chords, _)] = self.header();
+        let [(big, _), (save, _), (preview, _), (guide, _), (in_key, _), (fit, _), (down, _), (up, _), (reverse, _), (halve, _), (double, _), (chords, _)] = self.header();
         let after = (NOTE_CELLS + 1) * KEYS;
         let readout = Rect::new(after, 0, (chords.x + FRAME - after).max(0), CELL);
         let inner = face::interior(readout);
@@ -216,7 +216,7 @@ impl Roll {
                 }
             }
         }
-        for (cell, label, on, hit) in [(chords, "CHORDS", false, Hit::Chords), (double, "×2", false, Hit::Double), (halve, "/2", false, Hit::Halve), (reverse, "REV", false, Hit::Reverse), (up, "+OCT", false, Hit::Up), (down, "−OCT", false, Hit::Down), (fit, "FIT", fitting, Hit::Fit), (guide, "GUIDE", self.guide, Hit::Guide), (preview, "PREVIEW", self.preview, Hit::Preview), (save, "SAVE", false, Hit::Save), (big, "BIG", self.big, Hit::Big)] {
+        for (cell, label, on, hit) in [(chords, "CHORDS", false, Hit::Chords), (double, "×2", false, Hit::Double), (halve, "/2", false, Hit::Halve), (reverse, "REV", false, Hit::Reverse), (up, "+OCT", false, Hit::Up), (down, "−OCT", false, Hit::Down), (fit, "FIT", fitting, Hit::Fit), (in_key, "IN KEY", self.in_key, Hit::InKey), (guide, "GUIDE", self.guide, Hit::Guide), (preview, "PREVIEW", self.preview, Hit::Preview), (save, "SAVE", false, Hit::Save), (big, "BIG", self.big, Hit::Big)] {
             list.fill(face::interior(cell), Tone::Ground);
             face::draw_word_cell(list, cell, label, on, self.hover == hit);
         }

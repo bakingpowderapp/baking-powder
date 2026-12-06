@@ -84,6 +84,8 @@ impl App {
             return;
         };
         let rect = self.roll_rect();
+        let scale = scale_pitch_classes(self.project.root, self.project.scale);
+        self.roll.set_key(&scale);
         self.roll.layout(rect.w, rect.h);
         let real = &self.project.tracks[track].clips[index];
         let preview = self.take_preview(track);
@@ -91,7 +93,6 @@ impl App {
         let held = self.held_ghosts(track);
         self.roll.set_ghosts(self.ghosts_of(track, clip), held);
         let playhead = self.playing.then(|| (self.playhead - beats(clip.start)) as f32);
-        let scale = scale_pitch_classes(self.project.root, self.project.scale);
         let beside = if self.roll.guide() { self.project.beside(track, clip) } else { Vec::new() };
         self.list.clip(Some(rect));
         self.list.transform((rect.x, rect.y), 1.0);

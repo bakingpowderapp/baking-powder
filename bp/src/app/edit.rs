@@ -240,6 +240,7 @@ impl App {
 
     pub(super) fn settle_roll(&mut self) {
         self.roll.set_snap(self.timeline.snap.beats() as f32);
+        self.roll.set_key(&scale_pitch_classes(self.project.root, self.project.scale));
         match self.edited_clip() {
             Some((track, index)) => {
                 let clip = &self.project.tracks[track].clips[index];

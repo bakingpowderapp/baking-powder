@@ -18,7 +18,6 @@ pub const TIME_MAX: f32 = 240.0;
 const LOW: u8 = 12;
 const TOP: u8 = 107;
 const OCTAVE: i32 = 12;
-const PITCHES: i32 = (TOP - LOW) as i32 + 1;
 const SNAP_DEFAULT: f32 = 1.0;
 const STEP_PX: f32 = 6.0;
 const ARM: i32 = 4;
@@ -38,6 +37,7 @@ const FIELD: [Tone; 4] = [Tone::Ground, Tone::Ink25, Tone::Ink50, Tone::Ink75];
 const PULSE_SECONDS: f32 = 1.5;
 const PULSE_STEPS: f32 = 16.0;
 const NOTE_CELLS: i32 = 5;
+const HEADER_CELLS: i32 = 12;
 const SHIFT_PX_PER_SEMITONE: i32 = 3;
 const MOD_STEP: f64 = 0.01;
 
@@ -142,6 +142,7 @@ pub enum Under {
     Save,
     Preview(bool),
     Guide(bool),
+    InKey(bool),
     Fit,
     Chords,
     Double,
@@ -210,6 +211,10 @@ pub fn shown(note: &Note, length: f32) -> bool {
     (LOW..=TOP).contains(&note.pitch) && note.start < length
 }
 
+fn rows_of(in_key: bool, key: &[bool; 12]) -> Vec<u8> {
+    (LOW..=TOP).rev().filter(|pitch| !in_key || key[usize::from(pitch % 12)]).collect()
+}
+
 pub(super) fn shifted(note: &Note, beats: f32, rows: i32) -> Note {
     Note { pitch: (i32::from(note.pitch) + rows) as u8, start: note.start + beats, ..*note }
 }
@@ -265,6 +270,7 @@ enum Hit {
     Save,
     Preview,
     Guide,
+    InKey,
     Fit,
     Chords,
     Double,
@@ -358,6 +364,9 @@ pub struct Roll {
     row: i32,
     big: bool,
     guide: bool,
+    in_key: bool,
+    key: [bool; 12],
+    rows: Vec<u8>,
     preview: bool,
     scroll: i32,
     time: f32,
@@ -383,7 +392,7 @@ impl Default for Roll {
 
 impl Roll {
     pub fn new() -> Roll {
-        Roll { w: 0, h: 0, row: ZOOM_DEFAULT, big: false, guide: false, preview: true, scroll: 0, time: TIME_MIN, scroll_x: 0, length: 1.0, snap: SNAP_DEFAULT, centre: None, shown: None, picked: Vec::new(), hover: Hit::Nothing, drag: None, sounding: None, ghosts: Vec::new(), held: None, pulse: 0.0 }
+        Roll { w: 0, h: 0, row: ZOOM_DEFAULT, big: false, guide: false, in_key: false, key: [true; 12], rows: rows_of(false, &[true; 12]), preview: true, scroll: 0, time: TIME_MIN, scroll_x: 0, length: 1.0, snap: SNAP_DEFAULT, centre: None, shown: None, picked: Vec::new(), hover: Hit::Nothing, drag: None, sounding: None, ghosts: Vec::new(), held: None, pulse: 0.0 }
     }
 
     pub fn set_snap(&mut self, beats: f32) {
@@ -417,7 +426,8 @@ impl Roll {
     }
 
     pub fn settle(&mut self, clip: &Clip) {
-        self.picked.retain(|picked| clip.notes.iter().any(|note| key(note) == *picked));
+        let picked = std::mem::take(&mut self.picked);
+        self.picked = picked.into_iter().filter(|picked| clip.notes.iter().any(|note| key(note) == *picked && self.in_rows(note.pitch))).collect();
         self.length = clip.beats();
         self.clamp_scroll_x();
     }
@@ -454,12 +464,84 @@ impl Roll {
         self.preview
     }
 
-    pub fn remember(&mut self, row: i32, big: bool, guide: bool, preview: bool, time: f32) {
+    pub fn in_key(&self) -> bool {
+        self.in_key
+    }
+
+    pub fn remember(&mut self, row: i32, big: bool, guide: bool, in_key: bool, preview: bool, time: f32) {
         self.row = row.clamp(ZOOM_MIN, ZOOM_MAX);
         self.big = big;
         self.guide = guide;
+        self.in_key = in_key;
         self.preview = preview;
         self.time = time.clamp(TIME_MIN, TIME_MAX);
+        self.relist();
+    }
+
+    pub fn set_key(&mut self, scale: &[i32; 7]) {
+        let key = std::array::from_fn(|class| scale.contains(&(class as i32)));
+        if key != self.key {
+            self.key = key;
+            self.relist();
+        }
+    }
+
+    fn relist(&mut self) {
+        let rows = rows_of(self.in_key, &self.key);
+        if rows != self.rows {
+            self.centre = Some(self.pitch_at(PITCH + self.visible() / 2).unwrap_or(60));
+            self.rows = rows;
+        }
+    }
+
+    pub fn octave(&self) -> i32 {
+        if self.in_key { self.key.iter().filter(|&&kept| kept).count() as i32 } else { OCTAVE }
+    }
+
+    fn count(&self) -> i32 {
+        self.rows.len() as i32
+    }
+
+    fn index_of(&self, pitch: u8) -> i32 {
+        self.rows.iter().position(|&row| row <= pitch).unwrap_or(self.rows.len() - 1) as i32
+    }
+
+    fn pitch_of(&self, index: i32) -> i32 {
+        let near = index.clamp(0, self.count() - 1);
+        i32::from(self.rows[near as usize]) - (index - near)
+    }
+
+    pub(super) fn in_rows(&self, pitch: u8) -> bool {
+        !self.in_key || self.key[usize::from(pitch % 12)]
+    }
+
+    pub(super) fn seen(&self, note: &Note, length: f32) -> bool {
+        shown(note, length) && self.in_rows(note.pitch)
+    }
+
+    pub(super) fn opens_octave(&self, pitch: u8) -> bool {
+        self.rows.get(self.index_of(pitch) as usize + 1).is_none_or(|below| below / 12 != pitch / 12)
+    }
+
+    pub(super) fn rows_between(&self, lo: u8, hi: u8) -> impl Iterator<Item = u8> + '_ {
+        self.rows.iter().rev().copied().filter(move |pitch| (lo..=hi).contains(pitch))
+    }
+
+    fn raised(&self, pitch: u8, rows: i32) -> u8 {
+        let from = self.index_of(pitch);
+        let to = (from - rows).clamp(0, self.count() - 1);
+        (i32::from(pitch) + i32::from(self.rows[to as usize]) - i32::from(self.rows[from as usize])) as u8
+    }
+
+    pub(super) fn stepped(&self, note: &Note, beats: f32, rows: i32) -> Note {
+        Note { pitch: self.raised(note.pitch, rows), start: note.start + beats, ..*note }
+    }
+
+    pub(super) fn nearest(&self, pitch: u8) -> u8 {
+        if self.in_rows(pitch) {
+            return pitch;
+        }
+        self.rows.iter().copied().min_by_key(|&row| (row.abs_diff(pitch), row)).unwrap_or(pitch)
     }
 
     pub fn time(&self) -> f32 {
@@ -473,7 +555,7 @@ impl Roll {
     }
 
     pub fn pick_all(&mut self, clip: &Clip) -> bool {
-        self.picked = clip.notes.iter().filter(|note| shown(note, clip.beats())).map(key).collect();
+        self.picked = clip.notes.iter().filter(|note| self.seen(note, clip.beats())).map(key).collect();
         !self.picked.is_empty()
     }
 
@@ -485,7 +567,7 @@ impl Roll {
         self.w = w;
         self.h = h;
         if let Some(pitch) = self.centre.take() {
-            let index = i32::from(TOP - pitch);
+            let index = self.index_of(pitch);
             self.scroll = self.top(index) + (self.top(index + 1) - self.top(index)) / 2 - self.visible() / 2;
         }
         self.clamp_scroll();
@@ -504,7 +586,7 @@ impl Roll {
     pub fn tick(&mut self, seconds: f32) -> bool {
         let was = self.breath_step();
         self.pulse = (self.pulse + seconds).rem_euclid(PULSE_SECONDS);
-        let breathed = was != self.breath_step() && self.ghosts.iter().any(|ghost| shown(&ghost.note, self.length));
+        let breathed = was != self.breath_step() && self.ghosts.iter().any(|ghost| self.seen(&ghost.note, self.length));
         self.pan(seconds) | breathed
     }
 
@@ -540,15 +622,15 @@ impl Roll {
     }
 
     fn frame(&self) -> i32 {
-        if self.big && self.visible() < PITCHES * ZOOM_MIN { BIG_FRAME } else { FRAME }
+        if self.big && self.visible() < self.count() * ZOOM_MIN { BIG_FRAME } else { FRAME }
     }
 
     fn span(&self) -> i32 {
-        if self.big { (self.visible() - self.frame()).max(PITCHES) } else { PITCHES * self.row }
+        if self.big { (self.visible() - self.frame()).max(self.count()) } else { self.count() * self.row }
     }
 
     fn top(&self, index: i32) -> i32 {
-        (index * self.span() + PITCHES / 2) / PITCHES
+        (index * self.span() + self.count() / 2) / self.count()
     }
 
     fn max_scroll(&self) -> i32 {
@@ -572,19 +654,24 @@ impl Roll {
     }
 
     fn keys_label(&self) -> String {
-        format!("{} KEYS", (self.visible() * PITCHES + self.span() / 2) / self.span())
+        format!("{} KEYS", (self.visible() * self.count() + self.span() / 2) / self.span())
+    }
+
+    fn header_pitch(&self) -> i32 {
+        KEYS.min((self.w - FRAME - (NOTE_CELLS + 1) * KEYS) / HEADER_CELLS)
     }
 
     fn header_cell(&self, from_right: i32) -> Rect {
-        Rect::new(self.w - from_right * KEYS - FRAME, 0, KEYS + FRAME, CELL)
+        let pitch = self.header_pitch();
+        Rect::new(self.w - from_right * pitch - FRAME, 0, pitch + FRAME, CELL)
     }
 
-    fn header(&self) -> [(Rect, Hit); 11] {
-        [(self.header_cell(1), Hit::Big), (self.header_cell(2), Hit::Save), (self.header_cell(3), Hit::Preview), (self.header_cell(4), Hit::Guide), (self.header_cell(5), Hit::Fit), (self.header_cell(6), Hit::Down), (self.header_cell(7), Hit::Up), (self.header_cell(8), Hit::Reverse), (self.header_cell(9), Hit::Halve), (self.header_cell(10), Hit::Double), (self.header_cell(11), Hit::Chords)]
+    fn header(&self) -> [(Rect, Hit); HEADER_CELLS as usize] {
+        [(self.header_cell(1), Hit::Big), (self.header_cell(2), Hit::Save), (self.header_cell(3), Hit::Preview), (self.header_cell(4), Hit::Guide), (self.header_cell(5), Hit::InKey), (self.header_cell(6), Hit::Fit), (self.header_cell(7), Hit::Down), (self.header_cell(8), Hit::Up), (self.header_cell(9), Hit::Reverse), (self.header_cell(10), Hit::Halve), (self.header_cell(11), Hit::Double), (self.header_cell(12), Hit::Chords)]
     }
 
     pub fn fit_cell(&self) -> Rect {
-        self.header_cell(5)
+        self.header_cell(6)
     }
 
     fn left_cell(&self, index: i32) -> Rect {
@@ -605,6 +692,7 @@ impl Roll {
             Hit::Save => Under::Save,
             Hit::Preview => Under::Preview(self.preview),
             Hit::Guide => Under::Guide(self.guide),
+            Hit::InKey => Under::InKey(self.in_key),
             Hit::Fit => Under::Fit,
             Hit::Chords => Under::Chords,
             Hit::Double => Under::Double,
@@ -677,21 +765,21 @@ impl Roll {
     }
 
     fn row_y(&self, pitch: u8) -> i32 {
-        PITCH + self.top(i32::from(TOP) - i32::from(pitch)) - self.scroll
+        PITCH + self.top(self.index_of(pitch)) - self.scroll
     }
 
     fn row_h(&self, pitch: u8) -> i32 {
-        let index = i32::from(TOP) - i32::from(pitch);
+        let index = self.index_of(pitch);
         self.top(index + 1) - self.top(index)
     }
 
     fn row_index(&self, y: i32) -> i32 {
-        ((y - PITCH + self.scroll + 1) * PITCHES - PITCHES / 2 - 1).div_euclid(self.span())
+        ((y - PITCH + self.scroll + 1) * self.count() - self.count() / 2 - 1).div_euclid(self.span())
     }
 
     fn pitch_at(&self, y: i32) -> Option<u8> {
         let index = self.row_index(y);
-        (0..PITCHES).contains(&index).then(|| (i32::from(TOP) - index) as u8)
+        (0..self.count()).contains(&index).then(|| self.rows[index as usize])
     }
 
     pub fn shown_pitches(&self) -> (u8, u8) {
@@ -703,8 +791,8 @@ impl Roll {
         (self.beat_at(KEYS, length).max(0.0), self.beat_at(self.w, length).min(length))
     }
 
-    pub fn rows_from(&self, from_y: i32, to_y: i32) -> i32 {
-        self.row_index(from_y) - self.row_index(to_y)
+    pub fn semitones_from(&self, from_y: i32, to_y: i32) -> i32 {
+        self.pitch_of(self.row_index(to_y)) - self.pitch_of(self.row_index(from_y))
     }
 
     fn rows_rect(&self) -> Rect {
@@ -828,6 +916,11 @@ impl Roll {
             }
             Hit::Guide => {
                 self.guide = !self.guide;
+                true
+            }
+            Hit::InKey => {
+                self.in_key = !self.in_key;
+                self.relist();
                 true
             }
             Hit::Preview => {
@@ -977,8 +1070,8 @@ impl Roll {
                 shift.armed |= (x - shift.origin.0).abs() >= ARM || (y - shift.origin.1).abs() >= ARM;
                 if shift.armed {
                     let (beats, rows) = self.shift_of(shift, clip);
-                    let laid: Vec<Note> = if self.off((x, y)) { Vec::new() } else { shift.notes.iter().map(|note| shifted(note, beats, rows)).collect() };
-                    self.sounding = Some((i32::from(shift.anchor.pitch) + rows) as u8);
+                    let laid: Vec<Note> = if self.off((x, y)) { Vec::new() } else { shift.notes.iter().map(|note| self.stepped(note, beats, rows)).collect() };
+                    self.sounding = Some(self.raised(shift.anchor.pitch, rows));
                     self.lay(clip, &shift.rest, &laid);
                 }
                 shift.armed
@@ -1009,7 +1102,7 @@ impl Roll {
                 marquee.armed |= (x - marquee.origin.0).abs() >= ARM || (y - marquee.origin.1).abs() >= ARM;
                 if marquee.armed {
                     let sweep = grid::marquee(marquee.origin, marquee.at).intersect(self.grid_rect());
-                    self.picked = clip.notes.iter().filter(|note| shown(note, clip.beats()) && self.note_rect(note, clip.beats()).overlaps(sweep)).map(key).collect();
+                    self.picked = clip.notes.iter().filter(|note| self.seen(note, clip.beats()) && self.note_rect(note, clip.beats()).overlaps(sweep)).map(key).collect();
                 }
                 marquee.armed
             }

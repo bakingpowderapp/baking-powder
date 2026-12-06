@@ -109,7 +109,7 @@ impl App {
 
     pub(super) fn ghost_moved(&mut self, drag: GhostDrag, x: i32, y: i32) -> bool {
         let (_, ry) = self.roll_point(x, y);
-        let rows = self.roll.rows_from(drag.origin.1, ry);
+        let rows = self.roll.semitones_from(drag.origin.1, ry);
         self.drag = Some(Drag::Ghost(GhostDrag { armed: drag.armed || rows != 0, ..drag }));
         self.hold_tune(drag, (drag.tune + rows).clamp(TUNE_MIN, TUNE_MAX))
     }

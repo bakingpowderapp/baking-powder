@@ -279,9 +279,9 @@ impl App {
             (Key::Left, false) => (-1, 0),
             (Key::Right, false) => (1, 0),
             (Key::Up, false) => (0, 1),
-            (Key::Up, true) => (0, 12),
+            (Key::Up, true) => (0, self.roll.octave()),
             (Key::Down, false) => (0, -1),
-            (Key::Down, true) => (0, -12),
+            (Key::Down, true) => (0, -self.roll.octave()),
             _ => return false,
         };
         self.roll.nudge(&mut self.project.tracks[track].clips[index], direction, rows)

@@ -12,8 +12,9 @@ const REST: Duration = Duration::from_millis(40);
 
 #[derive(PartialEq)]
 pub(super) struct Lid {
-    first: f64,
-    last: f64,
+    low: f64,
+    grid: f64,
+    high: f64,
     gains: Vec<f32>,
 }
 
@@ -40,8 +41,9 @@ impl Lid {
     fn of(ask: &Ask, halted: &mut impl FnMut() -> bool) -> Option<Option<Lid>> {
         let Ask { wave, gain, regions, fades, ceiling } = ask;
         let (rate, channels, gain) = (wave.rate, wave.channels, *gain);
+        let end_of_wave = wave.frames().saturating_sub(1);
         let first = (ceiling.from * rate).ceil().max(0.0) as usize;
-        let last = ((ceiling.to * rate).ceil().max(0.0) as usize).saturating_sub(1).min(wave.frames().saturating_sub(1));
+        let last = ((ceiling.to * rate).ceil().max(0.0) as usize).saturating_sub(1).min(end_of_wave);
         if last <= first {
             return Some(None);
         }
@@ -53,57 +55,62 @@ impl Lid {
             let heard = f64::from(loudest) / FULL_SCALE * f64::from(level);
             if heard > most { most / heard } else { 1.0 }
         };
-        let knots = (last - first).div_ceil(KNOT);
-        let knot_at = |knot: usize| (first + knot * KNOT).min(last);
-        let mut floors = Vec::with_capacity(knots);
-        for knot in 0..knots {
-            if knot % KNOTS_BETWEEN_LOOKS == 0 && halted() {
+        let (attack, release) = (ATTACK_SECONDS * rate, RELEASE_SECONDS * rate);
+        let (low, high) = (first.saturating_sub(attack.ceil() as usize), (last + release.ceil() as usize).min(end_of_wave));
+        let lead = (first - low).div_ceil(KNOT);
+        let knots = (high + lead * KNOT - first).div_ceil(KNOT);
+        let knot_at = |knot: usize| (first + knot * KNOT).saturating_sub(lead * KNOT).clamp(low, high);
+        let pieces = (last - first).div_ceil(KNOT);
+        let piece = |piece: usize| (first + piece * KNOT, (first + (piece + 1) * KNOT).min(last));
+        let mut floors = Vec::with_capacity(pieces);
+        for at in 0..pieces {
+            if at % KNOTS_BETWEEN_LOOKS == 0 && halted() {
                 return None;
             }
-            floors.push((knot_at(knot)..=knot_at(knot + 1)).map(allowed).fold(1.0, f64::min));
+            let (start, end) = piece(at);
+            floors.push((start..=end).map(allowed).fold(1.0, f64::min));
         }
         if floors.iter().all(|&floor| floor >= 1.0) {
             return Some(None);
         }
-        let (attack, release) = (ATTACK_SECONDS * rate, RELEASE_SECONDS * rate);
         let mut gains = vec![1.0f64; knots + 1];
-        for (knot, &floor) in floors.iter().enumerate() {
-            if knot % KNOTS_BETWEEN_LOOKS == 0 && halted() {
+        for (at, &floor) in floors.iter().enumerate() {
+            if at % KNOTS_BETWEEN_LOOKS == 0 && halted() {
                 return None;
             }
             if floor >= 1.0 {
                 continue;
             }
-            let (start, end) = (knot_at(knot), knot_at(knot + 1));
-            let (ramp_in, ramp_out) = (attack.min((start - first) as f64), release.min((last - end) as f64));
+            let ((start, end), knot) = (piece(at), lead + at);
             let ramped = |away: f64, over: f64| floor + (1.0 - floor) * eased(away / over);
             gains[knot] = gains[knot].min(floor);
             gains[knot + 1] = gains[knot + 1].min(floor);
             for (before, gain) in gains.iter_mut().enumerate().take(knot).rev() {
                 let away = (start - knot_at(before)) as f64;
-                if away >= ramp_in {
+                if away >= attack {
                     break;
                 }
-                *gain = gain.min(ramped(away, ramp_in));
+                *gain = gain.min(ramped(away, attack));
             }
             for (after, gain) in gains.iter_mut().enumerate().skip(knot + 2) {
                 let away = (knot_at(after) - end) as f64;
-                if away >= ramp_out {
+                if away >= release {
                     break;
                 }
-                *gain = gain.min(ramped(away, ramp_out));
+                *gain = gain.min(ramped(away, release));
             }
         }
-        Some(Some(Lid { first: first as f64, last: last as f64, gains: gains.into_iter().map(|gain| gain as f32).collect() }))
+        let grid = first as f64 - (lead * KNOT) as f64;
+        Some(Some(Lid { low: low as f64, grid, high: high as f64, gains: gains.into_iter().map(|gain| gain as f32).collect() }))
     }
 
     fn at(&self, frame: f64) -> f32 {
-        if frame < self.first || frame > self.last {
+        if frame < self.low || frame > self.high {
             return 1.0;
         }
-        let knot = (((frame - self.first) / KNOT as f64) as usize).min(self.gains.len() - 2);
-        let from = self.first + (knot * KNOT) as f64;
-        let to = (from + KNOT as f64).min(self.last);
+        let knot = (((frame - self.grid) / KNOT as f64) as usize).min(self.gains.len() - 2);
+        let corner = self.grid + (knot * KNOT) as f64;
+        let (from, to) = (corner.max(self.low), (corner + KNOT as f64).min(self.high));
         let (a, b) = (self.gains[knot], self.gains[knot + 1]);
         a + (b - a) * ((frame - from) / (to - from)) as f32
     }

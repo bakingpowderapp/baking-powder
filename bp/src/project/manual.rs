@@ -146,7 +146,7 @@ fn wave(fields: &mut Fields) {
     let mut ceiling = Fields::new();
     ceiling.push("fromSeconds", Json::from("number 0 or more: where in the file the box starts"));
     ceiling.push("toSeconds", Json::from("number at least 0.01 above fromSeconds: where the box ends"));
-    ceiling.manual("levelDb", bounded(0.0, Ceiling::FLOOR..=0.0, false), "the box's top edge: nothing inside it plays louder, both channels and both swings, as the wave view draws the wave after levelDb, spans and fades; a limiter turns just the loudest moments down to touch it, ramping in and out inside the box");
+    ceiling.manual("levelDb", bounded(0.0, Ceiling::FLOOR..=0.0, false), "the box's top edge: nothing inside it plays louder, both channels and both swings, as the wave view draws the wave after levelDb, spans and fades; a limiter turns just the loudest moments down to touch it, ramping 3 ms in and 12 ms out, spilling at most one ramp past the box");
     fields.push("ceilings", listed("file-time boxes that may overlap, the lowest holding where they do", ceiling.into_json()));
     let mut rise = Fields::new();
     rise.push("fromSeconds", Json::from("number 0 to toSeconds: where in the file the level starts to rise, silent before; omit fadeIn for none"));

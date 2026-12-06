@@ -960,6 +960,9 @@ impl Host for App {
         if owner.clips.is_empty() {
             return Err(format!("tracks/{track} {} holds no clip to print", owner.name));
         }
+        if owner.clips.iter().any(|clip| clip.start <= 0) {
+            return Err(format!("tracks/{track} {} has a clip at beat 0, leaving the swell no room before it; move its clips later", owner.name));
+        }
         if !self.start_print(track) {
             return Err(String::from("The render would not start"));
         }

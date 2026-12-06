@@ -23,12 +23,12 @@ fn turned(wave: Wave, cut: i64) -> Wave {
 
 impl App {
     pub(super) fn print_offered(&self, track: usize) -> bool {
-        self.swell_span(track).is_some()
+        self.print_span(track).is_some()
     }
 
-    fn swell_span(&self, track: usize) -> Option<(i32, i32)> {
+    fn print_span(&self, track: usize) -> Option<(i32, i32)> {
         let owner = self.project.tracks.get(track).filter(|owner| owner.swell)?;
-        let start = owner.clips.iter().map(|clip| clip.start).min()?;
+        let start = owner.clips.iter().map(|clip| clip.start).min().filter(|&start| start > 0)?;
         let end = owner.clips.iter().map(Clip::end).max()?;
         Some((start, end))
     }
@@ -120,7 +120,7 @@ impl App {
     }
 
     pub(super) fn start_print(&mut self, track: usize) -> bool {
-        let Some((start, end)) = self.swell_span(track) else {
+        let Some((start, end)) = self.print_span(track) else {
             return false;
         };
         if self.playing {
@@ -136,7 +136,7 @@ impl App {
     }
 
     fn swell_clip(&mut self, label: String, wave: Wave, at: i32) -> Option<Clip> {
-        if wave.frames() == 0 || at <= 0 {
+        if wave.frames() == 0 {
             return None;
         }
         let seconds = wave.frames() as f64 / wave.rate;
@@ -169,7 +169,6 @@ impl App {
         let story = match &clip {
             Some(clip) if clip.file.as_ref().is_some_and(|file| file.fades.rise.is_some()) => format!("{seconds:.2} s of reversed tail, cut to start at beat 0 with a fade-in of {} ms, ending at beat {}", Span::RAMP * 1000.0, beats(start)),
             Some(_) => format!("{seconds:.2} s of reversed tail ending at beat {}", beats(start)),
-            None if start == 0 => String::from("no clip, since its first clip starts at beat 0 and the swell has no room before it"),
             None => format!("no clip, since its tail after beat {} stays below -60 dB", beats(end)),
         };
         let name = original.name.clone();

@@ -140,16 +140,17 @@ impl Waiting {
 pub struct Reply {
     pub text: String,
     pub aside: Option<String>,
+    pub audio: Option<String>,
     pub failed: bool,
 }
 
 impl Reply {
     pub fn ok(text: impl Into<String>) -> Reply {
-        Reply { text: text.into(), aside: None, failed: false }
+        Reply { text: text.into(), aside: None, audio: None, failed: false }
     }
 
     pub fn refused(text: impl Into<String>) -> Reply {
-        Reply { text: text.into(), aside: None, failed: true }
+        Reply { text: text.into(), aside: None, audio: None, failed: true }
     }
 }
 

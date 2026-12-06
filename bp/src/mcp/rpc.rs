@@ -43,7 +43,8 @@ fn called(params: Option<&Json>, forward: &dyn Fn(&str, &Json) -> Reply) -> Json
     let name = params.and_then(|params| params.get("name")).and_then(Json::as_str).unwrap_or("");
     let args = params.and_then(|params| params.get("arguments")).cloned().unwrap_or(Json::Object(Vec::new()));
     let reply = if catalogue::known(name) { forward(name, &args) } else { Reply::refused(format!("No tool named {name}")) };
-    let content = std::iter::once(reply.text).chain(reply.aside).map(|said| object(vec![("type", text("text")), ("text", Json::String(said))]));
+    let audio = reply.audio.map(|wav| object(vec![("type", text("audio")), ("data", Json::String(wav)), ("mimeType", text("audio/wav"))]));
+    let content = std::iter::once(reply.text).chain(reply.aside).map(|said| object(vec![("type", text("text")), ("text", Json::String(said))])).chain(audio);
     object(vec![("content", Json::Array(content.collect())), ("isError", Json::Bool(reply.failed))])
 }
 

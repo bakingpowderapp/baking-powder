@@ -120,6 +120,7 @@ const SPANS: Arg = Arg { name: "spans", shape: Shape::Pairs, about: "Up to 64 [f
 const AGAINST: Arg = Arg { name: "against", shape: Shape::Number, about: "Also render this revision, among the last 32 kept, and subtract it sample by sample; null reports the difference, peakDb -120 a full null.", required: false };
 const LISTEN_DETAILS: Arg = Arg { name: "details", shape: Shape::Flag, about: "Include bars even with spans, and dynamics with no reduction.", required: false };
 const LISTEN_TO: Arg = Arg { name: "path", shape: Shape::Text, about: "Also keep the render as a new .wav in a browser folder, for the user to hear.", required: false };
+const LISTEN_PREVIEW: Arg = Arg { name: "preview", shape: Shape::Flag, about: "Also return the render as audio in the reply, for a client that can hear it.", required: false };
 const DIFFERENCE: Arg = Arg { name: "difference", shape: Shape::Text, about: "With against, a new .wav in a browser folder that keeps this render less that revision's: everything that changed, for the user to hear.", required: false };
 
 const TOOLS: &[Tool] = &[
@@ -138,7 +139,7 @@ const TOOLS: &[Tool] = &[
     Tool { name: "trash", about: "Trash a file or subfolder within a browser folder.", args: &[FILE], effect: Effect::Moves },
     Tool { name: "save", about: "Save project, waves and versions; copy true leaves the project on its own file. New paths make missing folders, never overwrite files or touch Factory. preset saves a rack row or a rack as a preset instead, with a description.", args: &[SAVE_TO, COPY_SAVE, PRESET, EFFECTS, DESCRIPTION, OVERWRITE], effect: Effect::Edits },
     Tool { name: EXPORT, about: "Export WAV, of the song or one audio clip, or MIDI from clips, tracks or the whole song, one MIDI track each; returns once written. A WAV of the song stops playback. Makes missing folders; cannot overwrite files or target Factory.", args: &[EXPORT_TO, CLIP, BPM, RENDER_FROM, RENDER_UNTIL], effect: Effect::Edits },
-    Tool { name: LISTEN, about: "Render and measure; the reply holds no audio: loudness, peaks, stereo, bands, dynamics and flags, per track, return and bar or span; spans add peakBeat and hits, each where its attack starts, its peak and its brightness; against nulls the render with a revision's; path or difference keeps a .wav. Track and return meters precede master. Playback keeps running. See manual path guide.", args: &[LISTEN_FROM, LISTEN_UNTIL, ALONE, CORE, CORE_EFFECTS, RETURN, SPANS, AGAINST, LISTEN_DETAILS, LISTEN_TO, DIFFERENCE], effect: Effect::Keeps },
+    Tool { name: LISTEN, about: "Render and measure loudness, peaks, stereo, bands, dynamics and flags, per track, return and bar or span; spans add peakBeat and hits, each where its attack starts, its peak and its brightness; against nulls the render with a revision's; path or difference keeps a .wav; preview returns up to 30 s of the render as audio. Track and return meters precede master. Playback keeps running. See manual path guide.", args: &[LISTEN_FROM, LISTEN_UNTIL, ALONE, CORE, CORE_EFFECTS, RETURN, SPANS, AGAINST, LISTEN_DETAILS, LISTEN_TO, DIFFERENCE, LISTEN_PREVIEW], effect: Effect::Keeps },
 ];
 
 pub(super) fn known(name: &str) -> bool {

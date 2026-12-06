@@ -11,6 +11,8 @@ use std::cmp::Reverse;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 const REMEMBERED: usize = 4;
+const PREVIEW_RATE: u32 = 22_050;
+const PREVIEW_SECONDS: f64 = 30.0;
 const CLIPPED_DB: f64 = 0.05;
 const PINNED_DB: f64 = 6.0;
 const SILENT_DB: f64 = -60.0;
@@ -27,6 +29,7 @@ pub(super) struct Hearing {
     spans: Vec<(f64, f64)>,
     details: bool,
     kept: Option<Kept>,
+    preview: bool,
 }
 
 type Kept = (String, bool);
@@ -35,6 +38,16 @@ type Asking = (Asked, Project, Option<Project>, Vec<(f64, f64)>, Option<Kept>);
 pub(super) struct Remembered {
     asked: Asked,
     listened: Listened,
+}
+
+impl Remembered {
+    fn reply(&self, spans: &[(f64, f64)], details: bool, preview: bool) -> mcp::Reply {
+        mcp::Reply { audio: self.previewed(preview), ..mcp::Reply::ok(report(self, spans, details, None, preview)) }
+    }
+
+    fn previewed(&self, preview: bool) -> Option<String> {
+        self.listened.preview.as_ref().filter(|_| preview).map(|kept| kept.wav.clone())
+    }
 }
 
 struct Asked {
@@ -63,7 +76,7 @@ struct Dynamic {
 pub(super) struct Landing {
     call: mcp::Call,
     path: String,
-    text: String,
+    reply: mcp::Reply,
 }
 
 struct Browsing {
@@ -122,7 +135,7 @@ impl Agent {
             return;
         };
         let landing = self.landing.remove(at);
-        landing.call.answer(if written { mcp::Reply::ok(landing.text) } else { mcp::Reply::refused(format!("{path} could not be written")) });
+        landing.call.answer(if written { landing.reply } else { mcp::Reply::refused(format!("{path} could not be written")) });
     }
 
     pub(super) fn unland(&mut self, path: &str) {
@@ -195,7 +208,7 @@ impl App {
                 let asked = call.args.get("path").and_then(Json::as_str).unwrap_or_default();
                 let path = mcp::whole(&self.shelves(), asked).unwrap_or_else(|_| String::from(asked.trim()));
                 call.release();
-                self.agent.landing.push(Landing { call, path, text: reply.text });
+                self.agent.landing.push(Landing { call, path, reply: mcp::Reply::ok(reply.text) });
                 continue;
             }
             call.answer(reply);
@@ -250,20 +263,21 @@ impl App {
         self.agent.status.called(mcp::LISTEN);
         self.tick_listen();
         let details = call.args.get("details").and_then(Json::as_bool).unwrap_or(false);
+        let preview = call.args.get("preview").and_then(Json::as_bool).unwrap_or(false);
         let (asked, project, against, spans, kept) = match mcp::listening(self, &call.args).and_then(|asked| self.asked(&asked, &call.args)) {
             Ok(found) => found,
             Err(text) => return call.answer(mcp::Reply::refused(text)),
         };
         if kept.is_none()
-            && let Some(remembered) = self.agent.heard_before.iter().find(|remembered| remembered.asked.key == asked.key)
+            && let Some(remembered) = self.agent.heard_before.iter().find(|remembered| remembered.asked.key == asked.key && (!preview || remembered.listened.preview.is_some()))
         {
-            return call.answer(mcp::Reply::ok(report(remembered, &spans, details, None)));
+            return call.answer(remembered.reply(&spans, details, preview));
         }
         if let Some(hearing) = &self.agent.hearing {
             return call.answer(mcp::Reply::refused(format!("Already listening to beats {} to {}; ask again once it answers", hearing.asked.span.0, hearing.asked.span.1)));
         }
         let solos: Vec<Option<CoreSolo>> = (0..project.tracks.len()).map(|track| asked.core.filter(|_| asked.track == Some(track))).collect();
-        match start_listen(&project, against, &self.pool.waves, asked.ticks, asked.hosts.clone(), (asked.alone, solos), kept.as_ref().map(|(_, difference)| *difference)) {
+        match start_listen(&project, against, &self.pool.waves, asked.ticks, asked.hosts.clone(), (asked.alone, solos), (kept.as_ref().map(|(_, difference)| *difference), preview)) {
             Some(listen) => {
                 if let Some((path, _)) = &kept
                     && let Err(text) = mcp::housed(self, path)
@@ -272,7 +286,7 @@ impl App {
                     return call.answer(mcp::Reply::refused(text));
                 }
                 call.release();
-                self.agent.hearing = Some(Hearing { call, listen, asked, spans, details, kept });
+                self.agent.hearing = Some(Hearing { call, listen, asked, spans, details, kept, preview });
             }
             None => call.answer(mcp::Reply::refused("The render would not start")),
         }
@@ -342,11 +356,12 @@ impl App {
         };
         let remembered = Remembered { asked: hearing.asked, listened };
         if let Some(((path, difference), bytes)) = hearing.kept.zip(bytes) {
-            let text = report(&remembered, &hearing.spans, hearing.details, Some((&path, difference)));
+            let text = report(&remembered, &hearing.spans, hearing.details, Some((&path, difference)), hearing.preview);
             self.requests.push(Request::Exported { path: path.clone(), bytes });
-            self.agent.landing.push(Landing { call: hearing.call, path, text });
+            let reply = mcp::Reply { audio: remembered.previewed(hearing.preview), ..mcp::Reply::ok(text) };
+            self.agent.landing.push(Landing { call: hearing.call, path, reply });
         } else if hearing.call.awaited() {
-            hearing.call.answer(mcp::Reply::ok(report(&remembered, &hearing.spans, hearing.details, None)));
+            hearing.call.answer(remembered.reply(&hearing.spans, hearing.details, hearing.preview));
         }
         self.agent.heard_before.retain(|before| before.asked.key != remembered.asked.key);
         self.agent.heard_before.truncate(REMEMBERED - 1);
@@ -596,7 +611,7 @@ fn dynamics_of(project: &Project) -> (Vec<crate::project::Host>, Vec<Dynamic>) {
     (hosts, dynamics)
 }
 
-fn report(remembered: &Remembered, spans: &[(f64, f64)], details: bool, wav: Option<(&str, bool)>) -> String {
+fn report(remembered: &Remembered, spans: &[(f64, f64)], details: bool, wav: Option<(&str, bool)>, preview: bool) -> String {
     let Remembered { asked, listened } = remembered;
     let heard = &listened.heard;
     let tenths = |value: f64| Json::Number((value * 10.0).round() / 10.0);
@@ -630,6 +645,9 @@ fn report(remembered: &Remembered, spans: &[(f64, f64)], details: bool, wav: Opt
     }
     if let Some((wav, false)) = wav {
         fields.push(("wav", mcp::text(wav)));
+    }
+    if listened.preview.as_ref().is_some_and(|kept| preview && kept.cut) {
+        fields.push(("previewUntilBeat", beat(PREVIEW_SECONDS)));
     }
     if let (Some(against), Some(null)) = (asked.against, &listened.null) {
         let mut entry = vec![("against", Json::Number(against as f64)), ("peakDb", tenths(null.peak_db)), ("lufs", tenths(null.lufs.unwrap_or(FLOOR_DB)))];
@@ -994,6 +1012,54 @@ pub(super) struct Listened {
     over: f32,
     tracks: Vec<Option<Heard>>,
     returns: Vec<Option<Heard>>,
+    preview: Option<Preview>,
+}
+
+struct Preview {
+    wav: String,
+    cut: bool,
+}
+
+struct Previewing {
+    mono: Vec<i16>,
+    most: usize,
+    cut: bool,
+}
+
+impl Previewing {
+    fn new() -> Previewing {
+        let most = (EXPORT_SAMPLE_RATE * PREVIEW_SECONDS).round() as usize;
+        Previewing { mono: Vec::with_capacity(most), most, cut: false }
+    }
+
+    fn hear(&mut self, left: &[f32], right: &[f32]) {
+        let room = self.most - self.mono.len();
+        self.cut |= left.len() > room;
+        self.mono.extend(left.iter().zip(right).take(room).map(|(l, r)| crate::wav::quantized((l + r) * 0.5)));
+    }
+
+    fn finish(self) -> Preview {
+        let wave = Wave::sound(String::new(), EXPORT_SAMPLE_RATE, 1, self.mono);
+        let step = EXPORT_SAMPLE_RATE / f64::from(PREVIEW_RATE);
+        let frames = (wave.frames() as f64 / step).floor() as usize;
+        let data = (frames * 2) as u32;
+        let mut header = Vec::with_capacity(44);
+        header.extend_from_slice(b"RIFF");
+        header.extend_from_slice(&(36 + data).to_le_bytes());
+        header.extend_from_slice(b"WAVEfmt ");
+        header.extend_from_slice(&16u32.to_le_bytes());
+        header.extend_from_slice(&1u16.to_le_bytes());
+        header.extend_from_slice(&1u16.to_le_bytes());
+        header.extend_from_slice(&PREVIEW_RATE.to_le_bytes());
+        header.extend_from_slice(&(PREVIEW_RATE * 2).to_le_bytes());
+        header.extend_from_slice(&2u16.to_le_bytes());
+        header.extend_from_slice(&16u16.to_le_bytes());
+        header.extend_from_slice(b"data");
+        header.extend_from_slice(&data.to_le_bytes());
+        let samples = (0..frames).map(|frame| crate::wav::quantized(wave.at(frame as f64 * step, step).0));
+        let words: Vec<i16> = header.as_chunks::<2>().0.iter().map(|pair| i16::from_le_bytes(*pair)).chain(samples).collect();
+        Preview { wav: crate::base64::lines(&words).concat(), cut: self.cut }
+    }
 }
 
 struct Nulled {
@@ -1024,7 +1090,7 @@ impl Nulled {
     }
 }
 
-fn start_listen(project: &Project, against: Option<Project>, waves: &[Arc<Wave>], span: (i32, i32), hosts: Vec<crate::project::Host>, (alone, solos): (Option<usize>, Vec<Option<CoreSolo>>), keep: Option<bool>) -> Option<Listen> {
+fn start_listen(project: &Project, against: Option<Project>, waves: &[Arc<Wave>], span: (i32, i32), hosts: Vec<crate::project::Host>, (alone, solos): (Option<usize>, Vec<Option<CoreSolo>>), (keep, preview): (Option<bool>, bool)) -> Option<Listen> {
     let expected = audio::Reach::of(project.bpm, span, Tail::Cut)?.expected();
     let bar = (frames_per_beat(EXPORT_SAMPLE_RATE, project.bpm) * f64::from(BEATS_PER_BAR)).round() as usize;
     let hop = ((EXPORT_SAMPLE_RATE * HOP_SECONDS).round() as usize).max(1);
@@ -1044,9 +1110,13 @@ fn start_listen(project: &Project, against: Option<Project>, waves: &[Arc<Wave>]
         };
         let mut ear = Ear::new(EXPORT_SAMPLE_RATE, bar);
         let mut file = keep.map(|_| Wav::new(expected));
+        let mut previewing = preview.then(Previewing::new);
         let (mut reductions, mut current, mut over, mut tracks, mut returns) = (Vec::new(), vec![[0.0; RACK_ROWS]; hosts.len()], 0.0, Vec::new(), Vec::new());
         let hear = |left: &[f32], right: &[f32]| {
             ear.hear(left, right);
+            if let Some(previewing) = &mut previewing {
+                previewing.hear(left, right);
+            }
             let changed = nulled.as_mut().map(|nulled| nulled.hear(left, right)).filter(|_| keep == Some(true));
             if let Some(file) = &mut file {
                 let (left, right) = changed.unwrap_or((left, right));
@@ -1066,6 +1136,6 @@ fn start_listen(project: &Project, against: Option<Project>, waves: &[Arc<Wave>]
             returns = audio.heard_returns();
         })?;
         reductions.push(current);
-        Some((Listened { heard: ear.finish(), null: nulled.map(Nulled::finish), reductions, over, tracks, returns }, file.map(Wav::finish)))
+        Some((Listened { heard: ear.finish(), null: nulled.map(Nulled::finish), reductions, over, tracks, returns, preview: previewing.map(Previewing::finish) }, file.map(Wav::finish)))
     })
 }

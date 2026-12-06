@@ -91,6 +91,7 @@ pub(super) struct Agent {
     hearing: Option<Hearing>,
     heard_before: Vec<Remembered>,
     landing: Vec<Landing>,
+    rendering: Option<mcp::Call>,
     server: Option<mcp::Server>,
     revisions: mcp::Revisions,
     shifts: Vec<mcp::Shift>,
@@ -99,7 +100,7 @@ pub(super) struct Agent {
 
 impl Agent {
     pub(super) fn new() -> Agent {
-        Agent { calls: None, arrived: std::collections::VecDeque::new(), browsing: Vec::new(), hearing: None, heard_before: Vec::new(), landing: Vec::new(), server: None, revisions: mcp::Revisions::default(), shifts: Vec::new(), status: mcp::Status::default() }
+        Agent { calls: None, arrived: std::collections::VecDeque::new(), browsing: Vec::new(), hearing: None, heard_before: Vec::new(), landing: Vec::new(), rendering: None, server: None, revisions: mcp::Revisions::default(), shifts: Vec::new(), status: mcp::Status::default() }
     }
 
     pub(super) fn replace(&mut self) {
@@ -120,6 +121,7 @@ impl Agent {
         self.calls = None;
         self.arrived.clear();
         self.landing.clear();
+        self.rendering = None;
         for browsing in self.browsing.drain(..) {
             browsing.walk.cancel();
         }
@@ -136,6 +138,12 @@ impl Agent {
         };
         let landing = self.landing.remove(at);
         landing.call.answer(if written { landing.reply } else { mcp::Reply::refused(format!("{path} could not be written")) });
+    }
+
+    pub(super) fn rendered(&mut self, result: Result<String, String>) {
+        if let Some(call) = self.rendering.take() {
+            call.answer(result.map_or_else(mcp::Reply::refused, mcp::Reply::ok));
+        }
     }
 
     pub(super) fn unland(&mut self, path: &str) {
@@ -209,6 +217,11 @@ impl App {
                 let path = mcp::whole(&self.shelves(), asked).unwrap_or_else(|_| String::from(asked.trim()));
                 call.release();
                 self.agent.landing.push(Landing { call, path, reply: mcp::Reply::ok(reply.text) });
+                continue;
+            }
+            if (call.tool == mcp::SWELL || call.tool == mcp::PRINT) && !reply.failed {
+                call.release();
+                self.agent.rendering = Some(call);
                 continue;
             }
             call.answer(reply);
@@ -923,6 +936,34 @@ impl Host for App {
             return Err(text);
         }
         Ok(format!("Rendered beats {} to {} into {path}", beats(start), beats(end)))
+    }
+
+    fn swell(&mut self, span: Option<(f64, f64)>) -> Result<String, String> {
+        let (start, end) = match span {
+            Some((from, until)) => (ticks(from.max(0.0)), ticks(until).min(LONGEST_TICKS)),
+            None => self.bounce_span().ok_or("There is no selection or loop to swell; pass fromBeat and untilBeat")?,
+        };
+        if end <= start {
+            return Err(format!("untilBeat {} is not after fromBeat {}", beats(end), beats(start)));
+        }
+        if !self.swell_between((start, end)) {
+            return Err(String::from("The render would not start"));
+        }
+        Ok(format!("Swelling beats {} to {}", beats(start), beats(end)))
+    }
+
+    fn print(&mut self, track: usize) -> Result<String, String> {
+        let owner = self.project.tracks.get(track).ok_or_else(|| format!("There is no tracks/{track}: the song has {}", mcp::counted(self.project.tracks.len(), "track")))?;
+        if !owner.swell {
+            return Err(format!("tracks/{track} {} is not a swell track; swell makes one", owner.name));
+        }
+        if owner.clips.is_empty() {
+            return Err(format!("tracks/{track} {} holds no clip to print", owner.name));
+        }
+        if !self.start_print(track) {
+            return Err(String::from("The render would not start"));
+        }
+        Ok(format!("Printing tracks/{track}"))
     }
 
     fn export_midi(&mut self, parts: &[(String, Vec<Json>)], bpm: Option<f64>, span: Option<(f64, f64)>, path: String) -> Result<String, String> {

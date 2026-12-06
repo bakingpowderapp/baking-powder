@@ -132,13 +132,15 @@ pub(super) enum Bound {
     File(String),
     Track { at: usize, joins: bool, start: i32, length: i32 },
     Flatten { flattening: Flattening, rest: Vec<Flattening>, total: usize, unflattened: Box<Project> },
+    Swell { at: usize, joins: bool, start: i32, length: i32 },
+    Print { track: usize, start: i32, end: i32 },
 }
 
 fn mix_lane(aim: &Aim) -> bool {
     matches!(aim, Aim::Gain | Aim::Send(_))
 }
 
-fn mix_lanes(automation: &Automation) -> Automation {
+pub(super) fn mix_lanes(automation: &Automation) -> Automation {
     Automation { curves: automation.curves.iter().filter(|curve| mix_lane(&curve.aim)).cloned().collect(), lfos: automation.lfos.iter().filter(|lfo| mix_lane(&lfo.aim)).cloned().collect() }
 }
 
@@ -147,7 +149,15 @@ fn strip_mix_lanes(automation: &mut Automation) {
     automation.lfos.retain(|lfo| !mix_lane(&lfo.aim));
 }
 
-fn trimmed(wave: Wave, least: usize) -> Wave {
+pub(super) fn unprocessed(group: &mut Track) {
+    group.gain = 1.0;
+    group.delay_ms = 0.0;
+    group.mute = false;
+    group.rack.clear();
+    group.automation = Automation::NONE;
+}
+
+pub(super) fn trimmed(wave: Wave, least: usize) -> Wave {
     let floor = wav::quantized(FLATTEN_SILENCE).unsigned_abs();
     let channels = wave.channels.max(1);
     let sounding = wave.pcm.iter().rposition(|sample| sample.unsigned_abs() > floor).map_or(0, |at| at / channels + 1);
@@ -958,7 +968,7 @@ impl App {
         true
     }
 
-    fn bounce_slot(&self) -> (usize, bool) {
+    pub(super) fn bounce_slot(&self) -> (usize, bool) {
         let tracks = &self.project.tracks;
         let soloed: Vec<usize> = (0..tracks.len()).filter(|&track| tracks[track].solo).collect();
         match soloed[..] {
@@ -994,7 +1004,7 @@ impl App {
     fn run_flatten(&mut self, mut queue: Vec<Flattening>, total: usize, unflattened: Box<Project>) -> bool {
         while !queue.is_empty() {
             let flattening = queue.remove(0);
-            let project = Self::flattened_project(&unflattened, &flattening);
+            let project = Self::flattened_project(&unflattened, flattening.head);
             let span = (flattening.start, flattening.start + flattening.song);
             let Some(export) = audio::Export::start(&project, &self.pool.waves, span, audio::Tail::Rings) else {
                 continue;
@@ -1008,25 +1018,20 @@ impl App {
         false
     }
 
-    fn flattened_project(unflattened: &Project, flattening: &Flattening) -> Project {
+    pub(super) fn flattened_project(unflattened: &Project, head: usize) -> Project {
         let mut project = unflattened.clone();
         project.master = crate::project::Return::DEFAULT;
         for (index, track) in project.tracks.iter_mut().enumerate() {
-            track.solo = index == flattening.head;
+            track.solo = index == head;
             track.sends = [0.0; SEND_COUNT];
         }
-        let head = &mut project.tracks[flattening.head];
-        head.mute = false;
-        head.gain = 1.0;
-        head.delay_ms = 0.0;
-        strip_mix_lanes(&mut head.automation);
-        if let Some(group) = unflattened.group_of(flattening.head) {
-            let group = &mut project.tracks[group];
-            group.gain = 1.0;
-            group.delay_ms = 0.0;
-            group.mute = false;
-            group.rack.clear();
-            group.automation = Automation::NONE;
+        let alone = &mut project.tracks[head];
+        alone.mute = false;
+        alone.gain = 1.0;
+        alone.delay_ms = 0.0;
+        strip_mix_lanes(&mut alone.automation);
+        if let Some(group) = unflattened.group_of(head) {
+            unprocessed(&mut project.tracks[group]);
         }
         project
     }
@@ -1038,9 +1043,7 @@ impl App {
         let bpm = self.project.bpm;
         let least = (f64::from(wav::SAMPLE_RATE) * 60.0 / bpm * beats(flattening.song)).round() as usize;
         let Some(wave) = bytes.and_then(|bytes| Wave::parse(self.pool.fresh_name(&original.name), String::new(), &bytes).ok()).map(|wave| trimmed(wave, least)) else {
-            self.disk.export_stem = Some(original.name);
-            self.disk.saved_note = Some((Saved::ExportFailed, FAILED_SECONDS));
-            return;
+            return self.render_failed(original.name);
         };
         let name = wave.name.clone();
         let length = (wave.seconds() * bpm / 60.0 * f64::from(TICKS_PER_BEAT)).ceil().max(1.0) as i32;
@@ -1061,9 +1064,7 @@ impl App {
 
     fn land_bounce(&mut self, name: String, at: usize, joins: bool, start: i32, length: i32, bytes: Option<Vec<u8>>) {
         let Some(mut wave) = bytes.and_then(|bytes| Wave::parse(name.clone(), String::new(), &bytes).ok()) else {
-            self.disk.export_stem = Some(name);
-            self.disk.saved_note = Some((Saved::ExportFailed, FAILED_SECONDS));
-            return;
+            return self.render_failed(name);
         };
         wave.path = None;
         self.pool.keep(wave, None);
@@ -1082,13 +1083,20 @@ impl App {
         self.finish_edit();
     }
 
+    pub(super) fn render_failed(&mut self, name: String) {
+        self.disk.export_stem = Some(name);
+        self.disk.saved_note = Some((Saved::ExportFailed, FAILED_SECONDS));
+    }
+
     pub(super) fn cancel_export(&mut self) -> bool {
         let Some(exporting) = self.disk.exporting.take() else {
             return false;
         };
         exporting.rendering.cancel();
-        if let Rendering::Sound(Bound::File(path), _) = &exporting.rendering {
-            self.agent.unland(path);
+        match &exporting.rendering {
+            Rendering::Sound(Bound::File(path), _) => self.agent.unland(path),
+            Rendering::Sound(Bound::Swell { .. } | Bound::Print { .. }, _) => self.agent.rendered(Err(String::from("The render was cancelled in the app"))),
+            _ => {}
         }
         true
     }
@@ -1111,6 +1119,8 @@ impl App {
                         },
                         Bound::Track { at, joins, start, length } => self.land_bounce(exporting.name, at, joins, start, length, bytes),
                         Bound::Flatten { flattening, rest, total, unflattened } => self.land_flatten(flattening, rest, total, unflattened, bytes),
+                        Bound::Swell { at, joins, start, length } => self.land_swell(exporting.name, at, joins, start, length, bytes),
+                        Bound::Print { track, start, end } => self.land_print(track, start, end, bytes),
                     }
                 }
                 Rendering::Signal(host, row, mut tracing) => {
@@ -1213,7 +1223,7 @@ impl App {
     }
 }
 
-fn spanned(ticks: i32) -> String {
+pub(super) fn spanned(ticks: i32) -> String {
     let beats = beats(ticks);
     match (ticks / TICKS_PER_BAR, ticks % TICKS_PER_BAR) {
         (1, 0) => String::from("1 Bar"),

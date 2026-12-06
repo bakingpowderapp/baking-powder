@@ -91,6 +91,7 @@ mod serve;
 mod session;
 mod settings;
 mod sorry;
+mod swell;
 mod tracks;
 mod transport;
 mod view;
@@ -224,6 +225,7 @@ enum Button {
     Big,
     Group,
     Bounce,
+    Swell,
     Flatten,
     Close,
     CopyMcp,

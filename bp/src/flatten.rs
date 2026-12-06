@@ -280,7 +280,7 @@ pub fn row(project: &mut Project, index: usize, row: usize, sent: &Sent) -> Flat
     let lfos = track.automation.lfos.iter().filter(|lfo| lfo.aim.row() != Some(row)).cloned().filter_map(|mut lfo| lfo.aim.remap(&landing).then_some(lfo)).collect();
     let curves = track.automation.curves.iter().filter(|curve| curve.aim.row() != Some(row)).cloned().filter_map(|mut curve| curve.aim.remap(&landing).then_some(curve)).collect();
     let copied = cored && moved.iter().any(|&at| rack[at].is_effect());
-    let split = Track { name: String::new(), brief: String::new(), sound: track.sound.clone(), sound_desc: track.sound_desc.clone(), solo: track.solo, mute: track.mute || !cored, gain: track.gain, delay_ms: track.delay_ms, sends: track.sends, rack: split_rack, clips, automation: Automation { curves, lfos }, audio: false, group: false, inside: false, folded: false, follows: None };
+    let split = Track { name: String::new(), brief: String::new(), sound: track.sound.clone(), sound_desc: track.sound_desc.clone(), solo: track.solo, mute: track.mute || !cored, gain: track.gain, delay_ms: track.delay_ms, sends: track.sends, rack: split_rack, clips, automation: Automation { curves, lfos }, audio: false, group: false, inside: false, folded: false, follows: None, swell: false };
     let carries = last.is_some_and(|last| chain.contains(&last));
     project.add_track(index + 1, split);
     project.settle_signals(Host::Track(index + 1));

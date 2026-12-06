@@ -60,6 +60,7 @@ fn track() -> Json {
     fields.push("follows", Json::from(format!("whole number 0 to {}: also plays the notes leaving that MIDI track's last midi row, its arp's included, through this track's own rows; omit for none", TRACKS - 1)));
     fields.manual("inGroup", either(false), "joins the group above");
     fields.manual("folded", either(false), "a group hides its members");
+    fields.manual("swell", either(false), "an audio track SWELL made, waiting for PRINT to turn its rack's tail around so it rises into its first clip's start");
     Track::mixer_document(&blank, &mut fields);
     fields.push("sendLevels", Json::from(format!("{SEND_COUNT} numbers 0 to 1, default 0: post-fader sends A-P")));
     fields.push("rack", rack(&format!("up to {RACK_ROWS} serial rows; a MIDI track's row 0 is a midi row, fixed, and a core follows; a midi row further down plays the midi row above into the cores below it; audio/group take effects alone")));

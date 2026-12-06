@@ -442,6 +442,9 @@ impl App {
             Button::Bounce => {
                 self.start_bounce();
             }
+            Button::Swell => {
+                self.start_swell();
+            }
             Button::Flatten => {
                 self.start_flatten();
             }

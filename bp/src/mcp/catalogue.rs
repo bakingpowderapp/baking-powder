@@ -1,4 +1,4 @@
-use super::{EXPORT, LIBRARY, LISTEN, object, text};
+use super::{EXPORT, LIBRARY, LISTEN, PRINT, SWELL, object, text};
 use sdk::json::Json;
 
 pub const INSTRUCTIONS: &str = include_str!("instructions.md");
@@ -110,6 +110,9 @@ const RENDER_FROM: Arg = Arg { name: "fromBeat", shape: Shape::Number, about: "S
 const RENDER_UNTIL: Arg = Arg { name: "untilBeat", shape: Shape::Number, about: "End beat, after fromBeat; endBeat is the song end.", required: false };
 const CLIP: Arg = Arg { name: "clip", shape: Shape::Any, about: "For MIDI: a clip path like tracks/0/clips/2, a track path like tracks/0, a clip object with notes, or a list of these, one MIDI track each. Omit for every track. For WAV: one audio clip's path, written alone as heard, without its track's rack.", required: false };
 const BPM: Arg = Arg { name: "bpm", shape: Shape::Number, about: "Tempo written into the .mid; defaults to the song's.", required: false };
+const SWELL_FROM: Arg = Arg { name: "fromBeat", shape: Shape::Number, about: "Start beat; needs untilBeat. Omit both for the app's selection or loop, as SWELL takes.", required: false };
+const SWELL_UNTIL: Arg = Arg { name: "untilBeat", shape: Shape::Number, about: "End beat, after fromBeat; the render cuts hard there.", required: false };
+const PRINT_TRACK: Arg = Arg { name: "track", shape: Shape::Number, about: "A swell track's index; it holds at least one clip.", required: true };
 const LISTEN_FROM: Arg = Arg { name: "fromBeat", shape: Shape::Number, about: "Start beat; requires untilBeat. Omit both for the whole song.", required: false };
 const LISTEN_UNTIL: Arg = Arg { name: "untilBeat", shape: Shape::Number, about: "End beat, greater than fromBeat.", required: false };
 const ALONE: Arg = Arg { name: "track", shape: Shape::Number, about: "Solo track index, still sidechained. Omit for the mix and per-track measurements.", required: false };
@@ -139,6 +142,8 @@ const TOOLS: &[Tool] = &[
     Tool { name: "trash", about: "Trash a file or subfolder within a browser folder.", args: &[FILE], effect: Effect::Moves },
     Tool { name: "save", about: "Save project, waves and versions; copy true leaves the project on its own file. New paths make missing folders, never overwrite files or touch Factory. preset saves a rack row or a rack as a preset instead, with a description.", args: &[SAVE_TO, COPY_SAVE, PRESET, EFFECTS, DESCRIPTION, OVERWRITE], effect: Effect::Edits },
     Tool { name: EXPORT, about: "Export WAV, of the song or one audio clip, or MIDI from clips, tracks or the whole song, one MIDI track each; returns once written. A WAV of the song stops playback. Makes missing folders; cannot overwrite files or target Factory.", args: &[EXPORT_TO, CLIP, BPM, RENDER_FROM, RENDER_UNTIL], effect: Effect::Edits },
+    Tool { name: SWELL, about: "As SWELL in the app: render the beats like a bounce, cut hard at the end, without the master, sends or the rack and fader of a group it joins, onto a new audio track Swell N where a bounce lands, marked swell, with a Reverb row at 100% wet and dry 0; soloed when any track is. One undo step; returns once it lands. Trim its clip and shape its rack, then print it.", args: &[SWELL_FROM, SWELL_UNTIL], effect: Effect::Edits },
+    Tool { name: PRINT, about: "As PRINT on a swell track: render it alone through its rack from its first clip, ringing out, keep only the tail after its last clip, reversed, as one clip ending exactly where its first clip started; the rack and swell mark go, the name stays. Before beat 0 it is cut with a 5 ms fade-in. One undo step; returns once it lands.", args: &[PRINT_TRACK], effect: Effect::Edits },
     Tool { name: LISTEN, about: "Render and measure loudness, peaks, stereo, bands, dynamics and flags, per track, return and bar or span; spans add peakBeat and hits, each where its attack starts, its peak and its brightness; against nulls the render with a revision's; path or difference keeps a .wav; preview returns up to 30 s of the render as audio. Track and return meters precede master. Playback keeps running. See manual path guide.", args: &[LISTEN_FROM, LISTEN_UNTIL, ALONE, CORE, CORE_EFFECTS, RETURN, SPANS, AGAINST, LISTEN_DETAILS, LISTEN_TO, DIFFERENCE, LISTEN_PREVIEW], effect: Effect::Keeps },
 ];
 

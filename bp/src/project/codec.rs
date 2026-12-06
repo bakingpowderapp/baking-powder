@@ -275,6 +275,7 @@ impl Project {
             }
             fields.flag("inGroup", track.inside, false);
             fields.flag("folded", track.folded, false);
+            fields.flag("swell", track.swell, false);
             track.mixer(&blank, &mut fields);
             fields.push("sendLevels", gains_to_json(&track.sends));
             fields.push("rack", seeded_rows_to_json(index, &track.rack));
@@ -322,6 +323,7 @@ impl Project {
                 group,
                 inside: !group && flag(track, "inGroup"),
                 folded: group && flag(track, "folded"),
+                swell: audio && flag(track, "swell"),
                 follows: track.get("follows").and_then(|value| value.as_index(TRACKS)).filter(|_| !refused),
                 ..Track::blank()
             };

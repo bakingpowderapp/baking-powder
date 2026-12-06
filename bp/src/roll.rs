@@ -581,10 +581,8 @@ impl Roll {
     }
 
     pub(super) fn nearest(&self, pitch: u8) -> u8 {
-        if self.in_rows(pitch) {
-            return pitch;
-        }
-        self.rows.iter().copied().min_by_key(|&row| (row.abs_diff(pitch), row)).unwrap_or(pitch)
+        let keyed = |row: u8| !self.in_key || self.key[usize::from(row % 12)];
+        (0..OCTAVE as u8).flat_map(|step| [pitch.saturating_sub(step), pitch.saturating_add(step)]).find(|&row| keyed(row)).unwrap_or(pitch)
     }
 
     pub fn time(&self) -> f32 {

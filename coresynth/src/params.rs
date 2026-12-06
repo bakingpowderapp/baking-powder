@@ -431,7 +431,7 @@ macro_rules! osc {
 
 macro_rules! envelope {
     ($band:literal, $($path:tt)+) => {
-        EnvelopeKnobs { attack: Param::<Params>::new($band, "ATTACK", field!($($path)+.attack_ms), ATTACK_MILLIS).swung(MILLIS), decay: Param::new($band, "DECAY", field!($($path)+.decay_ms), MILLIS), sustain: Param::new($band, "SUSTAIN", field!($($path)+.sustain), UNIT), release: Param::new($band, "RELEASE", field!($($path)+.release_ms), MILLIS), velocity: Param::new($band, "VELOCITY", field!($($path)+.velocity), UNIT), delay: Param::new($band, "DELAY", field!($($path)+.delay_ms), WAIT), key_follow: Param::new($band, "KEY FOLLOW", field!($($path)+.key_follow), BIPOLAR) }
+        EnvelopeKnobs { attack: Param::<Params>::new($band, "ATTACK", field!($($path)+.attack_ms), ATTACK_MILLIS), decay: Param::new($band, "DECAY", field!($($path)+.decay_ms), MILLIS), sustain: Param::new($band, "SUSTAIN", field!($($path)+.sustain), UNIT), release: Param::new($band, "RELEASE", field!($($path)+.release_ms), MILLIS), velocity: Param::new($band, "VELOCITY", field!($($path)+.velocity), UNIT), delay: Param::new($band, "DELAY", field!($($path)+.delay_ms), WAIT), key_follow: Param::new($band, "KEY FOLLOW", field!($($path)+.key_follow), BIPOLAR) }
     };
 }
 
@@ -461,7 +461,7 @@ table! {
         TONE = "NOISE", "TONE", field!(noise.tone), BIPOLAR;
         NOISE_HIGH_PASS = "NOISE", "HIGH PASS", field!(noise.high_pass_hz), HERTZ;
         NOISE_LOW_PASS = "NOISE", "LOW PASS", field!(noise.low_pass_hz), HERTZ;
-        CUTOFF = "FILTER", "CUTOFF", field!(filter.cutoff_hz), CUTOFF_HZ => HERTZ;
+        CUTOFF = "FILTER", "CUTOFF", field!(filter.cutoff_hz), CUTOFF_HZ;
         RESONANCE = "FILTER", "RESONANCE", field!(filter.resonance), UNIT;
         RESONANCE_VELOCITY = "FILTER", "RES VELOCITY", field!(filter.resonance_velocity), BIPOLAR;
         ENV_AMOUNT = "FILTER", "ENV AMOUNT", field!(filter.env_amount), linear(-2.0, 2.0);
@@ -601,14 +601,6 @@ impl Params {
 
     pub fn automatable(band: &str, name: &str) -> bool {
         param_of(band, name).is_some()
-    }
-
-    pub fn lane_share(band: &str, name: &str) -> f64 {
-        param_of(band, name).map_or(1.0, Param::lane_share)
-    }
-
-    pub fn lane_seed(band: &str, name: &str) -> Option<u64> {
-        param_of(band, name).map(|param| param.seed)
     }
 
     pub fn steps(band: &str, name: &str) -> &'static [&'static str] {

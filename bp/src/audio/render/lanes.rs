@@ -189,7 +189,7 @@ impl Renderer {
             let segment = self.segment_of(back, clocking);
             let (at, lane) = self.behind(at, lane, back, clocking);
             let noted = self.noted(index, cell, lfo, notes, at, back, frames, segment);
-            let (sweep, seconds, cycles) = self.swept(index, lfo, lane, curves, at, segment, noted.as_ref().and_then(|(since, _)| *since));
+            let (sweep, seconds, cycles) = self.swept(lfo, lane, curves, at, segment, noted.as_ref().and_then(|(since, _)| *since));
             match lfo.audio_rate() {
                 Some(knob) => {
                     let restarts = noted.map_or(Restarts::NONE, |(_, restarts)| restarts);
@@ -206,7 +206,7 @@ impl Renderer {
                             .filter(|other| shares(other))
                             .map(|other| {
                                 let noted = self.noted(index, cell, other, notes, at, back, frames, segment).and_then(|(since, _)| since);
-                                let (sweep, seconds, cycles) = self.swept(index, other, lane, curves, at, segment, noted);
+                                let (sweep, seconds, cycles) = self.swept(other, lane, curves, at, segment, noted);
                                 sweep.faded(seconds).swing(cycles)
                             })
                             .sum::<f64>();
@@ -278,11 +278,10 @@ impl Renderer {
         onsets.within(from, to, phrased).next().filter(|_| early).or_else(|| onsets.latest(from, phrased)).map(|frame| (frame, onsets.drift(frame)))
     }
 
-    fn swept(&self, index: usize, lfo: &LaneLfo, lane: Lane, curves: &[Curve], at: f64, segment: Segment, noted: Option<Lane>) -> (Sweep, f64, f64) {
+    fn swept(&self, lfo: &LaneLfo, lane: Lane, curves: &[Curve], at: f64, segment: Segment, noted: Option<Lane>) -> (Sweep, f64, f64) {
         let since = noted.unwrap_or(lane);
         let cycles = if noted.is_none() && segment.playing { since.beats * lfo.cycles_per_beat(segment.bpm) } else { lfo.cycles_elapsed(since.beats, since.seconds) };
-        let share = self.table.tracks.get(index).map_or(1.0, |cell| lane_share(&cell.rows, &lfo.aim));
-        (lfo.sweep(curves, at, share), since.seconds, cycles)
+        (lfo.sweep(curves, at), since.seconds, cycles)
     }
 
     fn bend_lane(&self, cell: &TrackCell, lfo: &LaneLfo, sweep: Sweep, seconds: f64, cycles: f64, restarts: &[f64], (osc, unit): (usize, f64), frames: usize, frames_per_beat: f64) {
@@ -356,8 +355,7 @@ impl Renderer {
                 let segment = self.segment(back);
                 let (at, lane) = self.behind(at, lane, back, self.clocking());
                 let cycles = if segment.playing { lane.beats * lfo.cycles_per_beat(segment.bpm) } else { lfo.cycles_elapsed(lane.beats, lane.seconds) };
-                let share = self.table.rows(host).map_or(1.0, |rows| lane_share(rows, &lfo.aim));
-                let travel = lfo.travel_cycles(curves, at, cycles, lane.seconds, share);
+                let travel = lfo.travel_cycles(curves, at, cycles, lane.seconds);
                 let travel = held.next().map_or(travel, |held| eased(held, travel, lfo.lag_alpha(seconds)));
                 let gain = position_to_gain(travel as f32);
                 (&lfo.aim, travel, gain, gain)
@@ -401,21 +399,6 @@ fn depth(rows: &Rows, aim: &Aim, sample_rate: f64) -> usize {
         (Some(Insert::Effect { slot, .. }), Aim::Level(_) | Aim::Wet(_)) => slot.mix_depth(sample_rate),
         (Some(Insert::Effect { slot, .. }), Aim::Knob { band, name, .. }) => slot.depth(band, name, sample_rate),
         (Some(Insert::Effect { slot, .. }), Aim::Gain | Aim::Send(_)) => slot.depth("", "", sample_rate),
-    }
-}
-
-fn lane_share(rows: &Rows, aim: &Aim) -> f64 {
-    let Aim::Knob { row, band, name } = aim else {
-        return 1.0;
-    };
-    let Some(row) = rows.get(*row).and_then(grab) else {
-        return 1.0;
-    };
-    match row.as_ref() {
-        Some(Insert::Midi { .. }) => MidiRow::lane_share(band, name),
-        Some(Insert::Core { .. }) => coresynth::Params::lane_share(band, name),
-        Some(Insert::Effect { slot, .. }) => slot.params.lane_share(band, name),
-        Some(Insert::Bus { .. }) | None => 1.0,
     }
 }
 

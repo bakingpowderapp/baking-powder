@@ -127,12 +127,8 @@ impl Automated {
                 if self.lfos[..own].iter().any(|other| other.aim == lfo.aim) {
                     continue;
                 }
-                let share = match &lfo.aim {
-                    Aim::Knob { band, name, .. } => slot.params.lane_share(band, name),
-                    _ => 1.0,
-                };
-                let swing: f64 = self.lfos[own..].iter().filter(|other| other.aim == lfo.aim).map(|other| other.swing(&self.curves, &self.notes, beat, self.bpm, share)).sum();
-                let travel = (lfo.sweep(&self.curves, beat, share).centre() + swing).clamp(0.0, 1.0);
+                let swing: f64 = self.lfos[own..].iter().filter(|other| other.aim == lfo.aim).map(|other| other.swing(&self.curves, &self.notes, beat, self.bpm)).sum();
+                let travel = (lfo.sweep(&self.curves, beat).centre() + swing).clamp(0.0, 1.0);
                 let eased = lagged[own].map_or(travel, |held| held + (travel - held) * lfo.lag_alpha(seconds));
                 lagged[own] = Some(eased);
                 turn(&mut slot, &lfo.aim, eased);

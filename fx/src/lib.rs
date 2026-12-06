@@ -199,18 +199,6 @@ macro_rules! effects {
                 }
             }
 
-            pub fn lane_share(&self, band: &str, name: &str) -> f64 {
-                match self {
-                    $(Params::$kind(_) => face::param_of::<params::$kind>(params::$module::PARAMS, band, name).map_or(1.0, |param| param.lane_share()),)+
-                }
-            }
-
-            pub fn lane_seed(&self, band: &str, name: &str) -> Option<u64> {
-                match self {
-                    $(Params::$kind(_) => face::param_of::<params::$kind>(params::$module::PARAMS, band, name).map(|param| param.seed),)+
-                }
-            }
-
             pub fn steps(&self, band: &str, name: &str) -> &'static [&'static str] {
                 match self {
                     $(Params::$kind(_) => face::param_of::<params::$kind>(params::$module::PARAMS, band, name).map(|param| param.scale.words()).unwrap_or_default(),)+

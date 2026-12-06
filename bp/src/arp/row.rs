@@ -77,14 +77,6 @@ impl MidiRow {
         param_of(band, name).is_some()
     }
 
-    pub fn lane_share(band: &str, name: &str) -> f64 {
-        param_of(band, name).map_or(1.0, Param::lane_share)
-    }
-
-    pub fn lane_seed(band: &str, name: &str) -> Option<u64> {
-        param_of(band, name).map(|param| param.seed)
-    }
-
     pub fn steps(band: &str, name: &str) -> &'static [&'static str] {
         param_of(band, name).map(|param| param.scale.words()).unwrap_or_default()
     }

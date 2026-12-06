@@ -74,7 +74,7 @@ struct Volume<'a> {
 impl Volume<'_> {
     fn gain(&self, beat: f64) -> f32 {
         let travel = match &self.wave {
-            Some(lfo) => lfo.travel(self.curves, &self.notes, beat, self.bpm, 1.0),
+            Some(lfo) => lfo.travel(self.curves, &self.notes, beat, self.bpm),
             None => self.curves.iter().find(|curve| curve.lfo.is_none() && curve.aim == Aim::Gain).map_or(f64::from(self.fader), |curve| curve.at(beat)),
         };
         position_to_gain(travel as f32)

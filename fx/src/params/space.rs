@@ -17,7 +17,7 @@ table! {
         Q = "CUT", "Q", field!(q), log(1.0, 16.0);
         ATTACK = "CUT", "ATTACK", field!(attack_ms), log(0.1, 10.0);
         RECOVERY = "CUT", "RECOVERY", field!(recovery_ms), log(5.0, 1000.0);
-        LOW = "RANGE", "LOW" seeded "KEY", "LOW", field!(low_hz), log(20.0, 15_000.0);
-        HIGH = "RANGE", "HIGH" seeded "KEY", "HIGH", field!(high_hz), log(50.0, 20_000.0);
+        LOW = "RANGE", "LOW", field!(low_hz), log(20.0, 15_000.0);
+        HIGH = "RANGE", "HIGH", field!(high_hz), log(50.0, 20_000.0);
     }
 }

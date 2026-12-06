@@ -291,14 +291,14 @@ impl App {
         }
     }
 
-    pub(super) fn lane_travel(&self, host: Host, lfo: &LaneLfo, curves: &[Curve], share: f64) -> f64 {
+    pub(super) fn lane_travel(&self, host: Host, lfo: &LaneLfo, curves: &[Curve]) -> f64 {
         match &self.audio {
             Some(audio) => {
                 let track = host.track();
                 let lane = track.filter(|_| lfo.clock == LfoClock::Note || lfo.retrigger).and_then(|track| audio.noted(track, lfo.aim.row_or_top())).unwrap_or_else(|| audio.lane());
-                lfo.travel_cycles(curves, self.playhead, lfo.cycles_elapsed(lane.beats, lane.seconds), lane.seconds, share)
+                lfo.travel_cycles(curves, self.playhead, lfo.cycles_elapsed(lane.beats, lane.seconds), lane.seconds)
             }
-            None => lfo.travel(curves, &self.project.song_notes_of(host), self.playhead, self.project.bpm, share),
+            None => lfo.travel(curves, &self.project.song_notes_of(host), self.playhead, self.project.bpm),
         }
     }
 
@@ -321,7 +321,7 @@ impl App {
         }
         for lfo in &lfos {
             if let Aim::Knob { band, name, .. } = &lfo.aim {
-                let travel = self.lane_travel(host, lfo, &lanes.curves, shown.lane_share(&lfo.aim));
+                let travel = self.lane_travel(host, lfo, &lanes.curves);
                 shown.set_travel(band, name, travel);
             }
         }

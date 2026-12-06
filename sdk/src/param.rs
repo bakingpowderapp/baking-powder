@@ -52,15 +52,6 @@ impl Scale {
         }
     }
 
-    pub fn span(self) -> f64 {
-        match self {
-            Scale::Linear { lo, hi, .. } => hi - lo,
-            Scale::Log { lo, hi } => (hi / lo).ln(),
-            Scale::Ratio | Scale::Range | Scale::Floored { .. } | Scale::LimiterRelease => 1.0,
-            Scale::Steps(words) => words.len().saturating_sub(1).max(1) as f64,
-        }
-    }
-
     pub fn value(self, travel: f64) -> f64 {
         let travel = travel.clamp(0.0, 1.0);
         crate::json::tidy(match self {
@@ -184,12 +175,10 @@ pub fn choice<T: Copy>(options: &[T], value: f64) -> T {
 pub struct Param<P: 'static> {
     pub band: &'static str,
     pub name: &'static str,
-    pub seed: u64,
     pub path: Option<&'static str>,
     pub get: fn(&P) -> f64,
     pub set: fn(&mut P, f64),
     pub scale: Scale,
-    pub lane: Scale,
     pub spell: fn(f64) -> f64,
     pub read: fn(f64) -> f64,
 }
@@ -204,11 +193,7 @@ impl<P> Copy for Param<P> {}
 
 impl<P> Param<P> {
     pub const fn new(band: &'static str, name: &'static str, field: Field<P>, scale: Scale) -> Param<P> {
-        Param { band, name, seed: seed(band, name), path: None, get: field.get, set: field.set, scale, lane: scale, spell: same, read: same }
-    }
-
-    pub const fn seeded(self, band: &str, name: &str) -> Param<P> {
-        Param { seed: seed(band, name), ..self }
+        Param { band, name, path: None, get: field.get, set: field.set, scale, spell: same, read: same }
     }
 
     pub const fn saved(self, path: &'static str) -> Param<P> {
@@ -217,14 +202,6 @@ impl<P> Param<P> {
 
     pub const fn keyed(self, spell: fn(f64) -> f64, read: fn(f64) -> f64) -> Param<P> {
         Param { spell, read, ..self }
-    }
-
-    pub const fn swung(self, lane: Scale) -> Param<P> {
-        Param { lane, ..self }
-    }
-
-    pub fn lane_share(&self) -> f64 {
-        if self.lane == self.scale { 1.0 } else { self.lane.span() / self.scale.span() }
     }
 
     pub fn travel_of(&self, p: &P) -> f64 {
@@ -344,8 +321,8 @@ pub fn knobs<P: Copy>(params: &[Param<P>], default: P, spell: impl Fn(&P, &P) ->
 
 #[macro_export]
 macro_rules! table {
-    ($vis:vis $list:ident: $ty:ty { $($name:ident = $band:literal, $label:literal $(seeded $first_band:literal, $first_label:literal)?, $field:expr, $scale:expr $(=> $lane:expr)? $(, $spell:expr, $read:expr)?;)+ }) => {
-        $(pub const $name: $crate::param::Param<$ty> = $crate::param::Param::<$ty>::new($band, $label, $field, $scale)$(.seeded($first_band, $first_label))?$(.swung($lane))?$(.keyed($spell, $read))?;)+
+    ($vis:vis $list:ident: $ty:ty { $($name:ident = $band:literal, $label:literal, $field:expr, $scale:expr $(, $spell:expr, $read:expr)?;)+ }) => {
+        $(pub const $name: $crate::param::Param<$ty> = $crate::param::Param::<$ty>::new($band, $label, $field, $scale)$(.keyed($spell, $read))?;)+
         $vis const $list: &[$crate::param::Param<$ty>] = &[$($name,)+];
     };
 }

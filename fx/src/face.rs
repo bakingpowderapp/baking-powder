@@ -1,6 +1,6 @@
 use sdk::division::{self, Division};
 use sdk::draw::{DrawList, Rect};
-use sdk::face::{self, Act, Cell, Face, Faced, Format::*, Kind::*, VALUE_SCALE, button, choice, choose, desc, field, flag, flat, held, inert, open, page, paged, pick, refuses, saved, seeded, switch, tempo, title, toggle, trayed, unless, value, viewed, wide, widened, View};
+use sdk::face::{self, Act, Cell, Face, Faced, Format::*, Kind::*, VALUE_SCALE, button, choice, choose, desc, field, flag, flat, held, inert, open, page, paged, pick, refuses, saved, switch, tempo, title, toggle, trayed, unless, value, viewed, wide, widened, View};
 use crate::Params;
 use sdk::keyboard::Key;
 use sdk::param::{self, Param};
@@ -45,7 +45,7 @@ macro_rules! source {
 
 macro_rules! tap {
     ($row:literal, $span:literal) => {
-        desc(wide(saved(seeded(switch($row, 6, &["POST", "PRE"], "SIGNAL", "TAP", flag!(signal.pre)), "KEY", "TAP"), Signal::PRE_EFFECTS), $span), "PRE before source effects; POST at source output")
+        desc(wide(saved(switch($row, 6, &["POST", "PRE"], "SIGNAL", "TAP", flag!(signal.pre)), Signal::PRE_EFFECTS), $span), "PRE before source effects; POST at source output")
     };
 }
 

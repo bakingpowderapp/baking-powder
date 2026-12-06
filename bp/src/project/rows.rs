@@ -217,18 +217,6 @@ impl Row {
         }
     }
 
-    pub fn lane_share(&self, aim: &Aim) -> f64 {
-        let Aim::Knob { band, name, .. } = aim else {
-            return 1.0;
-        };
-        match self {
-            Row::Midi(_) => MidiRow::lane_share(band, name),
-            Row::Core(_) => Params::lane_share(band, name),
-            Row::Effect(slot) => slot.params.lane_share(band, name),
-            Row::Bus(_) => 1.0,
-        }
-    }
-
     pub fn steps(&self, band: &str, param: &str) -> &'static [&'static str] {
         match self {
             Row::Midi(_) => MidiRow::steps(band, param),

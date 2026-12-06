@@ -161,14 +161,14 @@ table! {
         PRE_DELAY = "SPACE", "PRE-DELAY", field!(pre_delay_ms), linear(0.0, Reverb::MAX_PRE_DELAY_MS);
         ATTACK = "SPACE", "ATTACK", field!(attack_ms), skewed(0.0, Reverb::MAX_ATTACK_MS, 3.0);
         EARLY = "SPACE", "EARLY", field!(early_level), UNIT;
-        EARLY_SPAN = "SPACE", "EARLY SPAN", field!(early_span_ms), log(Reverb::MIN_EARLY_SPAN_MS, Reverb::MAX_EARLY_SPAN_MS) => log(10.0, 150.0);
+        EARLY_SPAN = "SPACE", "EARLY SPAN", field!(early_span_ms), log(Reverb::MIN_EARLY_SPAN_MS, Reverb::MAX_EARLY_SPAN_MS);
         EARLY_WIDTH = "SPACE", "EARLY WIDTH", field!(early_width), UNIT;
         STEREO = "SPACE", "STEREO INPUT", field!(stereo), UNIT;
         INPUT_DIFFUSION = "SPACE", "INPUT DIFFUSION", field!(input_diffusion), UNIT;
         HALL_FRONT = "SPACE", "FRONT", field!(hall_front), UNIT;
         ATTACK_SHAPE = "SPACE", "ATTACK SHAPE", field!(attack_shape), BIPOLAR;
         DISPERSE = "SPACE", "DISPERSE", field!(disperse), UNIT;
-        DECAY = "SPACE", "DECAY", field!(decay_s), log(Reverb::MIN_DECAY_S, 60.0) => log(0.1, 60.0);
+        DECAY = "SPACE", "DECAY", field!(decay_s), log(Reverb::MIN_DECAY_S, 60.0);
         SIZE = "SPACE", "SIZE", field!(size), log(0.1, Reverb::MAX_SIZE);
         DIFFUSION = "SPACE", "DIFFUSION", field!(diffusion), linear(0.0, 0.7);
         WIDTH = "SPACE", "WIDTH", field!(width), linear(0.0, 4.0);

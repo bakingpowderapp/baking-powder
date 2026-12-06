@@ -175,12 +175,12 @@ table! {
         FOLLOW_RANGE = "FOLLOW", "RANGE", field!(follow_range_db), linear(1.0, 90.0);
         FOLLOW_ATTACK = "FOLLOW", "ATTACK", field!(follow_attack_ms), linear(0.0, Delay::MAX_FOLLOW_ATTACK);
         FOLLOW_RELEASE = "FOLLOW", "RELEASE", field!(follow_release_ms), log(1.0, 2000.0);
-        FOLLOW_FEEDBACK = "FOLLOW", "FEEDBACK", field!(follow_feedback), linear(-Delay::MAX_FOLLOW, Delay::MAX_FOLLOW) => BIPOLAR;
-        FOLLOW_RIGHT_FEEDBACK = "FOLLOW", "RIGHT FEEDBACK", field!(follow_feedback_r), linear(-Delay::MAX_FOLLOW, Delay::MAX_FOLLOW) => BIPOLAR;
-        FOLLOW_CROSS = "FOLLOW", "CROSS", field!(follow_cross), linear(-Delay::MAX_FOLLOW, Delay::MAX_FOLLOW) => BIPOLAR;
-        FOLLOW_RIGHT_CROSS = "FOLLOW", "RIGHT CROSS", field!(follow_cross_r), linear(-Delay::MAX_FOLLOW, Delay::MAX_FOLLOW) => BIPOLAR;
-        FOLLOW_WET = "FOLLOW", "WET", field!(follow_wet), linear(-Delay::MAX_FOLLOW, Delay::MAX_FOLLOW) => BIPOLAR;
-        FOLLOW_DRY = "FOLLOW", "DRY", field!(follow_dry), linear(-Delay::MAX_FOLLOW_DRY, Delay::MAX_FOLLOW_DRY) => BIPOLAR;
+        FOLLOW_FEEDBACK = "FOLLOW", "FEEDBACK", field!(follow_feedback), linear(-Delay::MAX_FOLLOW, Delay::MAX_FOLLOW);
+        FOLLOW_RIGHT_FEEDBACK = "FOLLOW", "RIGHT FEEDBACK", field!(follow_feedback_r), linear(-Delay::MAX_FOLLOW, Delay::MAX_FOLLOW);
+        FOLLOW_CROSS = "FOLLOW", "CROSS", field!(follow_cross), linear(-Delay::MAX_FOLLOW, Delay::MAX_FOLLOW);
+        FOLLOW_RIGHT_CROSS = "FOLLOW", "RIGHT CROSS", field!(follow_cross_r), linear(-Delay::MAX_FOLLOW, Delay::MAX_FOLLOW);
+        FOLLOW_WET = "FOLLOW", "WET", field!(follow_wet), linear(-Delay::MAX_FOLLOW, Delay::MAX_FOLLOW);
+        FOLLOW_DRY = "FOLLOW", "DRY", field!(follow_dry), linear(-Delay::MAX_FOLLOW_DRY, Delay::MAX_FOLLOW_DRY);
         MIX = "SPLICE", "MIX", field!(splice), UNIT;
         PITCH = "SPLICE", "PITCH", field!(|p| p.pitch, |p, v| p.pitch = v.round()), linear(-Delay::MAX_PITCH, Delay::MAX_PITCH);
         DETUNE = "SPLICE", "DETUNE", field!(detune), linear(-Delay::MAX_DETUNE, Delay::MAX_DETUNE);

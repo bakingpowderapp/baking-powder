@@ -137,10 +137,6 @@ pub const fn desc<P>(cell: Cell<P>, desc: &'static str) -> Cell<P> {
     Cell { desc, ..cell }
 }
 
-pub const fn seeded<P>(cell: Cell<P>, band: &str, name: &str) -> Cell<P> {
-    Cell { param: cell.param.seeded(band, name), ..cell }
-}
-
 pub const fn saved<P>(cell: Cell<P>, path: &'static str) -> Cell<P> {
     Cell { param: cell.param.saved(path), ..cell }
 }

@@ -317,7 +317,7 @@ macro_rules! shape_band {
         ShapeKnobs {
             input: Param::new($band, "INPUT", field!(bands[$n].input_db), linear(-24.0, 24.0)),
             drive: Param::new($band, "DRIVE", field!(bands[$n].drive_db), linear(FreakBand::MIN_DRIVE_DB, FreakBand::MAX_DRIVE_DB)),
-            bias: Param::new($band, "BIAS", field!(|p: &Freak| p.bands[$n].bias, |p: &mut Freak, v| p.bands[$n].bias = v), linear(-Freak::MAX_BIAS, Freak::MAX_BIAS)).swung(BIPOLAR),
+            bias: Param::new($band, "BIAS", field!(|p: &Freak| p.bands[$n].bias, |p: &mut Freak, v| p.bands[$n].bias = v), linear(-Freak::MAX_BIAS, Freak::MAX_BIAS)),
             output: Param::new($band, "OUTPUT", field!(bands[$n].output_db), linear(-24.0, 12.0)),
             dynamics: Param::new($band, "DYNAMICS", field!(bands[$n].dynamics), BIPOLAR),
             threshold: Param::new($band, "THRESHOLD", field!(bands[$n].threshold_db), linear(-60.0, 0.0)),
@@ -396,7 +396,7 @@ table! {
         CEILING_RELEASE = "OUTPUT", "RELEASE", field!(ceiling_release_ms), linear(0.0, Freak::MAX_CEILING_RELEASE_MS);
         CEILING_ATTACK = "OUTPUT", "ATTACK", field!(ceiling_attack_ms), linear(0.0, Freak::MAX_CEILING_ATTACK_MS);
         BIAS_LFO_RATE = "BIAS LFO", "RATE", field!(bias_lfo_rate_hz), RATE_HZ;
-        BIAS_LFO_DEPTH = "BIAS LFO", "DEPTH", field!(bias_lfo_depth), linear(0.0, Freak::MAX_BIAS) => UNIT;
+        BIAS_LFO_DEPTH = "BIAS LFO", "DEPTH", field!(bias_lfo_depth), linear(0.0, Freak::MAX_BIAS);
         BIAS_LFO_SPREAD = "BIAS LFO", "SPREAD", field!(bias_lfo_spread), UNIT;
         BIAS_LFO_PHASE = "BIAS LFO", "PHASE", field!(bias_lfo_phase), UNIT;
     }

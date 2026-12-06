@@ -1,5 +1,5 @@
 use super::{GAIN, MIX, Row, SEND, SEND_NAMES, SongNote, Track, VOL, beats};
-use crate::arp::{Join, MidiRow};
+use crate::arp::Join;
 use sdk::division::Division;
 use sdk::dsp::{sample_hold, square, triangle};
 use sdk::face::Drawn;
@@ -70,11 +70,7 @@ impl Aim {
 
     fn seed(&self) -> u64 {
         let (band, name) = self.words();
-        let declared = match self {
-            Aim::Knob { .. } => MidiRow::lane_seed(band, name).or_else(|| coresynth::Params::lane_seed(band, name)).or_else(|| fx::Kind::ALL.into_iter().find_map(|kind| fx::Params::default_for(kind).lane_seed(band, name))),
-            Aim::Gain | Aim::Send(_) | Aim::Level(_) | Aim::Wet(_) => None,
-        };
-        declared.unwrap_or_else(|| param::seed(band, name))
+        param::seed(band, name)
     }
 }
 
@@ -266,14 +262,14 @@ impl LaneLfo {
         if self.sync { 1.0 / (self.division.beats() * frames_per_beat) } else { self.hz() / sample_rate }
     }
 
-    pub fn travel(&self, curves: &[Curve], notes: &[SongNote], at: f64, bpm: f64, share: f64) -> f64 {
+    pub fn travel(&self, curves: &[Curve], notes: &[SongNote], at: f64, bpm: f64) -> f64 {
         let (cycles, seconds) = self.elapsed(notes, at, bpm);
-        self.travel_cycles(curves, at, cycles, seconds, share)
+        self.travel_cycles(curves, at, cycles, seconds)
     }
 
-    pub fn swing(&self, curves: &[Curve], notes: &[SongNote], at: f64, bpm: f64, share: f64) -> f64 {
+    pub fn swing(&self, curves: &[Curve], notes: &[SongNote], at: f64, bpm: f64) -> f64 {
         let (cycles, seconds) = self.elapsed(notes, at, bpm);
-        self.sweep(curves, at, share).faded(seconds).swing(cycles)
+        self.sweep(curves, at).faded(seconds).swing(cycles)
     }
 
     pub fn restarting(&self) -> bool {
@@ -293,13 +289,13 @@ impl LaneLfo {
         if self.sync { beats / self.division.beats() } else { seconds * self.hz() }
     }
 
-    pub fn travel_cycles(&self, curves: &[Curve], at: f64, cycles: f64, seconds: f64, share: f64) -> f64 {
-        self.sweep(curves, at, share).faded(seconds).travel(cycles)
+    pub fn travel_cycles(&self, curves: &[Curve], at: f64, cycles: f64, seconds: f64) -> f64 {
+        self.sweep(curves, at).faded(seconds).travel(cycles)
     }
 
-    pub fn sweep(&self, curves: &[Curve], at: f64, share: f64) -> Sweep {
+    pub fn sweep(&self, curves: &[Curve], at: f64) -> Sweep {
         let (amount, phase, centre) = self.resolved(curves, at);
-        Sweep { shape: self.shape, seed: self.seed, amount: amount * share, phase, centre, fade: self.fade_ms / 1000.0, grown: 1.0, once: self.once, drawn: self.points }
+        Sweep { shape: self.shape, seed: self.seed, amount, phase, centre, fade: self.fade_ms / 1000.0, grown: 1.0, once: self.once, drawn: self.points }
     }
 
     pub fn lag_alpha(&self, seconds: f64) -> f64 {

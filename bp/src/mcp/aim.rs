@@ -53,13 +53,12 @@ pub(crate) fn sampled(project: &Project, sent: &Sent, steps: &[String], beats: &
         Aim::Gain | Aim::Send(_) => true,
     };
     lfos.retain(|lfo| lfo.audio_rate().is_none() && lives);
-    let share = target.map_or(1.0, |target| target.lane_share(&aim));
     let notes = host.track().map_or_else(Vec::new, |track| sent.heard(project, track, &aim));
     let summed = host.track().is_some();
     let waved = |beat: f64| {
         let (first, last) = (lfos.first()?, lfos.last()?);
-        let swing: f64 = if summed { lfos.iter().map(|lfo| lfo.swing(curves, &notes, beat, project.bpm, share)).sum() } else { last.swing(curves, &notes, beat, project.bpm, share) };
-        let centre = if summed { first } else { last }.sweep(curves, beat, share).centre();
+        let swing: f64 = if summed { lfos.iter().map(|lfo| lfo.swing(curves, &notes, beat, project.bpm)).sum() } else { last.swing(curves, &notes, beat, project.bpm) };
+        let centre = if summed { first } else { last }.sweep(curves, beat).centre();
         Some((centre + swing).clamp(0.0, 1.0))
     };
     Ok(beats.iter().map(|&beat| units.value(waved(beat).unwrap_or_else(|| direct.map_or(base, |curve| curve.at(beat))))).collect())

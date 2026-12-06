@@ -8,7 +8,7 @@ pub(crate) const CELLS: [Cell<Sidechain>; 17] = [
     title(0, 2, "SIGNAL"),
     source!(1, "Sidechain source track, muted or not"),
     tap!(1, 3),
-    desc(wide(seeded(switch(1, 9, &["RMS", "PEAK"], "SIGNAL", "DETECTOR", flag!(peak)), "KEY", "DETECTOR"), 3), "PEAK or 10 ms RMS detection"),
+    desc(wide(switch(1, 9, &["RMS", "PEAK"], "SIGNAL", "DETECTOR", flag!(peak)), 3), "PEAK or 10 ms RMS detection"),
     desc(held(pick(1, 12, 2, "SIGNAL", "LOOKAHEAD", choose!(Lookahead::ALL, lookahead), Lookahead::LABELS)), "Lookahead"),
     title(2, 2, "LEVEL"),
     desc(wide(value(Rise, 3, 2, "THRESHOLD", params::sidechain::THRESHOLD, Decibels), 3), "Signal threshold"),

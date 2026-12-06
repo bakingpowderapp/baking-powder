@@ -168,7 +168,7 @@ macro_rules! chorus_band {
     ($n:expr, $band:literal) => {
         ChorusKnobs {
             rate: Param::new($band, "RATE", field!(bands[$n].chorus.rate_hz), RATE_HZ),
-            depth: Param::new($band, "DEPTH", field!(|p: &Motion| p.bands[$n].chorus.depth, |p: &mut Motion, v| p.bands[$n].chorus.depth = v), linear(0.0, Chorus::MAX_DEPTH)).swung(UNIT),
+            depth: Param::new($band, "DEPTH", field!(|p: &Motion| p.bands[$n].chorus.depth, |p: &mut Motion, v| p.bands[$n].chorus.depth = v), linear(0.0, Chorus::MAX_DEPTH)),
             center: Param::new($band, "CENTER", field!(bands[$n].chorus.center_ms), log(1.0, 40.0)),
             far_center: Param::new($band, "FAR CENTER", field!(bands[$n].chorus.far_center_ms), skewed(0.0, Chorus::MAX_FAR_CENTER_MS, 2.0)),
             far_phase: Param::new($band, "FAR PHASE", field!(bands[$n].chorus.far_phase), UNIT),
@@ -202,7 +202,7 @@ macro_rules! phaser_band {
             rate_ratio: Param::new($band, "RATE RATIO", field!(bands[$n].phaser.rate_ratio), log(0.25, 4.0)),
             dry: Param::new($band, "DRY", field!(bands[$n].phaser.dry), UNIT),
             stage_offset: Param::new($band, "STAGE OFFSET", int!(bands[$n].phaser.stage_offset), linear(-4.0, 4.0)),
-            rate: Param::new($band, "RATE", field!(|p: &Motion| p.bands[$n].phaser.rate_hz, |p: &mut Motion, v| p.bands[$n].phaser.rate_hz = v), log(Phaser::MIN_RATE_HZ, Phaser::MAX_RATE_HZ)).swung(RATE_HZ),
+            rate: Param::new($band, "RATE", field!(|p: &Motion| p.bands[$n].phaser.rate_hz, |p: &mut Motion, v| p.bands[$n].phaser.rate_hz = v), log(Phaser::MIN_RATE_HZ, Phaser::MAX_RATE_HZ)),
             depth: Param::new($band, "DEPTH", field!(bands[$n].phaser.depth_octaves), skewed(0.0, Phaser::MAX_DEPTH_OCTAVES, 2.0)),
             center: Param::new($band, "CENTER", field!(bands[$n].phaser.center_hz), log(30.0, 8000.0)),
             sweep_floor: Param::new($band, "SWEEP FLOOR", field!(bands[$n].phaser.sweep_floor_hz), log(Phaser::MIN_FLOOR_HZ, Phaser::MAX_FLOOR_HZ)),

@@ -26,7 +26,7 @@ table! {
         THRESHOLD = "COMPRESS", "THRESHOLD", field!(threshold_db), linear(-60.0, 0.0);
         RATIO = "COMPRESS", "RATIO", field!(ratio), Scale::Ratio;
         KNEE = "COMPRESS", "KNEE", field!(knee_db), linear(0.0, 18.0);
-        ATTACK = "COMPRESS", "ATTACK", field!(attack_ms), log(0.1, Compressor::MAX_ATTACK_MS) => log(0.1, 100.0);
+        ATTACK = "COMPRESS", "ATTACK", field!(attack_ms), log(0.1, Compressor::MAX_ATTACK_MS);
         RELEASE = "COMPRESS", "RELEASE", field!(release_ms), log(30.0, 3000.0);
         RANGE = "OUTPUT", "RANGE", field!(range_db), Scale::Range;
         DRY = "OUTPUT", "DRY", field!(dry), UNIT;

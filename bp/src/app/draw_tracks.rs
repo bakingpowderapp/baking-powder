@@ -67,8 +67,7 @@ impl App {
             }
             let (curves, notes) = (&self.project.automation(host).curves, self.project.song_notes_of(host));
             let bpm = self.project.bpm;
-            let share = self.project.rack(host).get(armed.aim.row_or_top()).map_or(1.0, |row| row.lane_share(&lfo.aim));
-            trace(&mut self.list, lane, left..right, |at| sdk::param::snapped(steps, lfo.travel(curves, &notes, at, bpm, share)));
+            trace(&mut self.list, lane, left..right, |at| sdk::param::snapped(steps, lfo.travel(curves, &notes, at, bpm)));
             return;
         }
         let nodes = self.armed_nodes(host, armed);
@@ -428,7 +427,7 @@ impl App {
             referenced.then(|| lanes.lfos.iter().find(|lfo| lfo.aim == *aim).cloned().unwrap_or_else(|| LaneLfo::blank(aim.clone())))
         });
         if let Some(lfo) = waved {
-            return Some(self.lane_travel(host, &lfo, &lanes.curves, 1.0));
+            return Some(self.lane_travel(host, &lfo, &lanes.curves));
         }
         lanes.curve(aim).map(|curve| curve.at(self.playhead))
     }

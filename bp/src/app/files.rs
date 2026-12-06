@@ -833,10 +833,10 @@ impl App {
         names
     }
 
-    pub(super) fn adopt(&mut self, song: u64, project: Project, path: Option<String>) -> bool {
+    pub(super) fn adopt(&mut self, song: u64, project: Project, path: Option<String>, range: Option<Loop>) -> bool {
         self.print_take();
         self.commit();
-        self.turn_to(song, project, path);
+        self.turn_to(song, project, path, range);
         self.commit();
         self.screen = Screen::Main;
         self.remember();
@@ -845,14 +845,14 @@ impl App {
 
     pub(super) fn restore_version(&mut self, index: usize) -> bool {
         match self.disk.versions.get(index).and_then(|version| Project::from_json(&version.document)) {
-            Some(project) => self.adopt(self.disk.song, project, self.disk.path.clone()),
+            Some(project) => self.adopt(self.disk.song, project, self.disk.path.clone(), None),
             None => false,
         }
     }
 
     pub(super) fn restore_edit(&mut self, index: usize) -> bool {
         match self.history.peek(index).cloned() {
-            Some(step) => self.adopt(step.song, step.project, step.path),
+            Some(step) => self.adopt(step.song, step.project, step.path, step.range),
             None => false,
         }
     }

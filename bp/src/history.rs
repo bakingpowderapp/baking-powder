@@ -1,5 +1,6 @@
 use sdk::json::{self, Json};
 use crate::project::Project;
+use crate::ruler::Loop;
 use sdk::schema::{Fields, number};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -39,6 +40,7 @@ pub struct Step {
     pub project: Project,
     pub path: Option<String>,
     pub song: u64,
+    pub range: Option<Loop>,
     pub at: u64,
     back: Splice,
 }
@@ -50,7 +52,8 @@ impl Step {
         *newer = back.onto(newer)?;
         let project = Project::from_json(&json::parse(newer)?)?;
         let path = json.get("path").and_then(Json::as_str).map(String::from);
-        Some(Step { project, path, song: number(Some(json), "song", 0.0).max(0.0) as u64, at: number(Some(json), "at", 0.0).max(0.0) as u64, back })
+        let range = Some(Loop { start: number(Some(json), "loopStart", -1.0) as i32, end: number(Some(json), "loopEnd", -1.0) as i32 }).filter(|range| range.valid());
+        Some(Step { project, path, song: number(Some(json), "song", 0.0).max(0.0) as u64, range, at: number(Some(json), "at", 0.0).max(0.0) as u64, back })
     }
 }
 
@@ -62,8 +65,8 @@ pub struct History {
 }
 
 impl History {
-    pub fn new(project: &Project, path: Option<&str>, song: u64) -> History {
-        History { past: vec![step(project, path, song)], future: Vec::new(), tip: spelled(project), changes: bump() }
+    pub fn new(project: &Project, path: Option<&str>, song: u64, range: Option<Loop>) -> History {
+        History { past: vec![step(project, path, song, range)], future: Vec::new(), tip: spelled(project), changes: bump() }
     }
 
     pub fn from_json(json: Option<&Json>) -> Option<History> {
@@ -83,6 +86,10 @@ impl History {
                 fields.push("path", Json::String(path.clone()));
             }
             fields.number("song", step.song as f64, 0.0);
+            if let Some(range) = step.range {
+                fields.push("loopStart", Json::Number(f64::from(range.start)));
+                fields.push("loopEnd", Json::Number(f64::from(range.end)));
+            }
             fields.number("head", head as f64, 0.0);
             fields.number("tail", tail as f64, 0.0);
             fields.push("text", Json::String(text.clone()));
@@ -91,11 +98,11 @@ impl History {
         Json::Array(edits.collect())
     }
 
-    pub fn commit(&mut self, project: &Project, path: Option<&str>, song: u64) {
-        if self.past.last().is_some_and(|last| last.project == *project && last.path.as_deref() == path && last.song == song) {
+    pub fn commit(&mut self, project: &Project, path: Option<&str>, song: u64, range: Option<Loop>) {
+        if self.past.last().is_some_and(|last| last.project == *project && last.path.as_deref() == path && last.song == song && last.range == range) {
             return;
         }
-        self.push(step(project, path, song));
+        self.push(step(project, path, song, range));
         self.future.clear();
         if self.past.len() > STEPS + 1 {
             self.past.remove(0);
@@ -182,6 +189,6 @@ fn spelled(project: &Project) -> String {
     project.to_json().write_at(0)
 }
 
-fn step(project: &Project, path: Option<&str>, song: u64) -> Step {
-    Step { project: project.clone(), path: path.map(String::from), song, at: now(), back: Splice::default() }
+fn step(project: &Project, path: Option<&str>, song: u64, range: Option<Loop>) -> Step {
+    Step { project: project.clone(), path: path.map(String::from), song, range, at: now(), back: Splice::default() }
 }

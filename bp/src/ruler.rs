@@ -35,7 +35,7 @@ impl Loop {
         Loop { start, end: start + self.end - self.start }
     }
 
-    fn valid(self) -> bool {
+    pub fn valid(self) -> bool {
         self.start >= 0 && self.end > self.start
     }
 

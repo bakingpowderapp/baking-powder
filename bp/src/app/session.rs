@@ -25,7 +25,7 @@ fn origins(old: &[Track], new: &[Track]) -> Vec<Option<usize>> {
 impl App {
     pub fn new() -> App {
         let project = Project::new();
-        let history = History::new(&project, None, 0);
+        let history = History::new(&project, None, 0, None);
         App {
             width: 0,
             height: 0,
@@ -117,7 +117,8 @@ impl App {
             return false;
         };
         self.replace_project(project, json.get("path").and_then(Json::as_str).map(String::from));
-        self.history = History::from_json(json.get("edits")).unwrap_or_else(|| History::new(&self.project, self.disk.path.as_deref(), 0));
+        self.transport_from_json(&json);
+        self.history = History::from_json(json.get("edits")).unwrap_or_else(|| History::new(&self.project, self.disk.path.as_deref(), 0, self.ruler.range()));
         self.disk.resume(&json, &self.history);
         self.commit();
         self.change_song(self.disk.song);
@@ -146,7 +147,6 @@ impl App {
         self.open = json.get("open").and_then(Json::as_i64).map(|index| index.max(0) as usize);
         self.view.resume(&json);
         self.timeline.resume(&json);
-        self.transport_from_json(&json);
         self.live.resume(&json);
         let paths = |key: &str| items(Some(&json), key).iter().filter_map(Json::as_str).map(String::from).collect::<Vec<String>>();
         self.browser.resume(paths("folders"), paths("unfolded"), paths("arranged"));
@@ -183,19 +183,19 @@ impl App {
         self.fresh = project.clone();
         self.replace_project(project, None);
         if untouched {
-            self.history = History::new(&self.project, None, self.disk.song);
+            self.history = History::new(&self.project, None, self.disk.song, self.ruler.range());
         }
         self.commit();
         self.remember();
     }
 
     pub(super) fn commit(&mut self) {
-        self.history.commit(&self.project, self.disk.path.as_deref(), self.disk.song);
+        self.history.commit(&self.project, self.disk.path.as_deref(), self.disk.song, self.ruler.range());
     }
 
     pub(super) fn commit_gesture(&mut self, rest: f32) {
         let ours = self.gesture.is_some_and(|(step, _)| step == self.history.changes());
-        if ours && self.history.recent(1).last().is_some_and(|last| last.project != self.project) {
+        if ours && self.history.recent(1).last().is_some_and(|last| last.project != self.project || last.range != self.ruler.range()) {
             self.history.retake();
         }
         let before = self.history.changes();
@@ -283,9 +283,10 @@ impl App {
 
     pub(super) fn restore(&mut self, step: Step) {
         if step.song != self.disk.song {
-            self.turn_to(step.song, step.project, step.path);
+            self.turn_to(step.song, step.project, step.path, step.range);
             return;
         }
+        self.ruler.remember(step.range);
         let origins = self.carry_clipboard(&step.project);
         let landed = |track: usize| origins.iter().position(|&from| from == Some(track));
         let (old, new) = (&self.project.tracks, &step.project.tracks);
@@ -311,12 +312,13 @@ impl App {
         origins
     }
 
-    pub(super) fn turn_to(&mut self, song: u64, project: Project, path: Option<String>) {
+    pub(super) fn turn_to(&mut self, song: u64, project: Project, path: Option<String>, range: Option<Loop>) {
         if song == self.disk.song {
             self.carry_clipboard(&project);
         }
         self.change_song(song);
         self.replace_project(project, path);
+        self.ruler.remember(range);
         self.reread();
         self.recover_missing();
     }

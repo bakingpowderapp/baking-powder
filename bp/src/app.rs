@@ -309,6 +309,8 @@ enum Mark {
     Group,
     Robot,
     Swell,
+    Bounce,
+    Flatten,
 }
 
 impl Mark {
@@ -324,7 +326,7 @@ impl Mark {
             Mark::Hold => (13, 8),
             Mark::Automation | Mark::Group | Mark::Swell => (13, 9),
             Mark::Lock => (11, 12),
-            Mark::Robot => (13, 11),
+            Mark::Robot | Mark::Bounce | Mark::Flatten => (13, 11),
         }
     }
 }

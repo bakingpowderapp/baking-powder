@@ -135,6 +135,27 @@ impl App {
                     dot(1 + 3 * step, 5 + step, 3, 1);
                 }
             }
+            Mark::Bounce => {
+                dot(6, 0, 1, 7);
+                for step in 0..3 {
+                    dot(3 + step, 3 + step, 1, 1);
+                    dot(9 - step, 3 + step, 1, 1);
+                }
+                for (dx, dy, w, h) in [(0, 7, 1, 3), (12, 7, 1, 3), (0, 10, 13, 1)] {
+                    dot(dx, dy, w, h);
+                }
+            }
+            Mark::Flatten => {
+                dot(0, 5, 13, 1);
+                dot(6, 0, 1, 5);
+                dot(6, 6, 1, 5);
+                for step in 0..3 {
+                    dot(3 + step, 1 + step, 1, 1);
+                    dot(9 - step, 1 + step, 1, 1);
+                    dot(3 + step, 9 - step, 1, 1);
+                    dot(9 - step, 9 - step, 1, 1);
+                }
+            }
         }
     }
 

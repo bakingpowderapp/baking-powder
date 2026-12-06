@@ -282,7 +282,8 @@ impl Renderer {
             return None;
         }
         let (_, end) = self.range.filter(|(_, end)| self.position < end - BEAT_EPSILON)?;
-        Some((self.line().transport().frame_of(end) - self.frame).max(1) as usize)
+        let sought_here = self.origin == self.frame;
+        Some((self.line().transport().frame_of(end) - self.frame).max(i64::from(sought_here)) as usize)
     }
 
     pub(super) fn frames_to_lane_grid(&self) -> usize {

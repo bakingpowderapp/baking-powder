@@ -35,7 +35,7 @@ pub(super) struct MasterDrag {
     pub(super) origin: f32,
 }
 
-pub(super) const TRIM_DESC: &str = "Drag to move every track and group up to 3 dB";
+pub(super) const TRIM_DESC: &str = "Drag to move every track up to 3 dB";
 const TRIM_PX_PER_TENTH: i32 = 3;
 const TRIM_MOST_TENTHS: i32 = 30;
 
@@ -610,7 +610,7 @@ impl App {
         if let Some(audio) = &mut self.audio {
             audio.clear_clip();
         }
-        let origins = self.project.tracks.iter().enumerate().filter(|&(index, _)| self.project.group_of(index).is_none()).map(|(index, track)| (index, track.gain, track.automation.clone())).collect();
+        let origins = self.project.tracks.iter().enumerate().filter(|(_, track)| !track.group).map(|(index, track)| (index, track.gain, track.automation.clone())).collect();
         self.drag = Some(Drag::Trim(TrimDrag { origin_y: y, tenths: 0, origins }));
         true
     }

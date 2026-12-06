@@ -404,6 +404,9 @@ impl App {
         if tile_inner(self.master_name_cell()).contains(x, y) {
             return Some(Hover::Button(Button::MasterName));
         }
+        if self.trim_zone().contains(x, y) {
+            return Some(Hover::Trim);
+        }
         if tile_inner(self.master_volume()).contains(x, y) {
             return Some(Hover::Master);
         }

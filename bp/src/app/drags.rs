@@ -125,6 +125,7 @@ impl App {
                 let gain = fader_gain(drag.origin, drag.origin_y, y, tile_inner(self.master_volume()));
                 self.set_master_gain(gain)
             }
+            Some(Drag::Trim(drag)) => drag.moved(y, &mut self.project.tracks),
             Some(Drag::Send(drag)) => {
                 let dy = drag.gang.origin_y - y;
                 if !drag.moved && dy.abs() < DRAG_ARM_PX {
@@ -246,7 +247,7 @@ impl App {
             return false;
         };
         match drag {
-            Drag::Contrast(_) | Drag::ScreenZoom(_) | Drag::Preview(_) | Drag::Tempo(_) | Drag::Zoom(_) | Drag::ZoomAt(_) | Drag::Volume(_) | Drag::Delay(_) | Drag::Master(_) | Drag::Auto { .. } | Drag::Head | Drag::WaveZoom(_) | Drag::WaveZoomAt(_) | Drag::Fade(_) => {}
+            Drag::Contrast(_) | Drag::ScreenZoom(_) | Drag::Preview(_) | Drag::Tempo(_) | Drag::Zoom(_) | Drag::ZoomAt(_) | Drag::Volume(_) | Drag::Delay(_) | Drag::Master(_) | Drag::Trim(_) | Drag::Auto { .. } | Drag::Head | Drag::WaveZoom(_) | Drag::WaveZoomAt(_) | Drag::Fade(_) => {}
             Drag::Region(drag) => {
                 if !drag.armed {
                     self.mark_start(self.ruler_lane().floored(drag.origin.0).max(0));

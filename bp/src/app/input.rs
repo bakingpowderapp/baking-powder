@@ -399,6 +399,7 @@ impl App {
             }
             Hover::Volume(index) => self.volume_down(index, y, reset),
             Hover::Master => self.master_down(y, reset),
+            Hover::Trim => self.trim_down(y),
             Hover::TrackSend(track, slot) => self.track_send_down(track, slot, y, reset),
             Hover::Clip(track, index, hit) => self.clip_down(track, index, hit, x, y),
             Hover::Column => {

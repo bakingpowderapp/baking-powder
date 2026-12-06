@@ -451,6 +451,8 @@ impl App {
         let inner = tile_inner(cell);
         if matches!(self.drag, Some(Drag::Master(_))) || self.hover == Hover::Master {
             self.list.fill(inner, Tone::Ink25);
+        } else if matches!(self.drag, Some(Drag::Trim(_))) || self.hover == Hover::Trim {
+            self.list.fill(self.trim_zone(), Tone::Ink25);
         }
         let (level, clip) = match (&self.audio, self.monitored) {
             (Some(audio), Some(Host::Send(send))) => (audio.send_level(send), (false, false)),
@@ -464,6 +466,12 @@ impl App {
         self.draw_handle(inner, self.automated_gain(host));
         if self.curve_exists(host, &Aim::Gain) {
             face::draw_dot(&mut self.list, inner.x + inner.w - face::DOT_INSET - face::DOT, inner.y + face::DOT_INSET);
+        }
+        if let Some(Drag::Trim(drag)) = &self.drag {
+            let zone = self.trim_zone();
+            let tag = Rect::new(inner.x, zone.y + zone.h + VOL_HANDLE_H + CONTROL_BORDER, inner.w, font::GLYPH_H * TEXT_SCALE + 2 * HEADER_PAD);
+            self.list.fill(tag, Tone::Ground);
+            self.list.text_centered(tag, &drag.label(), Tone::Ink100, TEXT_SCALE);
         }
         self.draw_sends();
     }

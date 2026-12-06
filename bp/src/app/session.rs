@@ -384,7 +384,7 @@ impl App {
             Some(Drag::Auto { drag, .. }) => matches!(drag, automation::AutoDrag::Bend { .. }),
             Some(Drag::Span(drag)) => drag.part == wave::SpanPart::Level,
             Some(Drag::Fade(drag)) => matches!(drag, wave::FadeDrag::Bend { .. }),
-            Some(Drag::Track(_) | Drag::Clip(_) | Drag::Chord(_) | Drag::Ghost(_) | Drag::Marquee(_) | Drag::Region(_) | Drag::TrackMarquee(_) | Drag::Head | Drag::Select(_)) | None => false,
+            Some(Drag::Track(_) | Drag::Clip(_) | Drag::Chord(_) | Drag::Ghost(_) | Drag::Marquee(_) | Drag::Region(_) | Drag::TrackMarquee(_) | Drag::Head | Drag::Select(_) | Drag::Ceiling(_)) | None => false,
         };
         held || self.face.dragging() || self.lfo_face.dragging() || self.wave_face.dragging() || self.lane_sketch.by_travel() || self.tv.by_travel() || self.picture.by_travel(self.command, self.shift) || self.rack.by_travel() || self.roll.by_travel()
     }

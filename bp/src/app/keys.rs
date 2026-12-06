@@ -109,7 +109,7 @@ impl App {
                 changed
             }
             (Key::Left | Key::Right | Key::Up | Key::Down, false) if self.browser_big() => false,
-            (Key::Left | Key::Right | Key::Up | Key::Down, false) if !self.dragging() => self.nudge_span(key, shift) || self.nudge_file(key, shift) || self.nudge_cell(key, shift) || self.nudge_notes(key, shift) || self.nudge_clips(key, shift) || self.step_playhead(key, shift),
+            (Key::Left | Key::Right | Key::Up | Key::Down, false) if !self.dragging() => self.nudge_span(key, shift) || self.nudge_ceiling(key, shift) || self.nudge_file(key, shift) || self.nudge_cell(key, shift) || self.nudge_notes(key, shift) || self.nudge_clips(key, shift) || self.step_playhead(key, shift),
             (Key::Char(pressed @ ('-' | '=' | '+' | '0')), true) if !self.dragging() => self.zoom_key(pressed),
             _ if repeat => false,
             (Key::Return, false) => (self.browser_shown() && self.browser.begin_rename()) || (!self.browser_big() && self.begin_entry(None)),
@@ -167,7 +167,7 @@ impl App {
                 had
             }
             (Key::Delete, false) if self.browser_big() => !self.dragging() && self.browser_delete(),
-            (Key::Delete, false) if !self.dragging() => self.browser_delete() || self.delete_picked_notes() || self.delete_picked_cell() || self.delete_picked_span() || self.delete_picked_file_cell() || self.delete_picked_rows() || self.delete_region() || self.delete_selected_clips() || self.delete_picked_tracks(),
+            (Key::Delete, false) if !self.dragging() => self.browser_delete() || self.delete_picked_notes() || self.delete_picked_cell() || self.delete_picked_span() || self.delete_picked_ceiling() || self.delete_picked_file_cell() || self.delete_picked_rows() || self.delete_region() || self.delete_selected_clips() || self.delete_picked_tracks(),
             (Key::Char('a'), false) if !self.live.keyboard && !self.dragging() => {
                 self.tap(Button::Automation);
                 true

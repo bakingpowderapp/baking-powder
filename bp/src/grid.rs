@@ -303,7 +303,9 @@ impl Lane {
             } else {
                 let from = if x == area.x { head } else { frame_at(x) };
                 let to = (if x + 1 == area.x + area.w { foot } else { frame_at(x + 1) }).min(stop);
-                wave_height(wave.peak(from, to), gain * file.level_at((from + to) / 2.0 / wave.rate), area.h / 2)
+                let (seconds, half) = ((from + to) / 2.0 / wave.rate, area.h / 2);
+                let height = wave_height(wave.peak(from, to), gain * file.level_at(seconds), half);
+                file.ceiling_at(seconds).map_or(height, |ceiling| height.min(ceiling_height(ceiling, half)))
             };
             match run {
                 Some((_, ran)) if ran == height => {}
@@ -324,6 +326,10 @@ pub fn wave_height(peak: u8, gain: f64, half: i32) -> i32 {
         return 0;
     }
     ((f64::from(peak) / 255.0 * gain * f64::from(half)).round() as i32).clamp(1, half.max(1))
+}
+
+pub fn ceiling_height(gain: f64, half: i32) -> i32 {
+    ((gain * f64::from(half)).round() as i32).clamp(0, half.max(0))
 }
 
 pub fn draw_ghost(list: &mut DrawList, at: (i32, i32), grab: i32, w: i32, h: i32) {

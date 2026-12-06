@@ -2,7 +2,7 @@ use super::*;
 use super::automation::AUTO_LINE;
 use super::draw_tracks::AUTO_NODE;
 use super::view::return_name;
-use super::wave::{ALL, FADE_INSET, FADE_NODES, SPAN_GRAB, ShownWave, SpanHit, SpanPart, fade_depth};
+use super::wave::{ALL, CEILING_GRAB, CeilingPart, FADE_INSET, FADE_NODES, FadePart, Picked, SPAN_GRAB, ShownWave, SpanHit, SpanPart, fade_depth};
 
 const LFO_MARK: [(i32, i32); 5] = [(1, 0), (0, 1), (2, 1), (4, 1), (3, 2)];
 const LFO_MARK_W: i32 = 5;
@@ -257,6 +257,22 @@ impl App {
         if let Some((x0, x1)) = selected {
             self.list.fill(Rect::new(body.x + x0, body.y, x1 - x0, body.h), Tone::Ink25);
         }
+        if let Some((index, part)) = self.lit_ceiling()
+            && let Some(&ceiling) = file.ceilings.get(index)
+        {
+            let outline = self.ceiling_rect(&shown, ceiling);
+            let (right, bottom, reach) = (outline.x + outline.w - 1, outline.y + outline.h - 1, 2 * CEILING_GRAB + 1);
+            let bands = match part {
+                CeilingPart::Top | CeilingPart::Bottom => [Rect::new(outline.x, outline.y - CEILING_GRAB, outline.w, reach), Rect::new(outline.x, bottom - CEILING_GRAB, outline.w, reach)],
+                CeilingPart::Start => [Rect::new(outline.x - CEILING_GRAB, outline.y, reach, outline.h); 2],
+                CeilingPart::End => [Rect::new(right - CEILING_GRAB, outline.y, reach, outline.h); 2],
+            };
+            for band in bands {
+                self.list.fill(band.intersect(body), Tone::Ink25);
+            }
+        }
+        let thickness = |index: usize| if shown.picked == Some(Picked::Ceiling(index)) { face::FRAME } else { 1 };
+        let outlines: Vec<(Rect, i32)> = file.ceilings.iter().enumerate().map(|(index, &ceiling)| (self.ceiling_rect(&shown, ceiling), thickness(index))).collect();
         let (played_from, played_to) = shown.played();
         let slopes = Slope::BOTH.map(|slope| file.fades.of(slope).map(|fade| (slope, fade, fade.ends(slope))));
         let line_y = |gain: f64| body.y + FADE_INSET + (AUTO_NODE - AUTO_LINE) / 2 + ((1.0 - gain) * f64::from(fade_depth(body))).round() as i32;
@@ -267,6 +283,7 @@ impl App {
             let at = (from + to) / 2.0 / rate;
             let level = level_among(&spans, at) * file.fades.gain(at);
             let (full, h) = (grid::wave_height(peak, shown.gain, half), grid::wave_height(peak, shown.gain * level, half));
+            let h = file.ceiling_at(at).map_or(h, |ceiling| h.min(grid::ceiling_height(ceiling, half)));
             let played = to > played_from && from < played_to;
             if played && full > h {
                 self.list.fill(Rect::new(body.x + column, middle - full, 1, full - h), Tone::Ink50);
@@ -287,6 +304,19 @@ impl App {
                 self.list.fill(stroke, Tone::Ink100);
                 if played {
                     self.list.fill(stroke.intersect(sounding), Tone::Ground);
+                }
+            }
+            let x = body.x + column;
+            for &(outline, thick) in outlines.iter().filter(|(outline, _)| (outline.x..outline.x + outline.w).contains(&x)) {
+                let bottom = outline.y + outline.h - 1;
+                self.list.fill(Rect::new(x, outline.y - thick + 1, 1, thick).intersect(body), Tone::Ink100);
+                self.list.fill(Rect::new(x, bottom, 1, thick).intersect(body), Tone::Ink100);
+                if x < outline.x + thick || x >= outline.x + outline.w - thick {
+                    let side = Rect::new(x, outline.y, 1, outline.h).intersect(body);
+                    self.list.fill(side, Tone::Ink100);
+                    if played {
+                        self.list.fill(side.intersect(sounding), Tone::Ground);
+                    }
                 }
             }
         }
@@ -329,6 +359,17 @@ impl App {
                     let resting = if of == Slope::Rise { node.x + half + FADE_SEAM } else { node.x };
                     self.list.fill(Rect::new(resting, node.y, half, node.h).intersect(body), Tone::Ink50);
                 }
+            }
+        }
+        for slope in shown.bent() {
+            let node = self.fade_node(&shown, slope, FadePart::Middle);
+            let around = |rect: Rect, by: i32| Rect::new(rect.x - by, rect.y - by, rect.w + 2 * by, rect.h + 2 * by).intersect(body);
+            if held == Some((slope, FadePart::Middle)) {
+                self.list.fill(around(node, 2 * FADE_INSET), Tone::Ground);
+                self.list.fill(around(node, FADE_INSET), Tone::Ink100);
+            } else {
+                self.list.fill(around(node, FADE_INSET), Tone::Ground);
+                self.list.frame(node.intersect(body), face::FRAME, Tone::Ink100);
             }
         }
         self.draw_span_lane(&shown, &spans, lane);
@@ -410,7 +451,7 @@ impl App {
             }
             self.list.fill(Rect::new(extent.x, inner.y, 1, inner.h), Tone::Ink100);
             self.list.fill(Rect::new(extent.x + extent.w - 1, inner.y, 1, inner.h), Tone::Ink100);
-            if shown.picked == Some(index) {
+            if shown.picked == Some(Picked::Span(index)) {
                 self.list.frame(extent, face::FRAME, Tone::Ink100);
             }
         }

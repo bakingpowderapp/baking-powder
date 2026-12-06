@@ -168,6 +168,10 @@ impl App {
                 let drag = *drag;
                 self.fade_moved(drag, x, y)
             }
+            Some(Drag::Ceiling(drag)) => {
+                let drag = *drag;
+                self.ceiling_moved(drag, x, y)
+            }
             None => false,
         }
     }
@@ -200,7 +204,7 @@ impl App {
         changed |= rack_changed;
         if rack_changed && !self.rack.picked().is_empty() {
             self.face.unpick();
-            self.unpick_span();
+            self.unpick_wave();
         } else if wave_changed && self.wave_face.picking() {
             self.face.unpick();
             self.rack.unpick();
@@ -264,6 +268,7 @@ impl App {
                 }
             }
             Drag::Span(drag) => self.span_released(drag),
+            Drag::Ceiling(drag) => self.ceiling_released(drag),
             Drag::Ghost(drag) => self.ghost_released(drag),
             Drag::Buffer(drag) => self.buffer_released(drag),
             Drag::Send(drag) => {

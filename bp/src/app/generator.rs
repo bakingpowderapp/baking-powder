@@ -103,7 +103,7 @@ impl App {
         if changed && self.face.picking() {
             self.rack.unpick();
             self.wave_face.unpick();
-            self.unpick_span();
+            self.unpick_wave();
         }
         changed
     }

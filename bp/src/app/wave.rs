@@ -6,7 +6,7 @@ const SPAN_PX_PER_DB: f64 = 5.0;
 const SPAN_STEP: f64 = 0.1;
 const SPAN_COARSE: f64 = 1.0;
 const ZOOM_DESC: &str = "Down zooms in, up out, sideways pans; SHIFT-press fits";
-const SELECT_DESC: &str = "Drag across to select; the lane below sets its level";
+const SELECT_DESC: &str = "Drag across to select, SHIFT-drag to box a ceiling; the lane below sets its level";
 const SPAN_DESC: &str = "Drag sets its level; SHIFT-press or Delete removes it";
 const EDGE_DESC: &str = "Drag to move this end; it cuts what it lands on";
 const OFFER_DESC: &str = "Press and drag down to make a span here, up to lift it";
@@ -15,20 +15,24 @@ const LOOP_DESC: &str = "Plays the selection round and round, the ruler's loop w
 const REVERSE_DESC: &str = "Turns the clip's sound back to front, onto a file of its own; press again to turn it back";
 const SAVE_DESC: &str = "Writes the clip as heard to a .wav file of your choosing";
 const REVERSED: &str = " reverse";
-const ALL_DESC: &str = "Gives this clip's fades, spans, PTCH and FIN to every clip on its track that sounds like it";
+const ALL_DESC: &str = "Gives this clip's fades, spans, ceilings, PTCH and FIN to every clip on its track that sounds like it";
 const ALIKE_SECONDS: f64 = 1.0;
 const ALIKE_LENGTHS: f64 = 4.0;
 pub(super) const ALL: &str = "ALL";
 const IN_START_DESC: &str = "Drag across: silent up to here; SHIFT-press returns it to the start";
 const IN_END_DESC: &str = "Drag across: the level rises from the lower node to here; SHIFT-press removes the fade";
-const IN_BEND_DESC: &str = "Up lifts the level sooner, down holds it back longer; SHIFT double-press straightens it";
+const IN_BEND_DESC: &str = "Up lifts the level sooner, down holds it back longer; SHIFT-press straightens it";
 const OUT_START_DESC: &str = "Drag across: the level falls from here to the lower node; SHIFT-press removes the fade";
 const OUT_END_DESC: &str = "Drag across: silent from here on; SHIFT-press returns it to the end";
-const OUT_BEND_DESC: &str = "Up holds the level longer, down drops it sooner; SHIFT double-press straightens it";
-const FADE_SELECT_DESC: &str = "Drag across to select; SHIFT-drag up or down bends the fade";
+const OUT_BEND_DESC: &str = "Up holds the level longer, down drops it sooner; SHIFT-press straightens it";
+const FADE_SELECT_DESC: &str = "Drag across to select, SHIFT-drag to box a ceiling; the fade's middle node bends it";
+const CEILING_DESC: &str = "Drag sets how loud it may play; SHIFT-press or Delete removes it";
+const CEILING_EDGE_DESC: &str = "Drag to move this end; SHIFT-press or Delete removes the box";
+const CEILING_DRAW_DESC: &str = "Nothing inside the box plays louder than its top edge";
 
 pub(super) const WAVE_LEAST_PER_COLUMN: f64 = 16.0;
 pub(super) const SPAN_GRAB: i32 = 8;
+pub(super) const CEILING_GRAB: i32 = 4;
 pub(super) const FADE_INSET: i32 = (AUTO_HALO - AUTO_NODE) / 2;
 pub(super) const FADE_NODES: [(Slope, FadePart); 4] = [(Slope::Rise, FadePart::Bottom), (Slope::Rise, FadePart::Top), (Slope::Fall, FadePart::Top), (Slope::Fall, FadePart::Bottom)];
 
@@ -55,13 +59,34 @@ pub(super) enum SpanPart {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum FadePart {
     Top,
+    Middle,
     Bottom,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum CeilingPart {
+    Top,
+    Bottom,
+    Start,
+    End,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Picked {
+    Span(usize),
+    Ceiling(usize),
 }
 
 #[derive(Clone, Copy)]
 pub(super) enum FadeDrag {
     Node { slope: Slope, part: FadePart, origin_x: i32, armed: bool },
     Bend { slope: Slope, at: f64, level: f64, y: i32 },
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum CeilingDrag {
+    Draw { origin: (i32, i32), index: Option<usize> },
+    Edge { index: usize, part: CeilingPart, offset: f64 },
 }
 
 #[derive(Clone, Copy)]
@@ -100,7 +125,7 @@ pub(super) struct WaveView {
     left: f64,
     per_column: f64,
     selection: Option<(f64, f64)>,
-    picked: Option<usize>,
+    picked: Option<Picked>,
 }
 
 pub(super) struct ShownWave {
@@ -116,7 +141,7 @@ pub(super) struct ShownWave {
     pub(super) left: f64,
     pub(super) per_column: f64,
     pub(super) selection: Option<(f64, f64)>,
-    pub(super) picked: Option<usize>,
+    pub(super) picked: Option<Picked>,
 }
 
 impl ShownWave {
@@ -180,16 +205,17 @@ impl ShownWave {
         match (slope, part) {
             (Slope::Rise, FadePart::Bottom) | (Slope::Fall, FadePart::Top) => from,
             (Slope::Rise, FadePart::Top) | (Slope::Fall, FadePart::Bottom) => to,
+            (_, FadePart::Middle) => (from + to) / 2.0,
         }
     }
 
-    fn fade_at(&self, x: i32) -> Option<(Slope, Fade, f64)> {
+    fn over_fade(&self, x: i32) -> bool {
         let seconds = self.frame_at(x) / self.wave.rate;
-        Slope::BOTH.into_iter().find_map(|slope| {
-            let fade = self.fades.of(slope)?;
-            let (start, end) = fade.ends(slope);
-            (seconds > start && seconds < end).then_some((slope, fade, seconds))
-        })
+        Slope::BOTH.into_iter().filter_map(|slope| self.fades.of(slope).map(|fade| fade.ends(slope))).any(|(start, end)| seconds > start && seconds < end)
+    }
+
+    pub(super) fn bent(&self) -> impl Iterator<Item = Slope> {
+        Slope::BOTH.into_iter().filter(|&slope| self.fades.of(slope).is_some())
     }
 
     fn span_x(&self, span: Span) -> (i32, i32) {
@@ -231,6 +257,20 @@ impl ShownWave {
 
 fn stepped(level: f64) -> f64 {
     ((level / SPAN_STEP).round() * SPAN_STEP).clamp(-File::DECIBELS, File::DECIBELS)
+}
+
+fn stepped_ceiling(level: f64) -> f64 {
+    ((level / SPAN_STEP).round() * SPAN_STEP).clamp(Ceiling::FLOOR, 0.0)
+}
+
+fn ceiling_level(gain: f64) -> f64 {
+    stepped_ceiling(20.0 * gain.max(sdk::dsp::db_to_gain(Ceiling::FLOOR)).log10())
+}
+
+fn drawn_between(origin: f64, at: f64, whole: f64) -> (f64, f64) {
+    let (from, to) = if at >= origin { (origin, at.max(origin + Span::LEAST)) } else { (at.min(origin - Span::LEAST), origin) };
+    let from = from.clamp(0.0, (whole - Span::LEAST).max(0.0));
+    (from, to.min(whole).max(from + Span::LEAST))
 }
 
 impl App {
@@ -369,17 +409,9 @@ impl App {
         self.zoom_wave_under(shown.per_column / (f64::from(dy) / grid::ZOOM_PX_PER_DOUBLE).exp2(), under, x + dx)
     }
 
-    pub(super) fn body_down(&mut self, x: i32, y: i32, reset: bool) -> bool {
-        let unpicked = self.unpick_span();
-        let under = self.shown_wave().and_then(|shown| shown.fade_at(x - self.wave_body().x));
-        if let Some((slope, fade, at)) = under.filter(|_| self.shift) {
-            if reset {
-                return unpicked | self.set_fade(slope, Some(Fade { bend: 0.0, ..fade }));
-            }
-            self.drag = Some(Drag::Fade(FadeDrag::Bend { slope, at, level: fade.gain(slope, at), y }));
-            return true;
-        }
-        self.drag = Some(Drag::Select(SelectDrag { origin_x: x, at_x: x, armed: false }));
+    pub(super) fn body_down(&mut self, x: i32, y: i32) -> bool {
+        let unpicked = self.unpick_wave();
+        self.drag = Some(if self.shift { Drag::Ceiling(CeilingDrag::Draw { origin: (x, y), index: None }) } else { Drag::Select(SelectDrag { origin_x: x, at_x: x, armed: false }) });
         unpicked
     }
 
@@ -388,6 +420,7 @@ impl App {
         let seconds = shown.fade_seconds(slope, part);
         let y = match part {
             FadePart::Top => body.y + FADE_INSET,
+            FadePart::Middle => body.y + FADE_INSET + ((1.0 - shown.fades.of(slope).map_or(0.5, |fade| fade.gain(slope, seconds))) * f64::from(fade_depth(body))).round() as i32,
             FadePart::Bottom => body.y + FADE_INSET + fade_depth(body),
         };
         let (left, x) = (body.x + FADE_INSET, body.x + shown.x_at(seconds.min(shown.wave.seconds()) * shown.wave.rate) - AUTO_NODE / 2);
@@ -401,23 +434,38 @@ impl App {
         let middle = |node: &Rect| node.x + AUTO_NODE / 2;
         let other_half = |slope: Slope, node: &Rect| (slope == Slope::Fall) != (x > middle(node));
         let nearest = nodes.into_iter().filter(|(_, _, node)| reached(node)).min_by_key(|(slope, _, node)| ((x - middle(node)).abs(), other_half(*slope, node)));
-        nearest.map(|(slope, part, _)| (slope, part))
+        let bending = || shown.bent().map(|slope| (slope, self.fade_node(shown, slope, FadePart::Middle))).filter(|(_, node)| reached(node)).min_by_key(|(_, node)| (x - middle(node)).abs()).map(|(slope, _)| (slope, FadePart::Middle));
+        nearest.map(|(slope, part, _)| (slope, part)).or_else(bending)
     }
 
     pub(super) fn fade_held(&self) -> Option<(Slope, FadePart)> {
         match (&self.drag, self.hover) {
             (Some(Drag::Fade(FadeDrag::Node { slope, part, .. })), _) => Some((*slope, *part)),
+            (Some(Drag::Fade(FadeDrag::Bend { slope, .. })), _) => Some((*slope, FadePart::Middle)),
             (None, Hover::WaveFade(slope, part)) => Some((slope, part)),
             _ => None,
         }
     }
 
-    pub(super) fn fade_down(&mut self, slope: Slope, part: FadePart, x: i32, reset: bool) -> bool {
-        self.unpick_span();
+    pub(super) fn fade_down(&mut self, slope: Slope, part: FadePart, (x, y): (i32, i32), reset: bool) -> bool {
+        self.unpick_wave();
         if reset || self.shift {
             return self.reset_fade(slope, part);
         }
-        self.drag = Some(Drag::Fade(FadeDrag::Node { slope, part, origin_x: x, armed: false }));
+        let drag = match part {
+            FadePart::Middle => {
+                let Some(shown) = self.shown_wave() else {
+                    return false;
+                };
+                let Some(fade) = shown.fades.of(slope) else {
+                    return false;
+                };
+                let at = shown.fade_seconds(slope, part);
+                FadeDrag::Bend { slope, at, level: fade.gain(slope, at), y }
+            }
+            FadePart::Top | FadePart::Bottom => FadeDrag::Node { slope, part, origin_x: x, armed: false },
+        };
+        self.drag = Some(Drag::Fade(drag));
         true
     }
 
@@ -429,6 +477,7 @@ impl App {
         let reaching = shown.reaching(slope, shown.fades.of(slope));
         let fade = match (part, slope) {
             (FadePart::Top, _) => None,
+            (FadePart::Middle, _) => shown.fades.of(slope).map(|fade| Fade { bend: 0.0, ..fade }),
             (FadePart::Bottom, Slope::Rise) => reaching.map(|rise| Fade { from: rest, ..rise }),
             (FadePart::Bottom, Slope::Fall) => reaching.map(|fall| Fade { to: rest, ..fall }),
         };
@@ -488,6 +537,7 @@ impl App {
                 let moved = match (slope, part) {
                     (Slope::Rise, FadePart::Bottom) | (Slope::Fall, FadePart::Top) => Fade { from: seconds.min(held.to), ..held },
                     (Slope::Rise, FadePart::Top) | (Slope::Fall, FadePart::Bottom) => Fade { to: seconds.max(held.from), ..held },
+                    (_, FadePart::Middle) => held,
                 };
                 self.set_fade(slope, shown.reaching(slope, shown.fades.with(slope, Some(moved)).of(slope)))
             }
@@ -689,7 +739,7 @@ impl App {
                 self.clear_wave_selection();
                 self.grab_span(index, SpanPart::Level, x, y)
             }
-            SpanHit::Nothing => self.unpick_span(),
+            SpanHit::Nothing => self.unpick_wave(),
         }
     }
 
@@ -701,21 +751,18 @@ impl App {
         self.rack.unpick();
         self.wave_face.unpick();
         self.drag = Some(Drag::Span(SpanDrag { index, part, origin: (x, y), span, laid: span }));
-        self.pick_span(Some(index));
+        self.pick(Picked::Span(index));
         true
     }
 
-    pub(super) fn unpick_span(&mut self) -> bool {
+    pub(super) fn unpick_wave(&mut self) -> bool {
         self.wave_view.as_mut().is_some_and(|view| view.picked.take().is_some())
     }
 
-    fn pick_span(&mut self, index: Option<usize>) -> bool {
-        let Some(view) = self.wave_view_mut() else {
-            return false;
-        };
-        let changed = view.picked != index;
-        view.picked = index;
-        changed
+    fn pick(&mut self, picked: Picked) {
+        if let Some(view) = self.wave_view_mut() {
+            view.picked = Some(picked);
+        }
     }
 
     pub(super) fn span_moved(&mut self, drag: SpanDrag, x: i32, y: i32) -> bool {
@@ -749,7 +796,7 @@ impl App {
             file.spans.remove(drag.index);
         }
         let index = file.lay_span(drag.laid);
-        self.pick_span(Some(index));
+        self.pick(Picked::Span(index));
     }
 
     pub(super) fn shown_spans(&self, file: &File) -> Vec<Span> {
@@ -767,15 +814,21 @@ impl App {
             return false;
         };
         file.spans.remove(index);
-        self.unpick_span();
+        self.unpick_wave();
         true
     }
 
-    fn picked_span(&self) -> Option<usize> {
+    fn picked_wave(&self) -> Option<Picked> {
         if self.view.aside != Aside::Wave || !self.core_shown() {
             return None;
         }
-        let index = self.shown_wave()?.picked?;
+        self.shown_wave()?.picked
+    }
+
+    fn picked_span(&self) -> Option<usize> {
+        let Some(Picked::Span(index)) = self.picked_wave() else {
+            return None;
+        };
         self.shown_file().filter(|file| index < file.spans.len()).map(|_| index)
     }
 
@@ -797,26 +850,199 @@ impl App {
         changed
     }
 
+    fn reach_at(&self, y: i32, below: bool) -> f64 {
+        let body = self.wave_body();
+        let (half, middle) = (body.h / 2, body.y + body.h / 2);
+        let away = if below { y - middle } else { middle - 1 - y };
+        f64::from(away) / f64::from(half.max(1))
+    }
+
+    fn drawn_reach(&self, y: i32) -> f64 {
+        self.reach_at(y, y >= self.wave_body().y + self.wave_body().h / 2)
+    }
+
+    pub(super) fn ceiling_rect(&self, shown: &ShownWave, ceiling: Ceiling) -> Rect {
+        let body = self.wave_body();
+        let (half, middle) = (body.h / 2, body.y + body.h / 2);
+        let reach = grid::ceiling_height(ceiling.gain(), half);
+        let (x0, x1) = (shown.x_at(ceiling.from * shown.wave.rate), shown.x_at(ceiling.to * shown.wave.rate));
+        Rect::new(body.x + x0, middle - reach - 1, (x1 - x0).max(1), 2 * reach + 2)
+    }
+
+    fn ceiling_hit(&self, shown: &ShownWave, x: i32, y: i32) -> Option<(usize, CeilingPart)> {
+        let body = self.wave_body();
+        let mut nearest: Option<(i32, usize, CeilingPart)> = None;
+        for (index, &ceiling) in self.shown_file()?.ceilings.iter().enumerate() {
+            let outline = self.ceiling_rect(shown, ceiling);
+            let reach = Rect::new(outline.x - CEILING_GRAB, outline.y - CEILING_GRAB, outline.w + 2 * CEILING_GRAB, outline.h + 2 * CEILING_GRAB).intersect(body);
+            if !reach.contains(x, y) {
+                continue;
+            }
+            let parts = [((y - outline.y).abs(), CeilingPart::Top), ((y - (outline.y + outline.h - 1)).abs(), CeilingPart::Bottom), ((x - outline.x).abs(), CeilingPart::Start), ((x - (outline.x + outline.w - 1)).abs(), CeilingPart::End)];
+            if let Some((away, part)) = parts.into_iter().filter(|(away, _)| *away <= CEILING_GRAB).min_by_key(|(away, _)| *away)
+                && nearest.is_none_or(|(closest, ..)| away < closest)
+            {
+                nearest = Some((away, index, part));
+            }
+        }
+        nearest.map(|(_, index, part)| (index, part))
+    }
+
+    pub(super) fn lit_ceiling(&self) -> Option<(usize, CeilingPart)> {
+        match (&self.drag, self.hover) {
+            (Some(Drag::Ceiling(CeilingDrag::Edge { index, part, .. })), _) => Some((*index, *part)),
+            (None, Hover::WaveCeiling(index, part)) => Some((index, part)),
+            _ => None,
+        }
+    }
+
+    pub(super) fn ceiling_down(&mut self, index: usize, part: CeilingPart, y: i32) -> bool {
+        if self.shift {
+            return self.remove_ceiling(index);
+        }
+        let Some(ceiling) = self.shown_file().and_then(|file| file.ceilings.get(index).copied()) else {
+            return false;
+        };
+        self.face.unpick();
+        self.rack.unpick();
+        self.wave_face.unpick();
+        let offset = self.reach_at(y, part == CeilingPart::Bottom) - ceiling.gain();
+        self.drag = Some(Drag::Ceiling(CeilingDrag::Edge { index, part, offset }));
+        self.pick(Picked::Ceiling(index));
+        true
+    }
+
+    pub(super) fn ceiling_moved(&mut self, drag: CeilingDrag, x: i32, y: i32) -> bool {
+        let Some(shown) = self.shown_wave() else {
+            return false;
+        };
+        let (left, whole) = (self.wave_body().x, shown.wave.seconds());
+        let seconds = shown.seconds_at_x(x - left);
+        match drag {
+            CeilingDrag::Draw { origin, index } => {
+                if index.is_none() && (x - origin.0).abs().max((y - origin.1).abs()) < DRAG_ARM_PX {
+                    return false;
+                }
+                let (from, to) = drawn_between(shown.seconds_at_x(origin.0 - left), seconds, whole);
+                let laid = Ceiling { from, to, level: ceiling_level(self.drawn_reach(origin.1).max(self.drawn_reach(y))) };
+                if index.is_none() {
+                    self.face.unpick();
+                    self.rack.unpick();
+                    self.wave_face.unpick();
+                }
+                let Some(file) = self.shown_file_mut() else {
+                    return false;
+                };
+                let (index, changed) = match index.filter(|&index| index < file.ceilings.len()) {
+                    Some(index) => {
+                        let changed = file.ceilings[index] != laid;
+                        file.ceilings[index] = laid;
+                        (index, changed)
+                    }
+                    None => {
+                        file.ceilings.push(laid);
+                        (file.ceilings.len() - 1, true)
+                    }
+                };
+                self.drag = Some(Drag::Ceiling(CeilingDrag::Draw { origin, index: Some(index) }));
+                self.pick(Picked::Ceiling(index));
+                changed
+            }
+            CeilingDrag::Edge { index, part, offset } => {
+                let level = ceiling_level(self.reach_at(y, part == CeilingPart::Bottom) - offset);
+                let Some(ceiling) = self.shown_file_mut().and_then(|file| file.ceilings.get_mut(index)) else {
+                    return false;
+                };
+                let laid = match part {
+                    CeilingPart::Top | CeilingPart::Bottom => Ceiling { level, ..*ceiling },
+                    CeilingPart::Start => Ceiling { from: seconds.min(ceiling.to - Span::LEAST).max(0.0), ..*ceiling },
+                    CeilingPart::End => Ceiling { to: seconds.min(whole).max(ceiling.from + Span::LEAST), ..*ceiling },
+                };
+                let changed = laid != *ceiling;
+                *ceiling = laid;
+                changed
+            }
+        }
+    }
+
+    pub(super) fn ceiling_released(&mut self, drag: CeilingDrag) {
+        let (CeilingDrag::Draw { index: Some(index), .. } | CeilingDrag::Edge { index, .. }) = drag else {
+            return;
+        };
+        let Some(file) = self.shown_file_mut().filter(|file| index < file.ceilings.len()) else {
+            return;
+        };
+        let ceiling = file.ceilings.remove(index);
+        let index = file.lay_ceiling(ceiling);
+        self.pick(Picked::Ceiling(index));
+    }
+
+    fn remove_ceiling(&mut self, index: usize) -> bool {
+        let Some(file) = self.shown_file_mut().filter(|file| index < file.ceilings.len()) else {
+            return false;
+        };
+        file.ceilings.remove(index);
+        self.unpick_wave();
+        true
+    }
+
+    fn picked_ceiling(&self) -> Option<usize> {
+        let Some(Picked::Ceiling(index)) = self.picked_wave() else {
+            return None;
+        };
+        self.shown_file().filter(|file| index < file.ceilings.len()).map(|_| index)
+    }
+
+    pub(super) fn delete_picked_ceiling(&mut self) -> bool {
+        self.picked_ceiling().is_some_and(|index| self.remove_ceiling(index))
+    }
+
+    pub(super) fn nudge_ceiling(&mut self, key: Key, shift: bool) -> bool {
+        let Some((index, direction)) = self.picked_ceiling().zip(key.vertical()) else {
+            return false;
+        };
+        let step = if shift { SPAN_COARSE } else { SPAN_STEP };
+        let Some(ceiling) = self.shown_file_mut().and_then(|file| file.ceilings.get_mut(index)) else {
+            return false;
+        };
+        let level = stepped_ceiling(ceiling.level + f64::from(direction) * step);
+        let changed = ceiling.level != level;
+        ceiling.level = level;
+        changed
+    }
+
+    fn ceiling_readout(&self, index: usize, part: CeilingPart) -> Option<(&'static str, String, &'static str)> {
+        let level = face::spell(Format::Decibels, self.shown_file()?.ceilings.get(index)?.level);
+        Some(match part {
+            CeilingPart::Top | CeilingPart::Bottom => ("CEILING", level, CEILING_DESC),
+            CeilingPart::Start => ("CEILING START", level, CEILING_EDGE_DESC),
+            CeilingPart::End => ("CEILING END", level, CEILING_EDGE_DESC),
+        })
+    }
+
     pub(super) fn wave_readout(&self) -> Option<(&'static str, String, &'static str)> {
         let shown = self.shown_wave()?;
         let w = self.wave_body().w;
         let selected = || shown.selection.map(|(from, to)| face::spell(Format::Seconds, to - from));
         if let Some((slope, part)) = self.fade_held() {
-            let (name, desc) = match (slope, part) {
-                (Slope::Rise, FadePart::Bottom) => ("FADE IN START", IN_START_DESC),
-                (Slope::Rise, FadePart::Top) => ("FADE IN END", IN_END_DESC),
-                (Slope::Fall, FadePart::Top) => ("FADE OUT START", OUT_START_DESC),
-                (Slope::Fall, FadePart::Bottom) => ("FADE OUT END", OUT_END_DESC),
-            };
-            return Some((name, clock(shown.fade_seconds(slope, part)), desc));
+            let at = || clock(shown.fade_seconds(slope, part));
+            let bend = || face::spell(Format::SignedPercent, f64::from(shown.fades.of(slope).map_or(0.0, |fade| fade.bend)));
+            return Some(match (slope, part) {
+                (Slope::Rise, FadePart::Bottom) => ("FADE IN START", at(), IN_START_DESC),
+                (Slope::Rise, FadePart::Middle) => ("FADE IN BEND", bend(), IN_BEND_DESC),
+                (Slope::Rise, FadePart::Top) => ("FADE IN END", at(), IN_END_DESC),
+                (Slope::Fall, FadePart::Top) => ("FADE OUT START", at(), OUT_START_DESC),
+                (Slope::Fall, FadePart::Middle) => ("FADE OUT BEND", bend(), OUT_BEND_DESC),
+                (Slope::Fall, FadePart::Bottom) => ("FADE OUT END", at(), OUT_END_DESC),
+            });
+        }
+        if let Some((index, part)) = self.lit_ceiling() {
+            return self.ceiling_readout(index, part);
         }
         Some(match (&self.drag, self.hover) {
-            (Some(Drag::Fade(FadeDrag::Bend { slope, .. })), _) => {
-                let bend = face::spell(Format::SignedPercent, f64::from(shown.fades.of(*slope).map_or(0.0, |fade| fade.bend)));
-                match slope {
-                    Slope::Rise => ("FADE IN BEND", bend, IN_BEND_DESC),
-                    Slope::Fall => ("FADE OUT BEND", bend, OUT_BEND_DESC),
-                }
+            (Some(Drag::Ceiling(CeilingDrag::Draw { origin, index })), _) => {
+                let level = index.and_then(|index| self.shown_file()?.ceilings.get(index).map(|ceiling| ceiling.level)).unwrap_or_else(|| ceiling_level(self.drawn_reach(origin.1)));
+                ("CEILING", face::spell(Format::Decibels, level), CEILING_DRAW_DESC)
             }
             (Some(Drag::WaveZoom(_) | Drag::WaveZoomAt(_)), _) | (None, Hover::WaveZoom) => ("ZOOM", face::spell(Format::Seconds, shown.shown_seconds(w)), ZOOM_DESC),
             (None, Hover::WaveLoop) => ("LOOP", String::from(face::OFF_ON[usize::from(self.view.wave_loop)]), LOOP_DESC),
@@ -824,7 +1050,7 @@ impl App {
             (None, Hover::WaveSave) => ("SAVE", shown.wave.name.clone(), SAVE_DESC),
             (None, Hover::WaveAll) => (ALL, shown.wave.name.clone(), ALL_DESC),
             (Some(Drag::Select(drag)), _) => ("SELECT", selected().unwrap_or_else(|| clock(shown.seconds_at_x(drag.at_x - self.wave_body().x))), SELECT_DESC),
-            (None, Hover::WaveBody(x)) => ("SELECT", selected().unwrap_or_else(|| clock(shown.seconds_at_x(x))), if shown.fade_at(x).is_some() { FADE_SELECT_DESC } else { SELECT_DESC }),
+            (None, Hover::WaveBody(x)) => ("SELECT", selected().unwrap_or_else(|| clock(shown.seconds_at_x(x))), if shown.over_fade(x) { FADE_SELECT_DESC } else { SELECT_DESC }),
             (Some(Drag::Span(drag)), _) => match drag.part {
                 SpanPart::Level => ("SPAN", face::spell(Format::Decibels, drag.laid.level), SPAN_DESC),
                 SpanPart::Start => ("SPAN START", clock(drag.laid.from), EDGE_DESC),
@@ -886,7 +1112,7 @@ impl App {
     }
 
     pub(super) fn wave_down(&mut self, x: i32, y: i32) -> bool {
-        let unpicked = self.unpick_span();
+        let unpicked = self.unpick_wave();
         let (px, py) = self.wave_point(x, y);
         let bpm = self.project.bpm;
         if self.shift {
@@ -993,6 +1219,9 @@ impl App {
             }
             if let Some((slope, part)) = self.fade_hit(&shown, x, y) {
                 return Some(Hover::WaveFade(slope, part));
+            }
+            if let Some((index, part)) = self.ceiling_hit(&shown, x, y) {
+                return Some(Hover::WaveCeiling(index, part));
             }
             if self.wave_body().contains(x, y) {
                 return Some(Hover::WaveBody(x - self.wave_body().x));

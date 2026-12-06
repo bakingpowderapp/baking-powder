@@ -432,7 +432,7 @@ impl Ramp {
     }
 }
 
-fn shaped(regions: &[Region], smear: f64, frame: f64) -> f32 {
+pub(super) fn shaped(regions: &[Region], smear: f64, frame: f64) -> f32 {
     if regions.is_empty() {
         return 1.0;
     }
@@ -506,7 +506,7 @@ pub(super) fn pour(plays: &[Play], transport: Transport, now: i64, ramp: Ramp, s
                     (frame, play.wave.at(frame, step))
                 }
             };
-            let gain = ((i - first + 1).min(last - i) as f32 / FADE).min(ramp.at(i)).min(left_to_play as f32 / FADE).clamp(0.0, 1.0) * play.gain * shaped(&play.regions, smear, frame) * play.fades.gain(frame / play.wave.rate) as f32;
+            let gain = ((i - first + 1).min(last - i) as f32 / FADE).min(ramp.at(i)).min(left_to_play as f32 / FADE).clamp(0.0, 1.0) * play.gain * shaped(&play.regions, smear, frame) * play.fades.gain(frame / play.wave.rate) as f32 * lidded(&play.lids, frame);
             let at = i as usize;
             l[at] += left * gain;
             r[at] += right * gain;

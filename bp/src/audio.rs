@@ -20,10 +20,12 @@ use std::time::{Duration, Instant};
 mod control;
 pub mod duck;
 mod engine;
+mod lid;
 pub mod vision;
 mod render;
 
 use engine::*;
+use lid::{Lid, Lids, lidded, same_lids};
 use render::*;
 pub use control::Audio;
 pub use engine::{Demote, Workers};
@@ -329,12 +331,13 @@ pub(crate) struct Play {
     wave: Arc<Wave>,
     regions: Vec<Region>,
     fades: Fades,
+    lids: Vec<Arc<Lid>>,
     warp: Option<Warped>,
 }
 
 impl PartialEq for Play {
     fn eq(&self, other: &Play) -> bool {
-        self.start == other.start && self.end == other.end && self.anchor == other.anchor && self.ratio == other.ratio && self.stop == other.stop && self.gain == other.gain && Arc::ptr_eq(&self.wave, &other.wave) && self.regions == other.regions && self.fades == other.fades && self.warp == other.warp
+        self.start == other.start && self.end == other.end && self.anchor == other.anchor && self.ratio == other.ratio && self.stop == other.stop && self.gain == other.gain && Arc::ptr_eq(&self.wave, &other.wave) && self.regions == other.regions && self.fades == other.fades && same_lids(&self.lids, &other.lids) && self.warp == other.warp
     }
 }
 
@@ -713,7 +716,7 @@ fn fade_out(left: &mut [f32], right: &mut [f32], to_end: usize) {
 
 pub fn bounce(name: String, clips: &[Clip], waves: &[Arc<Wave>], bpm: f64, start: i32, end: i32) -> Option<(Wave, f64)> {
     let track = Track { clips: clips.to_vec(), ..Track::audio() };
-    let plays = control::plays(&track, waves, bpm, &mut Vec::new());
+    let plays = control::plays(&track, waves, bpm, &mut Vec::new(), &mut Lids::default());
     let rate = plays.first()?.wave.rate;
     let channels = if plays.iter().any(|play| play.wave.channels == 2) { 2 } else { 1 };
     let frames_per_beat = frames_per_beat(rate, bpm);

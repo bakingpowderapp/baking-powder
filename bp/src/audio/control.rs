@@ -102,6 +102,7 @@ pub struct Audio {
     timing: Timing,
     cleared: bool,
     beats: Vec<(Arc<Wave>, Arc<Beats>)>,
+    lids: Lids,
 }
 
 impl Link {
@@ -243,6 +244,7 @@ impl Audio {
             timing: Timing::default(),
             cleared: false,
             beats: Vec::new(),
+            lids: Lids::default(),
         };
         let table = Arc::new(Table::new(max_frames, cap(sample_rate), Arc::clone(&meters)));
         table.warm();

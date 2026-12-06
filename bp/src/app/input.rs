@@ -410,8 +410,9 @@ impl App {
             }
             Hover::Wave => self.wave_down(x, y),
             Hover::WaveHead => self.head_down(x),
-            Hover::WaveBody(_) => self.body_down(x, y, reset),
-            Hover::WaveFade(slope, part) => self.fade_down(slope, part, x, reset),
+            Hover::WaveBody(_) => self.body_down(x, y),
+            Hover::WaveFade(slope, part) => self.fade_down(slope, part, (x, y), reset),
+            Hover::WaveCeiling(index, part) => self.ceiling_down(index, part, y),
             Hover::WaveLane(hit) => self.lane_down(hit, x, y),
             Hover::WaveZoom => self.wave_zoom_down(x, y, reset),
             Hover::WaveLoop => self.toggle_wave_loop(reset),
@@ -516,7 +517,7 @@ impl App {
             Hover::Lfo(lane) => self.arm_lfo(lane, x, y),
             Hover::Lane(_) | Hover::Clip(..) | Hover::Curve(_) => self.zoom_at(x, y),
             Hover::Roll => self.roll_zoom_at(x, y),
-            Hover::WaveBody(_) | Hover::WaveFade(..) => self.wave_zoom_at(x, y),
+            Hover::WaveBody(_) | Hover::WaveFade(..) | Hover::WaveCeiling(..) => self.wave_zoom_at(x, y),
             _ => false,
         };
         self.rehover(x, y);

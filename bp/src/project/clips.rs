@@ -112,6 +112,30 @@ pub fn level_among(spans: &[Span], seconds: f64) -> f64 {
     spans.iter().find(|span| span.holds(seconds)).map_or(1.0, |span| span.gain())
 }
 
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Ceiling {
+    pub from: f64,
+    pub to: f64,
+    pub level: f64,
+}
+
+impl Ceiling {
+    pub const FLOOR: f64 = -60.0;
+
+    pub fn gain(self) -> f64 {
+        sdk::dsp::db_to_gain(self.level)
+    }
+
+    pub fn holds(self, seconds: f64) -> bool {
+        seconds >= self.from && seconds < self.to
+    }
+
+    fn shifted(self, by: f64) -> Option<Ceiling> {
+        let (from, to) = ((self.from + by).max(0.0), self.to + by);
+        (to - from >= Span::LEAST).then_some(Ceiling { from, to, ..self })
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Slope {
     Rise,
@@ -234,6 +258,7 @@ pub struct File {
     pub fine: f64,
     pub level: f64,
     pub spans: Vec<Span>,
+    pub ceilings: Vec<Ceiling>,
     pub fades: Fades,
     pub tempo: f64,
     pub warp: bool,
@@ -247,7 +272,7 @@ impl File {
     pub const DECIBELS: f64 = 24.0;
 
     pub fn new(name: String) -> File {
-        File { name, head: 0.0, offset: 0.0, tail: 0.0, pitch: 0.0, fine: 0.0, level: 0.0, spans: Vec::new(), fades: Fades::NONE, tempo: 0.0, warp: false, gap: Loop::Rest, envelope: f64::from(ENVELOPE_MAX) }
+        File { name, head: 0.0, offset: 0.0, tail: 0.0, pitch: 0.0, fine: 0.0, level: 0.0, spans: Vec::new(), ceilings: Vec::new(), fades: Fades::NONE, tempo: 0.0, warp: false, gap: Loop::Rest, envelope: f64::from(ENVELOPE_MAX) }
     }
 
     pub fn level_at(&self, seconds: f64) -> f64 {
@@ -272,6 +297,16 @@ impl File {
         kept.sort_by(|a, b| a.from.total_cmp(&b.from));
         self.spans = kept;
         self.spans.iter().position(|kept| *kept == span).unwrap_or(0)
+    }
+
+    pub fn ceiling_at(&self, seconds: f64) -> Option<f64> {
+        self.ceilings.iter().filter(|ceiling| ceiling.holds(seconds)).map(|ceiling| ceiling.gain()).reduce(f64::min)
+    }
+
+    pub fn lay_ceiling(&mut self, ceiling: Ceiling) -> usize {
+        self.ceilings.push(ceiling);
+        self.ceilings.sort_by(|a, b| a.from.total_cmp(&b.from).then(a.to.total_cmp(&b.to)));
+        self.ceilings.iter().position(|kept| *kept == ceiling).unwrap_or(0)
     }
 
     pub fn stop(&self, frames: usize, rate: f64) -> f64 {
@@ -308,7 +343,7 @@ impl File {
 
     pub fn plays_whole(&self, length: i32, frames: usize, rate: f64, bpm: f64) -> bool {
         let played = beats(length) * rate * 60.0 / bpm * self.stretch(bpm);
-        !self.warp && self.entry() == 0.0 && self.tail == 0.0 && self.pitch == 0.0 && self.fine == 0.0 && self.spans.is_empty() && self.fades == Fades::NONE && frames as f64 <= played + 1.0
+        !self.warp && self.entry() == 0.0 && self.tail == 0.0 && self.pitch == 0.0 && self.fine == 0.0 && self.spans.is_empty() && self.ceilings.is_empty() && self.fades == Fades::NONE && frames as f64 <= played + 1.0
     }
 }
 
@@ -358,7 +393,8 @@ impl Clip {
         let by_start = file.entry() - model.entry();
         let by_end = heard_until(&tuned).zip(heard_until(like)).map_or(by_start, |(theirs, ours)| theirs - ours);
         let spans = model.spans.iter().filter_map(|span| span.shifted(by_start)).collect();
-        tuned.file.map(|tuned| File { fades: model.fades.carried(by_start, by_end, file.entry()), spans, ..tuned })
+        let ceilings = model.ceilings.iter().filter_map(|ceiling| ceiling.shifted(by_start)).collect();
+        tuned.file.map(|tuned| File { fades: model.fades.carried(by_start, by_end, file.entry()), spans, ceilings, ..tuned })
     }
 
     pub fn midi(start: i32, label: String, notes: Vec<Note>, until: f32) -> Clip {
@@ -746,5 +782,5 @@ pub fn continues(prev: &Clip, next: &Clip, bpm: f64) -> bool {
     };
     let played = beats(prev.length) * 60.0 / bpm * before.stretch(bpm);
     let warped_alike = before.warp == after.warp && before.tempo == after.tempo && before.gap == after.gap && before.envelope == after.envelope;
-    next.start == prev.end() && before.name == after.name && before.pitch == after.pitch && before.fine == after.fine && before.level == after.level && before.tail == after.tail && before.spans == after.spans && before.fades == after.fades && warped_alike && (after.entry() - before.entry() - played).abs() < CONTINUES_EPSILON
+    next.start == prev.end() && before.name == after.name && before.pitch == after.pitch && before.fine == after.fine && before.level == after.level && before.tail == after.tail && before.spans == after.spans && before.ceilings == after.ceilings && before.fades == after.fades && warped_alike && (after.entry() - before.entry() - played).abs() < CONTINUES_EPSILON
 }

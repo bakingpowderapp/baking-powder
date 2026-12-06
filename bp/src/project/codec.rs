@@ -611,19 +611,21 @@ fn wave_to_json(file: &File) -> Json {
     let mut fields = Fields::new();
     fields.push("name", Json::String(file.name.clone()));
     file.fields(&File::new(String::new()), &mut fields);
-    let spans = file.spans.iter().map(|span| {
-        let mut fields = Fields::new();
-        fields.push("fromSeconds", Json::Number(span.from));
-        fields.push("toSeconds", Json::Number(span.to));
-        fields.push("levelDb", Json::Number(span.level));
-        fields.into_json()
-    });
-    fields.list("spans", spans.collect());
+    fields.list("spans", file.spans.iter().map(|span| stretch_to_json(span.from, span.to, span.level)).collect());
+    fields.list("ceilings", file.ceilings.iter().map(|ceiling| stretch_to_json(ceiling.from, ceiling.to, ceiling.level)).collect());
     for slope in Slope::BOTH {
         if let Some(fade) = file.fades.of(slope) {
             fields.push(slope.key(), fade_to_json(fade));
         }
     }
+    fields.into_json()
+}
+
+fn stretch_to_json(from: f64, to: f64, level: f64) -> Json {
+    let mut fields = Fields::new();
+    fields.push("fromSeconds", Json::Number(from));
+    fields.push("toSeconds", Json::Number(to));
+    fields.push("levelDb", Json::Number(level));
     fields.into_json()
 }
 
@@ -640,6 +642,9 @@ fn file_from_json(json: &Json) -> Option<File> {
     file.read(Some(json));
     for span in json.get("spans").and_then(Json::as_array).unwrap_or(&[]).iter().filter_map(span_from_json) {
         file.lay_span(span);
+    }
+    for ceiling in json.get("ceilings").and_then(Json::as_array).unwrap_or(&[]).iter().filter_map(ceiling_from_json) {
+        file.lay_ceiling(ceiling);
     }
     file.fades = fades_from_json(json, Slope::Fall);
     Some(file)
@@ -660,11 +665,20 @@ fn fade_from_json(json: &Json, slope: Slope) -> Option<Fade> {
     Some(Fade { from, to, bend: at("bend").unwrap_or(0.0).clamp(-1.0, 1.0) as f32 })
 }
 
-fn span_from_json(json: &Json) -> Option<Span> {
+fn stretch_from_json(json: &Json) -> Option<(f64, f64, Option<f64>)> {
     let at = |key: &str| json.get(key).and_then(Json::as_f64).filter(|value| value.is_finite());
     let (from, to) = (at("fromSeconds")?.clamp(0.0, LONGEST_SECONDS), at("toSeconds")?.clamp(0.0, LONGEST_SECONDS));
-    let level = at("levelDb")?.clamp(-File::DECIBELS, File::DECIBELS);
-    (to - from >= Span::LEAST).then_some(Span { from, to, level })
+    (to - from >= Span::LEAST).then_some((from, to, at("levelDb")))
+}
+
+fn span_from_json(json: &Json) -> Option<Span> {
+    let (from, to, level) = stretch_from_json(json)?;
+    Some(Span { from, to, level: level?.clamp(-File::DECIBELS, File::DECIBELS) })
+}
+
+fn ceiling_from_json(json: &Json) -> Option<Ceiling> {
+    let (from, to, level) = stretch_from_json(json)?;
+    Some(Ceiling { from, to, level: level.unwrap_or(0.0).clamp(Ceiling::FLOOR, 0.0) })
 }
 
 pub fn wave_names(document: &Json, names: &mut Vec<String>) {

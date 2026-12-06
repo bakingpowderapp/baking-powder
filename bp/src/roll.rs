@@ -372,6 +372,7 @@ pub struct Roll {
     guide: bool,
     in_key: bool,
     key: [bool; 12],
+    root: u8,
     fold: bool,
     used: Vec<u8>,
     rows: Vec<u8>,
@@ -400,7 +401,7 @@ impl Default for Roll {
 
 impl Roll {
     pub fn new() -> Roll {
-        Roll { w: 0, h: 0, row: ZOOM_DEFAULT, big: false, guide: false, in_key: false, key: [true; 12], fold: false, used: Vec::new(), rows: (LOW..=TOP).rev().collect(), preview: true, scroll: 0, time: TIME_MIN, scroll_x: 0, length: 1.0, snap: SNAP_DEFAULT, centre: None, shown: None, picked: Vec::new(), hover: Hit::Nothing, drag: None, sounding: None, ghosts: Vec::new(), held: None, pulse: 0.0 }
+        Roll { w: 0, h: 0, row: ZOOM_DEFAULT, big: false, guide: false, in_key: false, key: [true; 12], root: 0, fold: false, used: Vec::new(), rows: (LOW..=TOP).rev().collect(), preview: true, scroll: 0, time: TIME_MIN, scroll_x: 0, length: 1.0, snap: SNAP_DEFAULT, centre: None, shown: None, picked: Vec::new(), hover: Hit::Nothing, drag: None, sounding: None, ghosts: Vec::new(), held: None, pulse: 0.0 }
     }
 
     pub fn set_snap(&mut self, beats: f32) {
@@ -495,6 +496,7 @@ impl Roll {
 
     pub fn set_key(&mut self, scale: &[i32; 7]) {
         let key = std::array::from_fn(|class| scale.contains(&(class as i32)));
+        self.root = scale[0] as u8;
         if key != self.key && self.drag.is_none() {
             self.key = key;
             self.relist();
@@ -551,7 +553,10 @@ impl Roll {
         shown(note, length) && self.in_rows(note.pitch)
     }
 
-    pub(super) fn opens_octave(&self, pitch: u8) -> bool {
+    pub(super) fn labelled(&self, pitch: u8) -> bool {
+        if self.in_key {
+            return pitch % 12 == self.root;
+        }
         self.rows.get(self.index_of(pitch) as usize + 1).is_none_or(|below| below / 12 != pitch / 12)
     }
 

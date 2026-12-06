@@ -113,7 +113,7 @@ impl Roll {
                     list.fill(key_inner.intersect(rows), FIELD[step]);
                 }
             }
-            if self.opens_octave(pitch) {
+            if self.labelled(pitch) {
                 let text = name(pitch);
                 list.text(gutter.x + (gutter.w - font::width(&text, 1)) / 2, gutter.y + (gutter.h - font::GLYPH_H) / 2, &text, Tone::Ink100, 1);
             }

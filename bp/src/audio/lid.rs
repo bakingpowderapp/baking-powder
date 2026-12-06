@@ -160,39 +160,34 @@ impl Lids {
     }
 
     pub(super) fn of(&mut self, place: (usize, usize), wave: &Arc<Wave>, gain: f32, regions: &[Region], fades: Fades, ceilings: &[Ceiling]) -> Vec<Arc<Lid>> {
-        let mut ready = true;
+        let held = self.held.iter().position(|held| held.place == place && Arc::ptr_eq(&held.wave, wave));
+        let mut pending = false;
         let mut lids = Vec::with_capacity(ceilings.len());
         for &ceiling in ceilings {
-            match self.one(Ask { wave: Arc::clone(wave), gain, regions: regions.to_vec(), fades, ceiling }) {
+            match self.one(Ask { wave: Arc::clone(wave), gain, regions: regions.to_vec(), fades, ceiling }, held.is_some()) {
                 Some(lid) => lids.extend(lid),
-                None => ready = false,
+                None => pending = true,
             }
         }
-        let held = self.held.iter_mut().find(|held| held.place == place && Arc::ptr_eq(&held.wave, wave));
-        match (ready, held) {
-            (true, Some(held)) => {
-                held.used = true;
-                held.lids.clone_from(&lids);
-                lids
-            }
-            (true, None) => {
-                self.held.push(Held { place, wave: Arc::clone(wave), lids: lids.clone(), used: true });
-                lids
-            }
-            (false, Some(held)) => {
-                held.used = true;
-                held.lids.clone()
-            }
-            (false, None) => lids,
+        let Some(at) = held else {
+            self.held.push(Held { place, wave: Arc::clone(wave), lids: lids.clone(), used: true });
+            return lids;
+        };
+        let held = &mut self.held[at];
+        held.used = true;
+        if pending {
+            return held.lids.clone();
         }
+        held.lids.clone_from(&lids);
+        lids
     }
 
-    fn one(&mut self, ask: Ask) -> Option<Option<Arc<Lid>>> {
+    fn one(&mut self, ask: Ask, may_wait: bool) -> Option<Option<Arc<Lid>>> {
         if let Some(known) = self.known.iter_mut().find(|known| known.ask == ask) {
             known.used = true;
             return Some(known.lid.clone());
         }
-        if self.worker.is_some() {
+        if may_wait && self.worker.is_some() {
             if !self.wanted.contains(&ask) {
                 self.wanted.push(ask);
             }
@@ -201,6 +196,10 @@ impl Lids {
         let lid = Lid::of(&ask, &mut || false).flatten().map(Arc::new);
         self.known.push(Known { ask, lid: lid.clone(), used: true });
         Some(lid)
+    }
+
+    pub(super) fn forget_held(&mut self) {
+        self.held.clear();
     }
 
     pub(super) fn sweep(&mut self) {

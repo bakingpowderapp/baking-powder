@@ -337,6 +337,7 @@ impl Audio {
         self.link.open();
         self.clear();
         self.song.clear();
+        self.lids.forget_held();
         self.sync(project, solo, solos, waves);
     }
 

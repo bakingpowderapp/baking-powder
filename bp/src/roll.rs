@@ -708,7 +708,11 @@ impl Roll {
     }
 
     fn offers(&self, hit: Hit) -> bool {
-        hit != Hit::Loop || !self.picked.is_empty()
+        match hit {
+            Hit::Loop => !self.picked.is_empty(),
+            Hit::Fit => !self.used.is_empty(),
+            _ => true,
+        }
     }
 
     fn header(&self) -> [(Rect, Hit); HEADER_CELLS as usize] {

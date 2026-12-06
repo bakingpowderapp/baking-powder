@@ -24,7 +24,7 @@ use crate::rack::{self, Action, Offer, Pick, Rack};
 use crate::record::{self, Take};
 use crate::lanes::{self, Lanes};
 use crate::roll::{self, Roll};
-use crate::ruler::{self, Loop, Release, Ruler};
+use crate::ruler::{self, Loop, Marks, Release, Ruler};
 use crate::wav::{Refusal, Wave};
 use std::sync::Arc;
 use sdk::spectrum::{self, Scope, Target};
@@ -427,6 +427,7 @@ pub struct App {
     audio: Option<Audio>,
     playing: bool,
     play_from: i32,
+    ruler_click: Option<Marks>,
     playhead: f64,
     shift: bool,
     browser: Browser,

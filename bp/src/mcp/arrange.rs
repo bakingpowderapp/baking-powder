@@ -885,23 +885,27 @@ pub(super) fn rolled(operation: &str, given: &Json, document: &Json, steps: &[St
     let (room, count) = (next.unwrap_or(LONGEST_TICKS) - clip.end(), counted(clip.notes.len(), "note"));
     let spanned = |clip: &Clip| format!("{}, {}", beats_said(tidy(beats(clip.length))), bars(&[(clip.start, clip.end())]));
     let did = match operation {
-        "double" if roll::double(clip, room) => format!("Doubled {at} to {}: {count} stretched with it", spanned(clip)),
-        "double" => return Err(match next {
-            Some(next) => format!("{at} has no room to double: the next clip starts at beat {}, {} after its end", tidy(beats(next)), beats_said(tidy(beats(room)))),
-            None => format!("{at} would run past beat {}, the song's limit", beats(LONGEST_TICKS)),
-        }),
-        "halve" if roll::halve(clip) => format!("Halved {at} to {}: {count} shrunk with it", spanned(clip)),
-        "halve" => return Err(format!("{at} is {} long; a clip under two beats is not halved", beats_said(tidy(beats(clip.length))))),
-        "reverse" if roll::reverse(clip) => format!("Reversed {at}: {} turned back to front in time", counted(clip.notes.len(), "note")),
-        "reverse" => return Err(format!("{at} has no notes inside its length to reverse")),
-        _ => match roll::chordify(clip) {
-            Some(chords) => {
-                let mut starts: Vec<i32> = chords.iter().map(|note| ticks(f64::from(note.start))).collect();
-                starts.dedup();
-                format!("Turned {at} into chords: {count} gathered into {} of {}", counted(starts.len(), "chord"), counted(chords.len(), "note"))
-            }
-            None => return Err(format!("{at} has no notes to gather into chords, or holds those chords already")),
-        },
+        "double" => {
+            let whole = 2 * clip.length;
+            roll::double(clip, room);
+            let stop = if next.is_some() { "where the next clip begins" } else { "at the song's limit" };
+            let cut = if clip.length < whole { format!(", ending {stop} with {} left", counted(clip.notes.len(), "note")) } else { String::new() };
+            format!("Doubled {at} to {}: {count} stretched with it{cut}", spanned(clip))
+        }
+        "halve" => {
+            roll::halve(clip);
+            format!("Halved {at} to {}: {count} shrunk with it", spanned(clip))
+        }
+        "reverse" => {
+            roll::reverse(clip);
+            format!("Reversed {at}: {} turned back to front in time", counted(clip.notes.len(), "note"))
+        }
+        _ => {
+            let chords = roll::chordify(clip);
+            let mut starts: Vec<i32> = chords.iter().map(|note| ticks(f64::from(note.start))).collect();
+            starts.dedup();
+            format!("Turned {at} into chords: {count} gathered into {} of {}", counted(starts.len(), "chord"), counted(chords.len(), "note"))
+        }
     };
     noted(&project, index, did)
 }

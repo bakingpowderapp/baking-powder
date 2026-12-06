@@ -197,6 +197,7 @@ pub(super) struct Version {
     pub(super) tracks: usize,
     pub(super) length: i32,
     document: Json,
+    marks: Marks,
 }
 
 pub(super) struct Spelled {
@@ -243,14 +244,26 @@ pub(super) struct Disk {
 }
 
 impl Version {
+    fn of(project: &Project, document: Json, marks: Marks) -> Version {
+        Version { at: history::now(), tracks: project.tracks.len(), length: project.end(), document, marks }
+    }
+
+    fn holds(&self, document: &Json, marks: Marks) -> bool {
+        self.document == *document && self.marks.range == marks.range
+    }
+
     pub(super) fn to_json(&self) -> Json {
-        Json::Object(vec![(String::from("savedAt"), Json::Number(self.at as f64)), (String::from("project"), self.document.clone())])
+        let mut fields = Fields::new();
+        fields.push("savedAt", Json::Number(self.at as f64));
+        self.marks.spell(&mut fields);
+        fields.push("project", self.document.clone());
+        fields.into_json()
     }
 
     pub(super) fn from_json(json: &Json) -> Option<Version> {
         let document = json.get("project")?.clone();
         let project = Project::from_json(&document)?;
-        Some(Version { at: json.get("savedAt").and_then(Json::as_f64).unwrap_or(0.0).max(0.0) as u64, tracks: project.tracks.len(), length: project.end(), document })
+        Some(Version { at: json.get("savedAt").and_then(Json::as_f64).unwrap_or(0.0).max(0.0) as u64, tracks: project.tracks.len(), length: project.end(), document, marks: Marks::read(json) })
     }
 }
 
@@ -475,7 +488,7 @@ impl App {
             self.settings.versions_scroll = 0;
         }
         for version in saving.versions {
-            if self.disk.versions.last().is_none_or(|last| last.document != version.document) {
+            if self.disk.versions.last().is_none_or(|last| !last.holds(&version.document, version.marks)) {
                 self.disk.versions.push(version);
             }
         }
@@ -631,8 +644,9 @@ impl App {
         let document = self.project.to_json();
         let landing = self.disk.saving.iter().filter(|saving| saving.sure).flat_map(|saving| saving.versions.iter());
         let lineage: Vec<&Version> = if fresh { Vec::new() } else { self.disk.versions.iter().chain(landing).collect() };
-        let changed = lineage.last().is_none_or(|last| last.document != document);
-        let version = changed.then(|| Version { at: history::now(), tracks: self.project.tracks.len(), length: self.project.end(), document: document.clone() });
+        let marks = self.marks();
+        let changed = lineage.last().is_none_or(|last| !last.holds(&document, marks));
+        let version = changed.then(|| Version::of(&self.project, document.clone(), marks));
         let (json, written) = {
             let all: Vec<&Version> = lineage.iter().copied().chain(&version).collect();
             self.assemble(self.with_state(document), &all[all.len().saturating_sub(VERSIONS)..], true)
@@ -643,7 +657,7 @@ impl App {
 
     pub(super) fn copy_json(&self) -> String {
         let document = self.project.to_json();
-        let version = Version { at: history::now(), tracks: self.project.tracks.len(), length: self.project.end(), document: document.clone() };
+        let version = Version::of(&self.project, document.clone(), self.marks());
         self.assemble(self.with_state(document), &[&version], true).0
     }
 
@@ -833,10 +847,10 @@ impl App {
         names
     }
 
-    pub(super) fn adopt(&mut self, song: u64, project: Project, path: Option<String>, range: Option<Loop>) -> bool {
+    pub(super) fn adopt(&mut self, song: u64, project: Project, path: Option<String>, marks: Marks) -> bool {
         self.print_take();
         self.commit();
-        self.turn_to(song, project, path, range);
+        self.turn_to(song, project, path, marks);
         self.commit();
         self.screen = Screen::Main;
         self.remember();
@@ -844,15 +858,15 @@ impl App {
     }
 
     pub(super) fn restore_version(&mut self, index: usize) -> bool {
-        match self.disk.versions.get(index).and_then(|version| Project::from_json(&version.document)) {
-            Some(project) => self.adopt(self.disk.song, project, self.disk.path.clone(), None),
+        match self.disk.versions.get(index).and_then(|version| Some((Project::from_json(&version.document)?, version.marks))) {
+            Some((project, marks)) => self.adopt(self.disk.song, project, self.disk.path.clone(), marks),
             None => false,
         }
     }
 
     pub(super) fn restore_edit(&mut self, index: usize) -> bool {
         match self.history.peek(index).cloned() {
-            Some(step) => self.adopt(step.song, step.project, step.path, step.range),
+            Some(step) => self.adopt(step.song, step.project, step.path, step.marks),
             None => false,
         }
     }

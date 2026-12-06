@@ -1,6 +1,6 @@
 use crate::arp::Join;
-use crate::project::{Clip, Note, TICKS_PER_BEAT};
-use super::{LOW, TOP, TOUCH, Dial, Hit, NoteKey, Shift, Stretch, Drag, Roll, Side, key, least, quantized, reversed, snap_after, snap_before, snap_round, shifted, stretched};
+use crate::project::{Clip, Note, beats};
+use super::{LOW, TOP, TOUCH, Dial, Hit, Shift, Stretch, Drag, Roll, Side, key, least, quantized, reversed, snap_after, snap_before, snap_round, shifted, stretched};
 
 fn joins_after(notes: &[Note]) -> Vec<Join> {
     let mut joins = vec![Join::Play; notes.len()];
@@ -20,12 +20,24 @@ fn joins_after(notes: &[Note]) -> Vec<Join> {
     joins
 }
 
-fn bounded(notes: &[Note], beats: f32, rows: i32, length: f32) -> (f32, i32) {
+fn bounded(notes: &[Note], beats: f32, length: f32) -> f32 {
     let first = notes.iter().map(|note| note.start).fold(f32::INFINITY, f32::min);
     let last = notes.iter().map(|note| note.start + note.length).fold(0.0, f32::max);
-    let lo = notes.iter().map(|note| i32::from(note.pitch)).min().unwrap_or(i32::from(LOW));
-    let hi = notes.iter().map(|note| i32::from(note.pitch)).max().unwrap_or(i32::from(TOP));
-    (beats.clamp(-first, (length - last).max(0.0)), rows.clamp((i32::from(LOW) - lo).min(0), (i32::from(TOP) - hi).max(0)))
+    beats.clamp(-first, (length - last).max(0.0))
+}
+
+fn outside(pitch: i32) -> i32 {
+    (i32::from(LOW) - pitch).max(pitch - i32::from(TOP)).max(0)
+}
+
+fn octaved(note: &Note, rows: i32) -> Note {
+    let (from, to) = (i32::from(note.pitch), i32::from(note.pitch) + rows);
+    if outside(to) == 0 || outside(to) < outside(from) { shifted(note, 0.0, rows) } else { *note }
+}
+
+fn halved(value: f32) -> f32 {
+    let tick = beats(1) as f32;
+    if value <= tick { value } else { (value / 2.0).max(tick) }
 }
 
 fn within(notes: impl Iterator<Item = Note>, length: f32) -> Vec<Note> {
@@ -37,14 +49,6 @@ fn lay(clip: &mut Clip, rest: &[Note], placed: &[Note]) {
     for note in placed {
         clip.place_note(*note);
     }
-}
-
-fn scale(clip: &mut Clip, factor: f32, length: i32) {
-    for note in &mut clip.notes {
-        note.start *= factor;
-        note.length *= factor;
-    }
-    clip.length = length;
 }
 
 fn turned(clip: &Clip) -> Vec<(usize, Note)> {
@@ -67,38 +71,35 @@ pub fn quantize(clip: &mut Clip, snap: f32, chosen: impl Fn(usize, &Note) -> boo
     Some(snapped)
 }
 
-pub fn chordify(clip: &mut Clip) -> Option<Vec<Note>> {
+pub fn chordify(clip: &mut Clip) -> Vec<Note> {
     let chords = clip.bar_chords();
-    if chords.is_empty() || chords == clip.notes {
-        return None;
-    }
     lay(clip, &[], &chords);
-    Some(chords)
+    chords
 }
 
-pub fn double(clip: &mut Clip, room: i32) -> bool {
-    if clip.length > room {
-        return false;
+pub fn double(clip: &mut Clip, room: i32) {
+    let (whole, length) = (2 * clip.length, (2 * clip.length).min(clip.length + room.max(0)));
+    for note in &mut clip.notes {
+        note.start *= 2.0;
+        note.length *= 2.0;
     }
-    scale(clip, 2.0, clip.length * 2);
-    true
-}
-
-pub fn halve(clip: &mut Clip) -> bool {
-    if clip.length < 2 * TICKS_PER_BEAT {
-        return false;
+    if length < whole {
+        clip.notes = within(clip.notes.iter().copied(), beats(length) as f32);
     }
-    scale(clip, 0.5, (clip.length + 1) / 2);
-    true
+    clip.length = length;
 }
 
-pub fn reverse(clip: &mut Clip) -> bool {
+pub fn halve(clip: &mut Clip) {
+    for note in &mut clip.notes {
+        note.start = halved(note.start);
+        note.length = halved(note.length);
+    }
+    clip.length = (clip.length + 1) / 2;
+}
+
+pub fn reverse(clip: &mut Clip) {
     let notes: Vec<Note> = turned(clip).into_iter().map(|(_, note)| note).collect();
-    if notes.is_empty() {
-        return false;
-    }
     lay(clip, &[], &notes);
-    true
 }
 
 impl Roll {
@@ -184,15 +185,19 @@ impl Roll {
     }
 
     pub(super) fn shift_octave(&mut self, clip: &mut Clip, rows: i32) -> bool {
-        if self.drag.is_some() || clip.notes.is_empty() || bounded(&clip.notes, 0.0, rows, clip.beats()).1 != rows {
+        if self.drag.is_some() {
             return false;
         }
-        for note in &mut clip.notes {
-            *note = shifted(note, 0.0, rows);
+        let (mut moved, mut staying, mut picked) = (Vec::new(), Vec::new(), Vec::new());
+        for note in &clip.notes {
+            let to = octaved(note, rows);
+            if self.picked.contains(&key(note)) {
+                picked.push(key(&to));
+            }
+            if to == *note { staying.push(to) } else { moved.push(to) }
         }
-        for (pitch, _) in &mut self.picked {
-            *pitch = (i32::from(*pitch) + rows) as u8;
-        }
+        lay(clip, &staying, &moved);
+        self.picked = picked;
         true
     }
 
@@ -200,26 +205,29 @@ impl Roll {
         if self.drag.is_some() {
             return false;
         }
-        let Some(chords) = chordify(clip) else {
-            return false;
-        };
-        self.picked = chords.iter().map(key).collect();
+        self.picked = chordify(clip).iter().map(key).collect();
         true
     }
 
     pub(super) fn double(&mut self, clip: &mut Clip, room: i32) -> bool {
-        if self.drag.is_some() || !double(clip, room) {
+        if self.drag.is_some() {
             return false;
         }
-        self.scale_picked(2.0);
+        double(clip, room);
+        for (_, start) in &mut self.picked {
+            *start *= 2.0;
+        }
         true
     }
 
     pub(super) fn halve(&mut self, clip: &mut Clip) -> bool {
-        if self.drag.is_some() || !halve(clip) {
+        if self.drag.is_some() {
             return false;
         }
-        self.scale_picked(0.5);
+        halve(clip);
+        for (_, start) in &mut self.picked {
+            *start = halved(*start);
+        }
         true
     }
 
@@ -227,18 +235,9 @@ impl Roll {
         if self.drag.is_some() {
             return false;
         }
-        let picked: Vec<NoteKey> = turned(clip).iter().filter(|(index, _)| self.picked.contains(&key(&clip.notes[*index]))).map(|(_, note)| key(note)).collect();
-        if !reverse(clip) {
-            return false;
-        }
-        self.picked = picked;
+        self.picked = turned(clip).iter().filter(|(index, _)| self.picked.contains(&key(&clip.notes[*index]))).map(|(_, note)| key(note)).collect();
+        reverse(clip);
         true
-    }
-
-    fn scale_picked(&mut self, factor: f32) {
-        for (_, start) in &mut self.picked {
-            *start *= factor;
-        }
     }
 
     pub(super) fn set_picked(&mut self, clip: &mut Clip, mut edit: impl FnMut(&mut Note)) -> bool {
@@ -296,7 +295,7 @@ impl Roll {
     }
 
     fn climb(&self, notes: &[Note], beats: f32, rows: i32, length: f32) -> (f32, i32) {
-        let (beats, _) = bounded(notes, beats, 0, length);
+        let beats = bounded(notes, beats, length);
         let highest = notes.iter().map(|note| self.index_of(note.pitch)).min().unwrap_or(0);
         let lowest = notes.iter().map(|note| self.index_of(note.pitch)).max().unwrap_or(self.count() - 1);
         (beats, rows.clamp((lowest - (self.count() - 1)).min(0), highest.max(0)))

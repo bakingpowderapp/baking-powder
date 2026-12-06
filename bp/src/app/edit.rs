@@ -284,9 +284,6 @@ impl App {
             }
             Some(roll::Action::Fit) => {
                 self.fits = self.project.tracks[track].clips[index].fits();
-                if self.fits.is_empty() {
-                    return changed;
-                }
                 self.menu = Some(Menu::Fit);
                 true
             }

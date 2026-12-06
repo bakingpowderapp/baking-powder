@@ -226,12 +226,17 @@ impl App {
         }
     }
 
+    pub(super) fn marks(&self) -> Marks {
+        Marks { range: self.ruler.range(), from: self.play_from }
+    }
+
+    pub(super) fn set_marks(&mut self, marks: Marks) {
+        self.ruler.remember(marks.range);
+        self.mark_start(marks.from);
+    }
+
     pub(super) fn transport_fields(&self, fields: &mut Fields) {
-        fields.number("playheadBeat", beats(self.play_from), 0.0);
-        if let Some(range) = self.ruler.range() {
-            fields.push("loopStartBeat", Json::Number(beats(range.start)));
-            fields.push("loopEndBeat", Json::Number(beats(range.end)));
-        }
+        self.marks().spell(fields);
     }
 
     pub(super) fn transport_manual(fields: &mut Fields) {
@@ -241,9 +246,9 @@ impl App {
     }
 
     pub(super) fn transport_from_json(&mut self, json: &Json) {
-        let tick = |key: &str, default: f64| ticks(number(Some(json), key, default)).min(LONGEST_TICKS);
-        self.ruler.remember(Some(Loop { start: tick("loopStartBeat", -1.0), end: tick("loopEndBeat", -1.0) }));
-        self.place_playhead(tick("playheadBeat", 0.0).max(0));
+        let marks = Marks::read(json);
+        self.ruler.remember(marks.range);
+        self.place_playhead(marks.from);
     }
 
     pub(super) fn install_audio(&mut self) {
@@ -341,13 +346,34 @@ impl App {
 
     pub(super) fn ruler_down(&mut self, x: i32, y: i32, clicks: i32) -> bool {
         let lane = self.ruler_lane();
+        let held = self.marks();
+        let first = std::mem::replace(&mut self.ruler_click, (clicks < 2).then_some(held));
         let down = self.ruler.down(lane, x, y, clicks);
         match down {
-            Some(ruler::Down::Bar) => self.mark_loop(),
+            Some(ruler::Down::Bar) => {
+                if let Some(held) = first {
+                    self.unclick(held);
+                }
+                self.mark_loop();
+            }
             Some(ruler::Down::Seek(beat)) => self.place_playhead(beat),
             None => {}
         }
         down.is_some()
+    }
+
+    fn unclick(&mut self, held: Marks) {
+        if let [before, last] = self.history.recent(2)
+            && held.range.is_some()
+            && before.marks.range == held.range
+            && last.marks.range.is_none()
+            && (&last.project, &last.path, last.song) == (&before.project, &before.path, before.song)
+        {
+            self.history.retake();
+        }
+        if self.history.recent(1).last().is_some_and(|last| last.marks.range == held.range) {
+            self.history.mark(held.from);
+        }
     }
 
     pub(super) fn tempo_down(&mut self, y: i32, reset: bool) -> bool {

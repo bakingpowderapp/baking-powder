@@ -37,7 +37,7 @@ const FIELD: [Tone; 4] = [Tone::Ground, Tone::Ink25, Tone::Ink50, Tone::Ink75];
 const PULSE_SECONDS: f32 = 1.5;
 const PULSE_STEPS: f32 = 16.0;
 const NOTE_CELLS: i32 = 5;
-const HEADER_CELLS: i32 = 13;
+const HEADER_CELLS: i32 = 14;
 const SHIFT_PX_PER_SEMITONE: i32 = 3;
 const MOD_STEP: f64 = 0.01;
 
@@ -144,6 +144,7 @@ pub enum Under {
     Guide(bool),
     InKey(bool),
     Fold(bool),
+    Loop,
     Fit,
     Chords,
     Double,
@@ -277,6 +278,7 @@ enum Hit {
     Guide,
     InKey,
     Fold,
+    Loop,
     Fit,
     Chords,
     Double,
@@ -361,6 +363,7 @@ enum Drag {
 pub enum Action {
     Save,
     Fit,
+    Loop(i32, i32),
     Ghost(Ghost),
 }
 
@@ -706,12 +709,31 @@ impl Roll {
         Rect::new(self.w - from_right * pitch - FRAME, 0, pitch + FRAME, CELL)
     }
 
+    fn offers(&self, hit: Hit) -> bool {
+        hit != Hit::Loop || !self.picked.is_empty()
+    }
+
     fn header(&self) -> [(Rect, Hit); HEADER_CELLS as usize] {
-        [(self.header_cell(1), Hit::Big), (self.header_cell(2), Hit::Save), (self.header_cell(3), Hit::Preview), (self.header_cell(4), Hit::Guide), (self.header_cell(5), Hit::InKey), (self.header_cell(6), Hit::Fold), (self.header_cell(7), Hit::Fit), (self.header_cell(8), Hit::Down), (self.header_cell(9), Hit::Up), (self.header_cell(10), Hit::Reverse), (self.header_cell(11), Hit::Halve), (self.header_cell(12), Hit::Double), (self.header_cell(13), Hit::Chords)]
+        let mut seat = 0;
+        [Hit::Big, Hit::Save, Hit::Preview, Hit::Guide, Hit::InKey, Hit::Fold, Hit::Loop, Hit::Fit, Hit::Down, Hit::Up, Hit::Reverse, Hit::Halve, Hit::Double, Hit::Chords].map(|hit| {
+            if !self.offers(hit) {
+                return (Rect::new(0, 0, 0, 0), hit);
+            }
+            seat += 1;
+            (self.header_cell(seat), hit)
+        })
     }
 
     pub fn fit_cell(&self) -> Rect {
-        self.header_cell(7)
+        let [.., (fit, _), _, _, _, _, _, _] = self.header();
+        fit
+    }
+
+    fn picked_span(&self, clip: &Clip) -> Option<(i32, i32)> {
+        let picked: Vec<&Note> = clip.notes.iter().filter(|note| self.picked.contains(&key(note))).collect();
+        let from = picked.iter().map(|note| ticks(f64::from(note.start))).min()?;
+        let to = picked.iter().map(|note| ticks(f64::from(note.start) + f64::from(note.length)).min(clip.length)).max()?;
+        Some((from, to.max(from + 1)))
     }
 
     fn left_cell(&self, index: i32) -> Rect {
@@ -724,6 +746,9 @@ impl Roll {
 
     pub fn under(&self, clip: &Clip) -> Option<Under> {
         let picked = self.picked.len();
+        if !self.offers(self.hover) {
+            return None;
+        }
         Some(match self.hover {
             Hit::Nothing | Hit::Cell | Hit::Key(_) | Hit::Ghost(_) => return None,
             Hit::Zoom => Under::Keys(self.keys_label()),
@@ -734,6 +759,7 @@ impl Roll {
             Hit::Guide => Under::Guide(self.guide),
             Hit::InKey => Under::InKey(self.in_key),
             Hit::Fold => Under::Fold(self.fold),
+            Hit::Loop => Under::Loop,
             Hit::Fit => Under::Fit,
             Hit::Chords => Under::Chords,
             Hit::Double => Under::Double,
@@ -923,6 +949,7 @@ impl Roll {
         match hit {
             Hit::Save => (false, Some(Action::Save)),
             Hit::Fit => (false, Some(Action::Fit)),
+            Hit::Loop => (false, self.picked_span(clip).map(|(from, to)| Action::Loop(from, to))),
             Hit::Chords => (self.chordify(clip), None),
             Hit::Double => (self.double(clip, room), None),
             Hit::Halve => (self.halve(clip), None),
@@ -1040,7 +1067,7 @@ impl Roll {
                 self.drag = Some(Drag::Draw { note, rest, origin_x: x, armed: false });
                 true
             }
-            Hit::Nothing | Hit::Save | Hit::Fit | Hit::Chords | Hit::Double | Hit::Halve | Hit::Reverse | Hit::Ghost(_) => false,
+            Hit::Nothing | Hit::Save | Hit::Fit | Hit::Loop | Hit::Chords | Hit::Double | Hit::Halve | Hit::Reverse | Hit::Ghost(_) => false,
         }
     }
 

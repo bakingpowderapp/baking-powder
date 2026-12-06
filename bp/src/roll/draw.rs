@@ -184,7 +184,7 @@ impl Roll {
         if let Some(beat) = playhead.filter(|beat| *beat >= 0.0 && *beat < length) {
             list.fill(Rect::new(self.x_of(beat, length), PITCH, PLAYHEAD_W, self.visible()).intersect(grid), Tone::Ink100);
         }
-        let [(big, _), (save, _), (preview, _), (guide, _), (in_key, _), (fold, _), (fit, _), (down, _), (up, _), (reverse, _), (halve, _), (double, _), (chords, _)] = self.header();
+        let [(big, _), (save, _), (preview, _), (guide, _), (in_key, _), (fold, _), (looped, _), (fit, _), (down, _), (up, _), (reverse, _), (halve, _), (double, _), (chords, _)] = self.header();
         let after = (NOTE_CELLS + 1) * KEYS;
         let readout = Rect::new(after, 0, (chords.x + FRAME - after).max(0), CELL);
         let inner = face::interior(readout);
@@ -218,7 +218,7 @@ impl Roll {
                 }
             }
         }
-        for (cell, label, on, hit) in [(chords, "CHORDS", false, Hit::Chords), (double, "×2", false, Hit::Double), (halve, "/2", false, Hit::Halve), (reverse, "REV", false, Hit::Reverse), (up, "+OCT", false, Hit::Up), (down, "−OCT", false, Hit::Down), (fit, "FIT", fitting, Hit::Fit), (fold, "FOLD", self.fold, Hit::Fold), (in_key, "IN KEY", self.in_key, Hit::InKey), (guide, "GUIDE", self.guide, Hit::Guide), (preview, "PREVIEW", self.preview, Hit::Preview), (save, "SAVE", false, Hit::Save), (big, "BIG", self.big, Hit::Big)] {
+        for (cell, label, on, hit) in [(chords, "CHORDS", false, Hit::Chords), (double, "×2", false, Hit::Double), (halve, "/2", false, Hit::Halve), (reverse, "REV", false, Hit::Reverse), (up, "+OCT", false, Hit::Up), (down, "−OCT", false, Hit::Down), (fit, "FIT", fitting, Hit::Fit), (looped, "LOOP", false, Hit::Loop), (fold, "FOLD", self.fold, Hit::Fold), (in_key, "IN KEY", self.in_key, Hit::InKey), (guide, "GUIDE", self.guide, Hit::Guide), (preview, "PREVIEW", self.preview, Hit::Preview), (save, "SAVE", false, Hit::Save), (big, "BIG", self.big, Hit::Big)].into_iter().filter(|&(.., hit)| self.offers(hit)) {
             list.fill(face::interior(cell), Tone::Ground);
             face::draw_word_cell(list, cell, label, on, self.hover == hit);
         }

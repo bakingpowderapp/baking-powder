@@ -290,6 +290,12 @@ impl App {
                 self.menu = Some(Menu::Fit);
                 true
             }
+            Some(roll::Action::Loop(from, to)) => {
+                let start = self.project.tracks[track].clips[index].start;
+                self.ruler.remember(Some(Loop { start: start + from, end: start + to }));
+                self.mark_loop();
+                true
+            }
             Some(roll::Action::Ghost(ghost)) => self.ghost_down(track, ghost, x, y) || changed,
             None => changed,
         }

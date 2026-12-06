@@ -135,7 +135,7 @@ pub(super) const HEADER: [Head; 22] = [
     head(Hover::Button(Button::Big), "BIG", "BIG", |app| app.view.big, |_| Wears::Word(String::from("BIG"))),
     Head { shown: |app| app.group_label().is_some(), ..head(Hover::Button(Button::Group), "UNGROUP", "", |_| false, |app| Wears::Fold(String::from(app.group_label().unwrap_or_default()), Mark::Group)) },
     Head { shown: |app| app.bounce_span().is_some(), ..head(Hover::Button(Button::Bounce), "BOUNCE", "BOUNCE", |_| false, |_| Wears::Word(String::from("BOUNCE"))) },
-    Head { shown: |app| app.bounce_span().is_some(), ..head(Hover::Button(Button::Swell), "SWELL", "SWELL", |_| false, |_| Wears::Word(String::from("SWELL"))) },
+    Head { shown: |app| app.bounce_span().is_some(), ..head(Hover::Button(Button::Swell), "SWELL", "", |_| false, |_| Wears::Fold(String::from("SWELL"), Mark::Swell)) },
     Head { shown: |app| !app.flatten_targets().is_empty(), ..head(Hover::Button(Button::Flatten), "FLATTEN", "FLATTEN", |_| false, |_| Wears::Word(String::from("FLATTEN"))) },
 ];
 

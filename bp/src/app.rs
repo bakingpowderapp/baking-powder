@@ -308,6 +308,7 @@ enum Mark {
     Lock,
     Group,
     Robot,
+    Swell,
 }
 
 impl Mark {
@@ -321,7 +322,7 @@ impl Mark {
             Mark::Up | Mark::Down | Mark::Right => (9, 9),
             Mark::Chord => (11, 7),
             Mark::Hold => (13, 8),
-            Mark::Automation | Mark::Group => (13, 9),
+            Mark::Automation | Mark::Group | Mark::Swell => (13, 9),
             Mark::Lock => (11, 12),
             Mark::Robot => (13, 11),
         }

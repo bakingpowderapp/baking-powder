@@ -128,6 +128,13 @@ impl App {
                     dot(dx, dy, w, h);
                 }
             }
+            Mark::Swell => {
+                dot(0, 4, 1, 1);
+                for step in 0..4 {
+                    dot(1 + 3 * step, 3 - step, 3, 1);
+                    dot(1 + 3 * step, 5 + step, 3, 1);
+                }
+            }
         }
     }
 

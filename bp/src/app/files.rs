@@ -1,6 +1,7 @@
 use super::*;
 use super::settings::EDITS;
 use crate::factory;
+use crate::project::TRACKS;
 use crate::wav;
 
 pub(super) const SAVED_SECONDS: f32 = 1.5;
@@ -951,8 +952,16 @@ impl App {
         (end > start).then_some((start, end))
     }
 
+    pub(super) fn track_room(&self) -> bool {
+        self.project.tracks.len() < TRACKS
+    }
+
+    pub(super) fn bounce_offered(&self) -> bool {
+        self.track_room() && self.bounce_span().is_some()
+    }
+
     pub(super) fn start_bounce(&mut self) -> bool {
-        let Some((start, end)) = self.bounce_span() else {
+        let Some((start, end)) = self.bounce_span().filter(|_| self.track_room()) else {
             return false;
         };
         if self.playing {

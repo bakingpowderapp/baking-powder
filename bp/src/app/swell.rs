@@ -38,6 +38,9 @@ impl App {
     }
 
     pub(super) fn swell_between(&mut self, (start, end): (i32, i32)) -> bool {
+        if !self.track_room() {
+            return false;
+        }
         if self.playing {
             self.stop();
         }

@@ -946,6 +946,9 @@ impl Host for App {
         if end <= start {
             return Err(format!("untilBeat {} is not after fromBeat {}", beats(end), beats(start)));
         }
+        if !self.track_room() {
+            return Err(format!("The song holds {} tracks, the most it can, so a swell has no track to land on; remove one first", crate::project::TRACKS));
+        }
         if !self.swell_between((start, end)) {
             return Err(String::from("The render would not start"));
         }

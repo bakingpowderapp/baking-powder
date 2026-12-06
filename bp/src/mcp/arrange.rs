@@ -832,7 +832,7 @@ fn matched_clips(app: &dyn tools::Host, document: &Json, track: &str, at: &str) 
         owner.clips[other].file = owner.clips[other].matched(&owner.clips[like], |clip| app.heard_until(clip));
     }
     let places: Vec<String> = alike.iter().map(|other| format!("clips/{other}")).collect();
-    let did = if alike.is_empty() { format!("Matched nothing to tracks/{index}/clips/{at}: no other clip on its track sounds like it") } else { format!("Matched {} of tracks/{index} to clips/{at}, its fadeIn, fadeOut, level spans, semitones and cents: {}", counted(alike.len(), "clip"), named(&places)) };
+    let did = if alike.is_empty() { format!("Matched nothing to tracks/{index}/clips/{at}: no other clip on its track sounds like it") } else { format!("Matched {} of tracks/{index} to clips/{at}, its fadeIn, fadeOut, level spans, ceilings, semitones and cents: {}", counted(alike.len(), "clip"), named(&places)) };
     let marks = marks_of(document);
     edits(&project, document, Scope::Track(index), marks, marks, &did)
 }

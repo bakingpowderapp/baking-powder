@@ -1,7 +1,7 @@
 use super::*;
-use super::files::{Bound, Exporting, Rendering, mix_lanes, spanned, trimmed, unprocessed};
+use super::files::{Bound, Exporting, Rendering, mix_lanes, spanned, trimmed};
 use crate::arp::Transport;
-use crate::project::{Return, TRACKS};
+use crate::project::TRACKS;
 
 pub(super) const SWELL_DESC: &str = "Renders the selection or loop onto a new track through a full-wet reverb, without master, sends or its group; shape it, then PRINT";
 pub(super) const PRINT_DESC: &str = "Turns the track's tail after its last clip back to front, ending right where its first clip starts";
@@ -54,21 +54,12 @@ impl App {
         true
     }
 
-    fn landing_group(&self, at: usize, joins: bool) -> Option<usize> {
-        let above = at.checked_sub(1).filter(|_| joins)?;
-        if self.project.tracks.get(above)?.group { Some(above) } else { self.project.group_of(above) }
-    }
-
     fn swelled_project(&self, at: usize, joins: bool) -> Project {
-        let mut project = self.project.clone();
-        project.master = Return::DEFAULT;
+        let mut project = self.bounced_project(at, joins);
         for track in &mut project.tracks {
             track.sends = [0.0; SEND_COUNT];
             track.automation.curves.retain(|curve| !matches!(curve.aim, Aim::Send(_)));
             track.automation.lfos.retain(|lfo| !matches!(lfo.aim, Aim::Send(_)));
-        }
-        if let Some(group) = self.landing_group(at, joins) {
-            unprocessed(&mut project.tracks[group]);
         }
         project
     }

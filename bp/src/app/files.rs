@@ -1,7 +1,7 @@
 use super::*;
 use super::settings::EDITS;
 use crate::factory;
-use crate::project::TRACKS;
+use crate::project::{Return, TRACKS};
 use crate::wav;
 
 pub(super) const SAVED_SECONDS: f32 = 1.5;
@@ -150,7 +150,7 @@ fn strip_mix_lanes(automation: &mut Automation) {
     automation.lfos.retain(|lfo| !mix_lane(&lfo.aim));
 }
 
-pub(super) fn unprocessed(group: &mut Track) {
+fn unprocessed(group: &mut Track) {
     group.gain = 1.0;
     group.delay_ms = 0.0;
     group.mute = false;
@@ -967,10 +967,10 @@ impl App {
         if self.playing {
             self.stop();
         }
-        let Some(export) = audio::Export::start(&self.project, &self.pool.waves, (start, end), audio::Tail::Cut) else {
+        let (at, joins) = self.bounce_slot();
+        let Some(export) = audio::Export::start(&self.bounced_project(at, joins), &self.pool.waves, (start, end), audio::Tail::Cut) else {
             return false;
         };
-        let (at, joins) = self.bounce_slot();
         let name = self.pool.fresh_name(&format!("Master {BOUNCE}"));
         let title = format!("{BOUNCING} · {}", spanned(end - start).to_uppercase());
         self.disk.exporting = Some(Exporting { rendering: Rendering::Sound(Bound::Track { at, joins, start, length: end - start }, export), name, title, age: 0.0 });
@@ -985,6 +985,20 @@ impl App {
             [track] => (track + 1, true),
             _ => (tracks.len(), false),
         }
+    }
+
+    fn landing_group(&self, at: usize, joins: bool) -> Option<usize> {
+        let above = at.checked_sub(1).filter(|_| joins)?;
+        if self.project.tracks.get(above)?.group { Some(above) } else { self.project.group_of(above) }
+    }
+
+    pub(super) fn bounced_project(&self, at: usize, joins: bool) -> Project {
+        let mut project = self.project.clone();
+        project.master = Return::DEFAULT;
+        if let Some(group) = self.landing_group(at, joins) {
+            unprocessed(&mut project.tracks[group]);
+        }
+        project
     }
 
     pub(super) fn flatten_targets(&self) -> Vec<Flattening> {
@@ -1029,7 +1043,7 @@ impl App {
 
     pub(super) fn flattened_project(unflattened: &Project, head: usize) -> Project {
         let mut project = unflattened.clone();
-        project.master = crate::project::Return::DEFAULT;
+        project.master = Return::DEFAULT;
         for (index, track) in project.tracks.iter_mut().enumerate() {
             track.solo = index == head;
             track.sends = [0.0; SEND_COUNT];

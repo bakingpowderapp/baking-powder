@@ -22,7 +22,7 @@ impl Lid {
     fn of(wave: &Wave, gain: f32, regions: &[Region], fades: Fades, ceiling: Ceiling) -> Option<Lid> {
         let (rate, channels) = (wave.rate, wave.channels);
         let first = (ceiling.from * rate).ceil().max(0.0) as usize;
-        let last = ((ceiling.to * rate).floor().max(0.0) as usize).min(wave.frames().saturating_sub(1));
+        let last = ((ceiling.to * rate).ceil().max(0.0) as usize).saturating_sub(1).min(wave.frames().saturating_sub(1));
         if last <= first {
             return None;
         }

@@ -430,6 +430,13 @@ impl Ramp {
             Ramp::Down { over, done } => (over as i64 - done as i64 - frame) as f32 / over as f32,
         }
     }
+
+    fn cut(self) -> i64 {
+        match self {
+            Ramp::Up(_) => i64::MAX,
+            Ramp::Down { done, .. } => -(done as i64),
+        }
+    }
 }
 
 pub(super) fn shaped(regions: &[Region], smear: f64, frame: f64) -> f32 {
@@ -473,11 +480,12 @@ fn faded(l: &mut [f32], r: &mut [f32], gain: &mut Fader) -> (f32, f32) {
 pub(super) fn pour(plays: &[Play], transport: Transport, now: i64, ramp: Ramp, sample_rate: f64, l: &mut [f32], r: &mut [f32]) {
     let n = l.len().min(r.len()) as i64;
     let since = now - transport.frame;
+    let cut = ramp.cut();
     for play in plays {
         let first = transport.frame_of(play.start) - now;
         let last = transport.frame_of(play.end) - now;
         let (from, to) = (first.max(0), last.min(n));
-        if from >= to {
+        if from >= to || first >= cut {
             continue;
         }
         let rate = play.wave.rate / sample_rate;
@@ -506,7 +514,8 @@ pub(super) fn pour(plays: &[Play], transport: Transport, now: i64, ramp: Ramp, s
                     (frame, play.wave.at(frame, step))
                 }
             };
-            let gain = ((i - first + 1).min(last - i) as f32 / FADE).min(ramp.at(i)).min(left_to_play as f32 / FADE).clamp(0.0, 1.0) * play.gain * shaped(&play.regions, smear, frame) * play.fades.gain(frame / play.wave.rate) as f32 * lidded(&play.lids, frame);
+            let risen = i.min(cut - 1) - first + 1;
+            let gain = (risen.min(last - i) as f32 / FADE).min(ramp.at(i)).min(left_to_play as f32 / FADE).clamp(0.0, 1.0) * play.gain * shaped(&play.regions, smear, frame) * play.fades.gain(frame / play.wave.rate) as f32 * lidded(&play.lids, frame);
             let at = i as usize;
             l[at] += left * gain;
             r[at] += right * gain;

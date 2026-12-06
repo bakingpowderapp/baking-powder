@@ -157,6 +157,7 @@ impl App {
                 roll::Under::Preview(on) => ("ROLL", String::from("PREVIEW"), lit(on), "Sounds notes as you press keys, draw or move them"),
                 roll::Under::Guide(on) => ("ROLL", String::from("GUIDE"), lit(on), "Shows the other tracks' notes behind this clip's"),
                 roll::Under::InKey(on) => ("ROLL", String::from("IN KEY"), lit(on), "Shows only the song key's notes, and draws only them"),
+                roll::Under::Fold(on) => ("ROLL", String::from("FOLD"), lit(on), "Shows only the pitches this clip's notes use"),
                 roll::Under::Fit => ("ROLL", String::from("FIT"), String::new(), "Lists the keys the clip's notes fit; pick one to set the song's"),
                 roll::Under::Chords => ("ROLL", String::from("CHORDS"), String::new(), "Turns the clip's arp into chords, each held until the next"),
                 roll::Under::Double => ("ROLL", String::from("×2"), String::new(), "Doubles the clip's length, its notes stretching with it"),

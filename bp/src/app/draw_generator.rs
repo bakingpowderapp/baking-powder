@@ -86,6 +86,7 @@ impl App {
         let rect = self.roll_rect();
         let scale = scale_pitch_classes(self.project.root, self.project.scale);
         self.roll.set_key(&scale);
+        self.roll.set_notes(&self.project.tracks[track].clips[index]);
         self.roll.layout(rect.w, rect.h);
         let real = &self.project.tracks[track].clips[index];
         let preview = self.take_preview(track);

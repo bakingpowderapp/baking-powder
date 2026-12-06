@@ -14,7 +14,7 @@ use snap::Snapper;
 const HELD: usize = 32;
 const POOL: usize = 128;
 const PENDING: usize = POOL;
-const MIN_GATE_FRAMES: i64 = 48;
+const MIN_GATE_FRAMES: f64 = 48.0;
 const LOW_NOTE: u8 = 36;
 const STEP_SALT: u32 = 0x9e37_79b9;
 const LINE_EPSILON: f64 = 1e-9;
@@ -662,11 +662,12 @@ struct Grid {
     delay: f64,
     line: i64,
     to: i64,
+    from: i64,
 }
 
 impl Grid {
     fn peek(&self) -> Option<i64> {
-        (self.line < self.to).then(|| self.transport.frame_of(swung(self.line, self.step, self.delay)))
+        (self.line < self.to).then(|| self.transport.frame_of(swung(self.line, self.step, self.delay)).max(self.from))
     }
 
     fn take(&mut self) {
@@ -676,6 +677,12 @@ impl Grid {
     fn next(&self) -> f64 {
         self.transport.frame as f64 + (self.line as f64 * self.step - self.transport.beat) * self.transport.frames_per_beat
     }
+}
+
+#[derive(Clone, Copy)]
+struct Due {
+    line: i64,
+    rate: Division,
 }
 
 pub struct Runner {
@@ -688,7 +695,7 @@ pub struct Runner {
     voicing: [u8; POOL],
     sorted: [u8; POOL],
     pool_len: usize,
-    pending: [(u8, i64); PENDING],
+    pending: [(u8, f64); PENDING],
     pending_len: usize,
     cues: [Cue; CUES],
     cues_len: usize,
@@ -696,6 +703,8 @@ pub struct Runner {
     last: i64,
     seed: u32,
     next: f64,
+    due: Option<Due>,
+    until: Option<i64>,
     playing: Option<i64>,
     sounding: [(u8, u8, u8); HELD],
     sounding_len: usize,
@@ -723,7 +732,7 @@ impl Runner {
             voicing: [0; POOL],
             sorted: [0; POOL],
             pool_len: 0,
-            pending: [(0, 0); PENDING],
+            pending: [(0, 0.0); PENDING],
             pending_len: 0,
             cues: [Cue::Off { at: 0, midi: 0 }; CUES],
             cues_len: 0,
@@ -731,6 +740,8 @@ impl Runner {
             last: -1,
             seed: 0,
             next: 0.0,
+            due: None,
+            until: None,
             playing: None,
             sounding: [(0, 0, 0); HELD],
             sounding_len: 0,
@@ -801,6 +812,7 @@ impl Runner {
 
     pub fn place(&mut self, frame: i64, beat: f64, frames_per_beat: f64) {
         self.placed = Some(Transport { beat, frame, frames_per_beat });
+        self.due = None;
         self.snapper.restart();
     }
 
@@ -819,7 +831,11 @@ impl Runner {
 
     pub fn retime(&mut self, now: i64, ratio: f64) {
         if self.arp.sync {
-            self.next = now as f64 + (self.next - now as f64) * ratio;
+            let stretched = |at: f64| now as f64 + (at - now as f64) * ratio;
+            self.next = stretched(self.next);
+            for pending in &mut self.pending[..self.pending_len] {
+                pending.1 = stretched(pending.1);
+            }
         }
     }
 
@@ -914,7 +930,7 @@ impl Runner {
     }
 
     pub fn due(&self) -> Option<i64> {
-        self.pending[..self.pending_len].iter().map(|pending| pending.1).min()
+        self.pending[..self.pending_len].iter().map(|pending| pending.1.round() as i64).min()
     }
 
     pub fn cue_on(&mut self, midi: u8, velocity: u8, articulation: Articulation, at: i64, sink: &mut impl Sink) {
@@ -1049,11 +1065,12 @@ impl Runner {
         }
     }
 
-    fn grid(&self, transport: Transport, now: i64, frames: usize) -> Grid {
+    fn grid(&self, transport: Transport, now: i64, frames: usize, carried: bool) -> Grid {
         let step = self.arp.rate.beats();
         let delay = self.arp.swing * HALF_STEP * step;
         let first = |at: i64| transport.first(at, lines_before(transport.beat_at(at), step), |line| swung(line, step, delay));
-        Grid { transport, step, delay, line: first(now), to: first(now + frames as i64) }
+        let line = self.due.filter(|due| carried && due.rate == self.arp.rate).map_or_else(|| first(now), |due| due.line);
+        Grid { transport, step, delay, line, to: first(now + frames as i64), from: now }
     }
 
     fn due_step(&self, step_frames: f64) -> i64 {
@@ -1063,10 +1080,12 @@ impl Runner {
     pub fn render<S: Sink>(&mut self, sink: &mut S, now: i64, frames: usize, frames_per_beat: f64, frames_per_second: f64, transport: Option<Transport>, mut span: impl FnMut(&mut S, usize, usize)) {
         self.placed = transport;
         let end = now + frames as i64;
+        let carried = self.until == Some(now);
+        self.until = Some(end);
         let step_frames = self.arp.step_frames(frames_per_beat, frames_per_second);
         let stride = step_frames.max(1.0);
-        let mut grid = transport.filter(|_| self.arp.sync && !self.arp.retrigger).map(|transport| self.grid(transport, now, frames));
-        if self.arp.on && grid.is_none() {
+        let mut grid = transport.filter(|_| self.arp.sync && !self.arp.retrigger).map(|transport| self.grid(transport, now, frames, carried));
+        if self.arp.on && grid.is_none() && !carried {
             self.catch_up(now, stride, step_frames);
         }
         let mut done = 0;
@@ -1097,7 +1116,6 @@ impl Runner {
                     }
                 }
                 None => {
-                    self.catch_up(at, stride, step_frames);
                     while self.due_step(step_frames) <= at {
                         let even = self.step.rem_euclid(2) == 0;
                         self.fire(sink, at, step_frames, even);
@@ -1106,11 +1124,11 @@ impl Runner {
                 }
             }
         }
-        if let Some(grid) = grid
-            && self.arp.on
-        {
+        let grid = grid.filter(|_| self.arp.on);
+        if let Some(grid) = &grid {
             self.next = grid.next();
         }
+        self.due = grid.map(|grid| Due { line: grid.line, rate: self.arp.rate });
     }
 
     fn catch_up(&mut self, now: i64, stride: f64, step_frames: f64) {
@@ -1212,7 +1230,7 @@ impl Runner {
         if pattern.rested_at(step) {
             return;
         }
-        let off = now + ((self.arp.span_frames(step_frames, even) * self.arp.gate).round() as i64).max(MIN_GATE_FRAMES);
+        let off = now as f64 + (self.arp.span_frames(step_frames, even) * self.arp.gate).max(MIN_GATE_FRAMES);
         let shift = i32::from(pattern.at(Lane::Octave, step)) * SEMITONES_PER_OCTAVE;
         let modulation = f64::from(pattern.at(Lane::Mod, step)) / f64::from(FULL);
         let choice = i64::from(pattern.at(Lane::Note, step));
@@ -1264,7 +1282,7 @@ impl Runner {
         let share = f64::from(pattern.at(Lane::Velocity, step)) / f64::from(FULL);
         let modulation = f64::from(pattern.at(Lane::Mod, step)) / f64::from(FULL);
         let tune = f64::from(pattern.at(Lane::Cents, step));
-        let off = now + self.held_frames(step, step_frames, even);
+        let off = now as f64 + self.held_frames(step, step_frames, even);
         let copies = self.arp.steps.clamp(1, Arp::MAX_STEPS);
         let join = pattern.join_at(step);
         let keys = if self.arp.step_chord { self.held_len } else { 1 };
@@ -1344,7 +1362,7 @@ impl Runner {
         &strikes[..kept]
     }
 
-    fn strike_all(&mut self, sink: &mut impl Sink, strikes: &mut [(u8, u8, Articulation)], off: i64) {
+    fn strike_all(&mut self, sink: &mut impl Sink, strikes: &mut [(u8, u8, Articulation)], off: f64) {
         let strikes = Runner::lowest_first(strikes);
         for &(midi, ..) in strikes.iter() {
             self.unpend(sink, midi);
@@ -1354,7 +1372,7 @@ impl Runner {
         }
     }
 
-    fn held_frames(&self, step: i64, step_frames: f64, even: bool) -> i64 {
+    fn held_frames(&self, step: i64, step_frames: f64, even: bool) -> f64 {
         let pattern = &self.arp.pattern;
         let reach = pattern.length() as i64 - 1;
         let mut last = step;
@@ -1366,7 +1384,7 @@ impl Runner {
             last += 1;
         }
         let gate = f64::from(pattern.at(Lane::Gate, last)) / f64::from(FULL);
-        ((frames + gate * self.arp.span_frames(step_frames, parity)).round() as i64).max(MIN_GATE_FRAMES)
+        (frames + gate * self.arp.span_frames(step_frames, parity)).max(MIN_GATE_FRAMES)
     }
 
     fn sounded(&self, midi: u8, shift: i32, modulation: f64) -> Option<(u8, u8, Articulation)> {
@@ -1374,7 +1392,7 @@ impl Runner {
         Some((pitch, self.velocity[usize::from(midi)], Articulation::stepped(self.cents[usize::from(midi)], modulation, shift, Join::Play)))
     }
 
-    fn sound(&mut self, sink: &mut impl Sink, midi: u8, shift: i32, off: i64, modulation: f64) {
+    fn sound(&mut self, sink: &mut impl Sink, midi: u8, shift: i32, off: f64, modulation: f64) {
         if let Some((pitch, velocity, articulation)) = self.sounded(midi, shift, modulation) {
             self.unpend(sink, pitch);
             self.pend(sink, pitch, velocity, off, articulation);
@@ -1389,7 +1407,7 @@ impl Runner {
         }
     }
 
-    fn pend(&mut self, sink: &mut impl Sink, midi: u8, velocity: u8, off: i64, articulation: Articulation) {
+    fn pend(&mut self, sink: &mut impl Sink, midi: u8, velocity: u8, off: f64, articulation: Articulation) {
         if self.pending_len < PENDING {
             self.snapper.strike(sink, midi, velocity, articulation);
             self.pending[self.pending_len] = (midi, off);
@@ -1401,7 +1419,7 @@ impl Runner {
         let mut kept = 0;
         for index in 0..self.pending_len {
             let (midi, off) = self.pending[index];
-            if off <= now {
+            if off.round() as i64 <= now {
                 self.snapper.note_off(sink, midi);
             } else {
                 self.pending[kept] = (midi, off);

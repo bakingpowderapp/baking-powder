@@ -516,7 +516,7 @@ pub(super) fn pour(plays: &[Play], transport: Transport, now: i64, ramp: Ramp, s
                 }
             };
             let risen = i.min(cut - 1) - first + 1;
-            let gain = (risen.min(last - i) as f32 / FADE).min(ramp.at(i)).min(left_to_play as f32 / FADE).clamp(0.0, 1.0) * play.gain * shaped(&play.regions, smear, frame) * play.fades.gain(frame / play.wave.rate) as f32 * lidded(&play.lids, frame);
+            let gain = (risen.min(last - i) as f32 / FADE).min(ramp.at(i)).min(left_to_play as f32 / FADE).clamp(0.0, 1.0) * play.gain * shaped(&play.regions, smear, frame) * play.fades.gain(frame / play.wave.rate) as f32 * play.lid(frame, now + i, sample_rate);
             let at = i as usize;
             l[at] += left * gain;
             r[at] += right * gain;

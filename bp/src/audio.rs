@@ -25,7 +25,7 @@ pub mod vision;
 mod render;
 
 use engine::*;
-use lid::{Lid, Lids, lidded, same_lids};
+use lid::{Lid, Lids, Swap, same_lids, swap_in};
 use render::*;
 pub use control::Audio;
 pub use engine::{Demote, Workers};
@@ -332,6 +332,7 @@ pub(crate) struct Play {
     regions: Vec<Region>,
     fades: Fades,
     lids: Vec<Arc<Lid>>,
+    swap: Option<Swap>,
     warp: Option<Warped>,
 }
 

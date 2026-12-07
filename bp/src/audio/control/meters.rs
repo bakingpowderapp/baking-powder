@@ -157,6 +157,14 @@ impl Audio {
         host.insert(copies(places, row).end.saturating_sub(1))
     }
 
+    pub fn curve_done(&self, track: usize, clip: usize, ceiling: crate::project::Ceiling) -> Option<f32> {
+        self.lids.done((track, clip), ceiling)
+    }
+
+    pub fn curving(&self) -> bool {
+        self.lids.working()
+    }
+
     pub fn settled(&mut self, playing: bool) -> bool {
         let landed = self.lids.landed();
         if self.link.sending() {

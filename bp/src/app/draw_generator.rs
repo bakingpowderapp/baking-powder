@@ -10,6 +10,7 @@ const LFO_MARK_H: i32 = 3;
 const HEAD_DESC: &str = "Where the clip starts in its file; STRT nudges it";
 const FADE_STEPS: i32 = 4;
 const FADE_SEAM: i32 = 1;
+const CURVE_BAR: i32 = 2;
 
 fn readings(audio: Option<&Audio>, host: Host, row: usize, deepest: f32) -> fx::Readings<'_> {
     fx::Readings {
@@ -319,6 +320,18 @@ impl App {
                     }
                 }
             }
+        }
+        let place = self.shown_clip();
+        for (&(outline, thick), &ceiling) in outlines.iter().zip(&file.ceilings) {
+            let Some(done) = place.zip(self.audio.as_ref()).and_then(|((track, clip), audio)| audio.curve_done(track, clip, ceiling)) else {
+                continue;
+            };
+            let bottom = outline.y + outline.h - 1;
+            let top = (bottom - CURVE_BAR).max(outline.y + 1);
+            let bar = Rect::new(outline.x + thick, top, outline.w - 2 * thick, bottom - top);
+            let filled = Rect { w: (f64::from(bar.w) * f64::from(done)).round() as i32, ..bar };
+            self.list.fill(bar.intersect(body), Tone::Ink25);
+            self.list.fill(filled.intersect(body), Tone::Ink75);
         }
         if let Some((from, to)) = shown.selection {
             for edge in [from, to] {

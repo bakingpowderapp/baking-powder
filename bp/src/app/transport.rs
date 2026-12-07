@@ -56,6 +56,7 @@ impl App {
             audio.tick(seconds)
         }) | self.tick_deepest(seconds);
         let playing = self.playing;
+        let curving = self.audio.as_ref().is_some_and(Audio::curving);
         if self.audio.as_mut().is_some_and(|audio| audio.settled(playing)) {
             self.sync_audio();
         }
@@ -70,7 +71,7 @@ impl App {
             self.bounce(seconds);
             return true;
         }
-        meters || self.playing || panned || self.pool.audition.is_some() || self.lfo_shown() || exporting || served
+        meters || self.playing || panned || self.pool.audition.is_some() || self.lfo_shown() || exporting || served || curving
     }
 
     fn lfo_shown(&self) -> bool {

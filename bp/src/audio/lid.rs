@@ -9,6 +9,7 @@ const ROUNDING_ROOM: f64 = 1e-5;
 const FULL_SCALE: f64 = 32_768.0;
 const KNOTS_BETWEEN_LOOKS: usize = 1 << 12;
 const REST: Duration = Duration::from_millis(40);
+const SWAP_SECONDS: f64 = 0.005;
 
 #[derive(PartialEq)]
 pub(super) struct Lid {
@@ -16,6 +17,18 @@ pub(super) struct Lid {
     grid: f64,
     high: f64,
     gains: Vec<f32>,
+}
+
+#[derive(Clone)]
+pub(super) struct Swap {
+    was: Vec<Arc<Lid>>,
+    from: i64,
+}
+
+impl PartialEq for Swap {
+    fn eq(&self, other: &Swap) -> bool {
+        same_lids(&self.was, &other.was)
+    }
 }
 
 #[derive(Clone)]
@@ -33,12 +46,29 @@ impl PartialEq for Ask {
     }
 }
 
+#[derive(Clone)]
+struct Job {
+    ask: Ask,
+    done: Arc<AtomicU32>,
+}
+
+impl PartialEq for Job {
+    fn eq(&self, other: &Job) -> bool {
+        self.ask == other.ask
+    }
+}
+
+enum Found {
+    Ready(Option<Arc<Lid>>),
+    Working(Arc<AtomicU32>),
+}
+
 fn eased(travel: f64) -> f64 {
     0.5 - 0.5 * (std::f64::consts::PI * travel).cos()
 }
 
 impl Lid {
-    fn of(ask: &Ask, halted: &mut impl FnMut() -> bool) -> Option<Option<Lid>> {
+    fn of(ask: &Ask, halted: &mut impl FnMut(f32) -> bool) -> Option<Option<Lid>> {
         let Ask { wave, gain, regions, fades, ceiling } = ask;
         let (rate, channels, gain) = (wave.rate, wave.channels, *gain);
         let end_of_wave = wave.frames().saturating_sub(1);
@@ -61,10 +91,11 @@ impl Lid {
         let knots = (high + lead * KNOT - first).div_ceil(KNOT);
         let knot_at = |knot: usize| (first + knot * KNOT).saturating_sub(lead * KNOT).clamp(low, high);
         let pieces = (last - first).div_ceil(KNOT);
+        let looks = (2 * pieces) as f32;
         let piece = |piece: usize| (first + piece * KNOT, (first + (piece + 1) * KNOT).min(last));
         let mut floors = Vec::with_capacity(pieces);
         for at in 0..pieces {
-            if at % KNOTS_BETWEEN_LOOKS == 0 && halted() {
+            if at % KNOTS_BETWEEN_LOOKS == 0 && halted(at as f32 / looks) {
                 return None;
             }
             let (start, end) = piece(at);
@@ -75,7 +106,7 @@ impl Lid {
         }
         let mut gains = vec![1.0f64; knots + 1];
         for (at, &floor) in floors.iter().enumerate() {
-            if at % KNOTS_BETWEEN_LOOKS == 0 && halted() {
+            if at % KNOTS_BETWEEN_LOOKS == 0 && halted((pieces + at) as f32 / looks) {
                 return None;
             }
             if floor >= 1.0 {
@@ -116,8 +147,39 @@ impl Lid {
     }
 }
 
-pub(super) fn lidded(lids: &[Arc<Lid>], frame: f64) -> f32 {
+fn lidded(lids: &[Arc<Lid>], frame: f64) -> f32 {
     lids.iter().map(|lid| lid.at(frame)).fold(1.0, f32::min)
+}
+
+fn swapping(swap: &Swap, now: i64, sample_rate: f64) -> f64 {
+    (now - swap.from) as f64 / (SWAP_SECONDS * sample_rate)
+}
+
+impl Play {
+    pub(super) fn lid(&self, frame: f64, now: i64, sample_rate: f64) -> f32 {
+        let lid = lidded(&self.lids, frame);
+        let Some(swap) = &self.swap else {
+            return lid;
+        };
+        let through = swapping(swap, now, sample_rate);
+        if through >= 1.0 {
+            return lid;
+        }
+        let was = lidded(&swap.was, frame);
+        was + (lid - was) * through.max(0.0) as f32
+    }
+}
+
+pub(super) fn swap_in(old: &mut [Play], plays: &mut [Play], now: i64, sample_rate: f64) {
+    for play in plays {
+        if let Some(swap) = &mut play.swap {
+            swap.from = now;
+            continue;
+        }
+        let running = |old: &Play| old.swap.as_ref().is_some_and(|swap| swapping(swap, now, sample_rate) < 1.0);
+        let same = |old: &Play| Arc::ptr_eq(&old.wave, &play.wave) && old.lids.len() == play.lids.len() && old.lids.iter().zip(&play.lids).all(|(a, b)| Arc::ptr_eq(a, b));
+        play.swap = old.iter_mut().find(|old| running(old) && same(old)).and_then(|old| old.swap.take());
+    }
 }
 
 pub(super) fn same_lids(mine: &[Arc<Lid>], theirs: &[Arc<Lid>]) -> bool {
@@ -134,11 +196,12 @@ struct Held {
     place: (usize, usize),
     wave: Arc<Wave>,
     lids: Vec<Arc<Lid>>,
+    working: Vec<(Ceiling, Arc<AtomicU32>)>,
     used: bool,
 }
 
 struct Worker {
-    asks: Sender<Vec<Ask>>,
+    asks: Sender<Vec<Job>>,
     landed: Receiver<(Ask, Option<Lid>)>,
 }
 
@@ -146,8 +209,8 @@ struct Worker {
 pub(super) struct Lids {
     known: Vec<Known>,
     held: Vec<Held>,
-    wanted: Vec<Ask>,
-    asked: Vec<Ask>,
+    wanted: Vec<Job>,
+    asked: Vec<Job>,
     worker: Option<Worker>,
 }
 
@@ -159,43 +222,57 @@ impl Lids {
         Lids { worker: Some(Worker { asks, landed }), ..Lids::default() }
     }
 
-    pub(super) fn of(&mut self, place: (usize, usize), wave: &Arc<Wave>, gain: f32, regions: &[Region], fades: Fades, ceilings: &[Ceiling]) -> Vec<Arc<Lid>> {
+    pub(super) fn of(&mut self, place: (usize, usize), wave: &Arc<Wave>, gain: f32, regions: &[Region], fades: Fades, ceilings: &[Ceiling]) -> (Vec<Arc<Lid>>, Option<Swap>) {
         let held = self.held.iter().position(|held| held.place == place && Arc::ptr_eq(&held.wave, wave));
-        let mut pending = false;
+        let mut working = Vec::new();
         let mut lids = Vec::with_capacity(ceilings.len());
         for &ceiling in ceilings {
             match self.one(Ask { wave: Arc::clone(wave), gain, regions: regions.to_vec(), fades, ceiling }, held.is_some()) {
-                Some(lid) => lids.extend(lid),
-                None => pending = true,
+                Found::Ready(lid) => lids.extend(lid),
+                Found::Working(done) => working.push((ceiling, done)),
             }
         }
         let Some(at) = held else {
-            self.held.push(Held { place, wave: Arc::clone(wave), lids: lids.clone(), used: true });
-            return lids;
+            self.held.push(Held { place, wave: Arc::clone(wave), lids: lids.clone(), working, used: true });
+            return (lids, None);
         };
+        let live = self.worker.is_some();
         let held = &mut self.held[at];
         held.used = true;
-        if pending {
-            return held.lids.clone();
+        held.working = working;
+        if !held.working.is_empty() {
+            return (held.lids.clone(), None);
         }
-        held.lids.clone_from(&lids);
-        lids
+        let was = std::mem::replace(&mut held.lids, lids.clone());
+        let swap = (live && !same_lids(&was, &lids)).then_some(Swap { was, from: 0 });
+        (lids, swap)
     }
 
-    fn one(&mut self, ask: Ask, may_wait: bool) -> Option<Option<Arc<Lid>>> {
+    fn one(&mut self, ask: Ask, may_wait: bool) -> Found {
         if let Some(known) = self.known.iter_mut().find(|known| known.ask == ask) {
             known.used = true;
-            return Some(known.lid.clone());
+            return Found::Ready(known.lid.clone());
         }
         if may_wait && self.worker.is_some() {
-            if !self.wanted.contains(&ask) {
-                self.wanted.push(ask);
+            if let Some(job) = self.wanted.iter().find(|job| job.ask == ask) {
+                return Found::Working(Arc::clone(&job.done));
             }
-            return None;
+            let done = self.asked.iter().find(|job| job.ask == ask).map_or_else(|| Arc::new(AtomicU32::new(0.0f32.to_bits())), |job| Arc::clone(&job.done));
+            self.wanted.push(Job { ask, done: Arc::clone(&done) });
+            return Found::Working(done);
         }
-        let lid = Lid::of(&ask, &mut || false).flatten().map(Arc::new);
+        let lid = Lid::of(&ask, &mut |_| false).flatten().map(Arc::new);
         self.known.push(Known { ask, lid: lid.clone(), used: true });
-        Some(lid)
+        Found::Ready(lid)
+    }
+
+    pub(super) fn done(&self, place: (usize, usize), ceiling: Ceiling) -> Option<f32> {
+        let held = self.held.iter().find(|held| held.place == place)?;
+        held.working.iter().find(|(laid, _)| *laid == ceiling).map(|(_, done)| f32::from_bits(done.load(Ordering::Relaxed)))
+    }
+
+    pub(super) fn working(&self) -> bool {
+        self.held.iter().any(|held| !held.working.is_empty())
     }
 
     pub(super) fn forget_held(&mut self) {
@@ -226,7 +303,7 @@ impl Lids {
         };
         let mut landed = false;
         while let Ok((ask, lid)) = worker.landed.try_recv() {
-            if self.asked.contains(&ask) && !self.known.iter().any(|known| known.ask == ask) {
+            if self.asked.iter().any(|job| job.ask == ask) && !self.known.iter().any(|known| known.ask == ask) {
                 self.known.push(Known { ask, lid: lid.map(Arc::new), used: false });
                 landed = true;
             }
@@ -235,35 +312,36 @@ impl Lids {
     }
 }
 
-fn rested(queue: &Receiver<Vec<Ask>>, mut asks: Vec<Ask>) -> Option<Vec<Ask>> {
+fn rested(queue: &Receiver<Vec<Job>>, mut jobs: Vec<Job>) -> Option<Vec<Job>> {
     loop {
         match queue.recv_timeout(REST) {
-            Ok(newer) => asks = newer,
-            Err(RecvTimeoutError::Timeout) => return Some(asks),
+            Ok(newer) => jobs = newer,
+            Err(RecvTimeoutError::Timeout) => return Some(jobs),
             Err(RecvTimeoutError::Disconnected) => return None,
         }
     }
 }
 
-fn serve(queue: &Receiver<Vec<Ask>>, landed: &Sender<(Ask, Option<Lid>)>) {
+fn serve(queue: &Receiver<Vec<Job>>, landed: &Sender<(Ask, Option<Lid>)>) {
     let mut sent: Vec<Ask> = Vec::new();
     let mut next = queue.recv().ok();
     while let Some(waiting) = next.take() {
-        let Some(asks) = rested(queue, waiting) else {
+        let Some(jobs) = rested(queue, waiting) else {
             return;
         };
-        sent.retain(|ask| asks.contains(ask));
-        let mut newer: Option<Vec<Ask>> = None;
-        for ask in &asks {
-            if sent.contains(ask) {
+        sent.retain(|ask| jobs.iter().any(|job| job.ask == *ask));
+        let mut newer: Option<Vec<Job>> = None;
+        for job in &jobs {
+            if sent.contains(&job.ask) {
                 continue;
             }
             let mut gone = false;
-            let figured = Lid::of(ask, &mut || {
+            let figured = Lid::of(&job.ask, &mut |done| {
+                job.done.store(done.to_bits(), Ordering::Relaxed);
                 loop {
                     match queue.try_recv() {
-                        Ok(asks) => newer = Some(asks),
-                        Err(TryRecvError::Empty) => return newer.as_ref().is_some_and(|newer| !newer.contains(ask)),
+                        Ok(jobs) => newer = Some(jobs),
+                        Err(TryRecvError::Empty) => return newer.as_ref().is_some_and(|newer| !newer.contains(job)),
                         Err(TryRecvError::Disconnected) => {
                             gone = true;
                             return true;
@@ -275,10 +353,11 @@ fn serve(queue: &Receiver<Vec<Ask>>, landed: &Sender<(Ask, Option<Lid>)>) {
                 return;
             }
             if let Some(lid) = figured {
-                if landed.send((ask.clone(), lid)).is_err() {
+                job.done.store(1.0f32.to_bits(), Ordering::Relaxed);
+                if landed.send((job.ask.clone(), lid)).is_err() {
                     return;
                 }
-                sent.push(ask.clone());
+                sent.push(job.ask.clone());
             }
             if newer.is_some() {
                 break;

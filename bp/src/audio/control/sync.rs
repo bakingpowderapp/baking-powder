@@ -34,16 +34,16 @@ pub(in crate::audio) fn plays(index: usize, track: &Track, waves: &[Arc<Wave>], 
             let wave = waves.iter().find(|wave| wave.name == file.name).filter(|wave| wave.frames() > 0)?;
             let regions: Vec<Region> = file.spans.iter().map(|span| Region { from: span.from * wave.rate, to: span.to * wave.rate, gain: span.gain() as f32 }).collect();
             let gain = file.gain() as f32;
-            let lids = lidding.of((index, at), wave, gain, &regions, file.fades, &file.ceilings);
+            let (lids, swap) = lidding.of((index, at), wave, gain, &regions, file.fades, &file.ceilings);
             let warp = file.warp.then(|| Warped { beats: beats_of(cache, wave), ratio: file.warp_ratio(bpm), mode: file.gap, tau: warp::decay_frames(file.envelope as f32, wave.rate) });
-            Some(Play { start: beats(clip.start), end: beats(clip.end()), anchor: file.anchor(beats(clip.start), bpm), ratio: file.ratio(), stop: file.stop(wave.frames(), wave.rate), gain, wave: Arc::clone(wave), regions, fades: file.fades, lids, warp })
+            Some(Play { start: beats(clip.start), end: beats(clip.end()), anchor: file.anchor(beats(clip.start), bpm), ratio: file.ratio(), stop: file.stop(wave.frames(), wave.rate), gain, wave: Arc::clone(wave), regions, fades: file.fades, lids, swap, warp })
         })
         .collect();
     plays.sort_by(|a, b| a.start.total_cmp(&b.start));
     let mut joined: Vec<Play> = Vec::with_capacity(plays.len());
     for play in plays {
         match joined.last_mut() {
-            Some(last) if last.end == play.start && last.ratio == play.ratio && last.stop == play.stop && last.gain == play.gain && (last.anchor - play.anchor).abs() < BEAT_EPSILON && Arc::ptr_eq(&last.wave, &play.wave) && last.regions == play.regions && last.fades == play.fades && same_lids(&last.lids, &play.lids) && last.warp == play.warp => last.end = play.end,
+            Some(last) if last.end == play.start && last.ratio == play.ratio && last.stop == play.stop && last.gain == play.gain && (last.anchor - play.anchor).abs() < BEAT_EPSILON && Arc::ptr_eq(&last.wave, &play.wave) && last.regions == play.regions && last.fades == play.fades && same_lids(&last.lids, &play.lids) && last.swap == play.swap && last.warp == play.warp => last.end = play.end,
             _ => joined.push(play),
         }
     }

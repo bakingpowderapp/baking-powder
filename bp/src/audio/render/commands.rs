@@ -197,10 +197,11 @@ impl Renderer {
                     strip.core_solo = solo;
                 }
             }
-            Message::Plays { track, plays } => {
+            Message::Plays { track, mut plays } => {
                 if let Some(cell) = self.table.tracks.get(track)
                     && let Some(mut strip) = hold(&cell.strip)
                 {
+                    swap_in(&mut strip.plays, &mut plays, now, self.sample_rate);
                     let old = std::mem::replace(&mut strip.plays, plays);
                     self.retire(Displaced::Plays(old));
                 } else {

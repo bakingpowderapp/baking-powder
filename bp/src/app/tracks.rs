@@ -104,10 +104,25 @@ fn trims(curve: &Curve) -> bool {
     curve.aim == Aim::Gain && matches!(curve.lfo, None | Some(LfoField::Center))
 }
 
+fn gain_lane(automation: &Automation, lfo: Option<LfoField>) -> Option<&Curve> {
+    automation.curves.iter().find(|curve| curve.aim == Aim::Gain && curve.lfo == lfo)
+}
+
+fn waved(automation: &Automation) -> bool {
+    automation.lfo(&Aim::Gain).is_some() || automation.curves.iter().any(|curve| curve.aim == Aim::Gain && curve.lfo.is_some())
+}
+
+fn heard_travels(automation: &Automation) -> Option<Vec<f32>> {
+    let travels = |curve: &Curve| curve.nodes.iter().map(|node| node.travel).collect();
+    if !waved(automation) {
+        return gain_lane(automation, None).map(travels);
+    }
+    let centre = || automation.lfos.iter().find(|lfo| lfo.aim == Aim::Gain).map(|lfo| lfo.centre as f32).into_iter().collect();
+    Some(gain_lane(automation, Some(LfoField::Center)).map_or_else(centre, travels))
+}
+
 fn headroom(gain: f32, automation: &Automation) -> f32 {
-    let nodes = automation.curves.iter().filter(|curve| trims(curve)).flat_map(|curve| curve.nodes.iter().map(|node| node.travel));
-    let centres = automation.lfos.iter().filter(|lfo| lfo.aim == Aim::Gain).map(|lfo| lfo.centre as f32);
-    nodes.chain(centres).map(travel_room).fold(gain_room(gain), f32::min)
+    heard_travels(automation).map_or_else(|| gain_room(gain), |travels| travels.into_iter().map(travel_room).fold(f32::INFINITY, f32::min))
 }
 
 fn trimmed_automation(automation: &Automation, db: f32) -> Automation {

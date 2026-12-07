@@ -398,7 +398,7 @@ impl App {
         if (0..=inner.w - grid::PLAYHEAD_W).contains(&x) {
             self.list.fill(Rect::new(inner.x + x, inner.y, grid::PLAYHEAD_W, inner.h), Tone::Ink100);
         }
-        self.list.transform((band.x, band.y), 1.0);
+        self.list.transform(self.wave_face_origin(), 1.0);
         self.wave_face.draw_band(&mut self.list, &FILE_BAND, &file);
         self.list.transform((0, 0), 1.0);
         let (looped, reversed, saved, all) = (self.wave_loop_cell(), self.wave_reverse_cell(), self.wave_save_cell(), self.wave_all_cell());

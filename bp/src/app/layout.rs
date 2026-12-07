@@ -530,12 +530,17 @@ impl App {
 
     pub(super) fn wave_zoom_cell(&self) -> Rect {
         let band = self.wave_band();
-        Rect::new(band.x + FILE_BAND.len() as i32 * face::PITCH, band.y, WAVE_ZOOM_SPAN * face::PITCH + face::FRAME, face::CELL)
+        Rect::new(band.x, band.y, WAVE_ZOOM_SPAN * face::PITCH + face::FRAME, face::CELL)
+    }
+
+    pub(super) fn wave_face_origin(&self) -> (i32, i32) {
+        let zoom = self.wave_zoom_cell();
+        (zoom.x + zoom.w - face::FRAME, zoom.y)
     }
 
     pub(super) fn wave_loop_cell(&self) -> Rect {
-        let zoom = self.wave_zoom_cell();
-        Rect::new(zoom.x + zoom.w - face::FRAME, zoom.y, face::CELL, face::CELL)
+        let (x, y) = self.wave_face_origin();
+        Rect::new(x + FILE_BAND.len() as i32 * face::PITCH, y, face::CELL, face::CELL)
     }
 
     pub(super) fn wave_reverse_cell(&self) -> Rect {
@@ -564,8 +569,8 @@ impl App {
     }
 
     pub(super) fn wave_point(&self, x: i32, y: i32) -> (i32, i32) {
-        let band = self.wave_band();
-        (x - band.x, y - band.y)
+        let (left, top) = self.wave_face_origin();
+        (x - left, y - top)
     }
 
     pub(super) fn browser_cell(&self) -> Rect {

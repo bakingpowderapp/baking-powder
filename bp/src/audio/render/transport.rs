@@ -32,7 +32,7 @@ fn chords(notes: &[SongNote], before: f64) -> impl Iterator<Item = (f64, f64)> +
 
 impl Renderer {
     pub(super) fn line(&self) -> Segment {
-        Segment { frame: self.anchor_frame, beat: self.anchor, bpm: self.bpm, frames_per_beat: self.frames_per_beat, playing: true }
+        Segment { from: self.frame, frame: self.anchor_frame, beat: self.anchor, bpm: self.bpm, frames_per_beat: self.frames_per_beat, playing: true }
     }
 
     pub(super) fn window(&self, track: usize) -> Option<Window> {
@@ -169,24 +169,23 @@ impl Renderer {
     }
 
     pub(super) fn begin_segment(&mut self) {
-        let segment = if self.playing { Segment { frame: self.anchor_frame, beat: self.anchor, bpm: self.bpm, frames_per_beat: self.frames_per_beat, playing: true } } else { Segment::stopped(self.frame) };
+        let segment = if self.playing { self.line() } else { Segment::stopped(self.frame) };
         self.table.segments.write(&mut self.mark, segment);
     }
 
     pub(super) fn seek(&mut self, beat: f64) {
         self.release_active();
         forget_onsets(&self.table, self.count);
+        let line = Transport::through(beat, self.frame, self.frames_per_beat);
         self.position = beat;
-        self.anchor = beat;
-        self.anchor_frame = self.frame;
+        (self.anchor, self.anchor_frame) = (line.beat, line.frame);
         self.lanes_due = true;
         self.begin_segment();
         self.origin = self.frame;
         self.seek_cursors();
         self.keys = [None; TRACKS];
-        let (frame, frames_per_beat) = (self.frame, self.frames_per_beat);
         for track in 0..self.count {
-            each_runner(&self.table, self.count, track, |runner| runner.place(frame, beat, frames_per_beat));
+            each_runner(&self.table, self.count, track, |runner| runner.place(line));
         }
         self.lead();
         self.start_notes_under_playhead();
@@ -197,8 +196,8 @@ impl Renderer {
         if self.span.is_some() {
             return;
         }
-        let (now, position, frames_per_beat) = (self.frame, self.position, self.frames_per_beat);
-        let zero = now as f64 - position * frames_per_beat;
+        let line = self.line().transport();
+        let zero = line.frame as f64 - line.beat * line.frames_per_beat;
         for track in 0..self.count {
             let Some(lead) = self.table.rewind(track, zero, self.bpm) else {
                 continue;
@@ -206,7 +205,7 @@ impl Renderer {
             if let Some(from) = self.lead_in(track, lead) {
                 self.roll_to(track, from, lead);
             }
-            each_runner(&self.table, self.count, track, |runner| runner.place(now, position, frames_per_beat));
+            each_runner(&self.table, self.count, track, |runner| runner.place(line));
         }
     }
 
@@ -341,7 +340,7 @@ impl Renderer {
     }
 
     pub(super) fn frames_to_shift(&self) -> usize {
-        let crossing = |back: usize| self.table.segments.after(self.mark, self.frame - back as i64).filter(|segment| segment.playing).map_or(usize::MAX, |segment| (segment.frame + back as i64 - self.frame) as usize);
+        let crossing = |back: usize| self.table.segments.after(self.mark, self.frame - back as i64).filter(|segment| segment.playing).map_or(usize::MAX, |segment| (segment.from + back as i64 - self.frame) as usize);
         if crossing(self.reach) == usize::MAX {
             return usize::MAX;
         }

@@ -615,6 +615,11 @@ pub struct Transport {
 }
 
 impl Transport {
+    pub fn through(beat: f64, frame: i64, frames_per_beat: f64) -> Transport {
+        let zero = Transport { beat: 0.0, frame: 0, frames_per_beat };
+        Transport { frame: frame - zero.frame_of(beat), ..zero }
+    }
+
     pub fn beat_at(&self, frame: i64) -> f64 {
         self.beat + (frame - self.frame) as f64 / self.frames_per_beat
     }
@@ -810,8 +815,8 @@ impl Runner {
         self.snapper.expect(arriving.and_then(|midi| transposed(midi, self.transpose)));
     }
 
-    pub fn place(&mut self, frame: i64, beat: f64, frames_per_beat: f64) {
-        self.placed = Some(Transport { beat, frame, frames_per_beat });
+    pub fn place(&mut self, line: Transport) {
+        self.placed = Some(line);
         self.due = None;
         self.snapper.restart();
     }

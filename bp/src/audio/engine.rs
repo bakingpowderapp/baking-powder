@@ -190,6 +190,7 @@ pub(super) struct SendCell {
 
 #[derive(Clone, Copy)]
 pub(super) struct Segment {
+    pub(super) from: i64,
     pub(super) frame: i64,
     pub(super) beat: f64,
     pub(super) bpm: f64,
@@ -199,7 +200,7 @@ pub(super) struct Segment {
 
 impl Segment {
     pub(super) const fn stopped(frame: i64) -> Segment {
-        Segment { frame, beat: 0.0, bpm: 0.0, frames_per_beat: 0.0, playing: false }
+        Segment { from: frame, frame, beat: 0.0, bpm: 0.0, frames_per_beat: 0.0, playing: false }
     }
 
     pub(super) fn transport(&self) -> Transport {
@@ -226,7 +227,7 @@ impl Mark {
 }
 
 pub(super) struct Segments {
-    slots: Vec<[AtomicU64; 4]>,
+    slots: Vec<[AtomicU64; 5]>,
 }
 
 impl Segments {
@@ -239,23 +240,23 @@ impl Segments {
         (mark.newest + len - age % len) % len
     }
 
-    fn frame(&self, slot: usize) -> i64 {
+    fn from(&self, slot: usize) -> i64 {
         self.slots[slot][0].load(Ordering::Relaxed) as i64
     }
 
     fn load(&self, slot: usize) -> Segment {
-        let [frame, beat, bpm, frames_per_beat] = self.slots[slot].each_ref().map(|word| word.load(Ordering::Relaxed));
+        let [from, frame, beat, bpm, frames_per_beat] = self.slots[slot].each_ref().map(|word| word.load(Ordering::Relaxed));
         let frames_per_beat = f64::from_bits(frames_per_beat);
-        Segment { frame: frame as i64, beat: f64::from_bits(beat), bpm: f64::from_bits(bpm), frames_per_beat, playing: frames_per_beat > 0.0 }
+        Segment { from: from as i64, frame: frame as i64, beat: f64::from_bits(beat), bpm: f64::from_bits(bpm), frames_per_beat, playing: frames_per_beat > 0.0 }
     }
 
     pub(super) fn write(&self, mark: &mut Mark, segment: Segment) {
-        if mark.count == 0 || self.frame(mark.newest) != segment.frame {
+        if mark.count == 0 || self.from(mark.newest) != segment.from {
             mark.newest = (mark.newest + 1) % self.slots.len();
             mark.count = (mark.count + 1).min(self.slots.len());
         }
         let frames_per_beat = if segment.playing { segment.frames_per_beat } else { 0.0 };
-        let words = [segment.frame as u64, segment.beat.to_bits(), segment.bpm.to_bits(), frames_per_beat.to_bits()];
+        let words = [segment.from as u64, segment.frame as u64, segment.beat.to_bits(), segment.bpm.to_bits(), frames_per_beat.to_bits()];
         for (word, value) in self.slots[mark.newest].iter().zip(words) {
             word.store(value, Ordering::Relaxed);
         }
@@ -265,12 +266,12 @@ impl Segments {
         let Some(oldest) = mark.count.checked_sub(1) else {
             return Segment::stopped(frame);
         };
-        let slot = (0..oldest).map(|age| self.slot(mark, age)).find(|&slot| self.frame(slot) <= frame);
+        let slot = (0..oldest).map(|age| self.slot(mark, age)).find(|&slot| self.from(slot) <= frame);
         self.load(slot.unwrap_or_else(|| self.slot(mark, oldest)))
     }
 
     pub(super) fn after(&self, mark: Mark, frame: i64) -> Option<Segment> {
-        (0..mark.count.saturating_sub(1)).map(|age| self.slot(mark, age)).take_while(|&slot| self.frame(slot) > frame).last().map(|slot| self.load(slot))
+        (0..mark.count.saturating_sub(1)).map(|age| self.slot(mark, age)).take_while(|&slot| self.from(slot) > frame).last().map(|slot| self.load(slot))
     }
 }
 

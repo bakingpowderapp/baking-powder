@@ -273,8 +273,8 @@ impl Renderer {
                 }
                 self.bpm = bpm;
                 self.frames_per_beat = frames_per_beat(self.sample_rate, bpm);
-                self.anchor = self.position;
-                self.anchor_frame = now;
+                let line = if self.origin == now { Transport::through(self.position, now, self.frames_per_beat) } else { Transport { beat: self.position, frame: now, frames_per_beat: self.frames_per_beat } };
+                (self.anchor, self.anchor_frame) = (line.beat, line.frame);
                 if self.playing {
                     self.begin_segment();
                 }

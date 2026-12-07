@@ -560,7 +560,7 @@ impl Reach {
             return None;
         }
         let seconds = |seconds: f64| (EXPORT_SAMPLE_RATE * seconds).round() as usize;
-        let song = (frames_per_beat(EXPORT_SAMPLE_RATE, bpm) * beats(end - start)).round() as usize;
+        let song = Transport::through(beats(start), 0, frames_per_beat(EXPORT_SAMPLE_RATE, bpm)).frame_of(beats(end)) as usize;
         let (hold, longest) = match tail {
             Tail::Cut => (0, 0),
             Tail::Rings => (seconds(EXPORT_TAIL_SECONDS), seconds(EXPORT_LONGEST_TAIL_SECONDS)),
@@ -662,10 +662,7 @@ pub(crate) fn render_span(project: &Project, waves: &[Arc<Wave>], span: (i32, i3
         let mut at = n.min(lead.saturating_sub(rendered - n));
         while at < n && done < most && (done < song || quiet < hold) {
             let take = (n - at).min(if done < song { song - done } else { most - done });
-            let (l, r) = (&mut left[at..at + take], &mut right[at..at + take]);
-            if tail == Tail::Cut {
-                fade_out(l, r, song - done);
-            }
+            let (l, r) = (&left[at..at + take], &right[at..at + take]);
             heard(l, r);
             done += take;
             counted.store(done, Ordering::Relaxed);
@@ -701,17 +698,6 @@ pub fn sent(project: &Project) -> Sent {
         rendered += EXPORT_BLOCK;
     }
     Sent::of(project, renderer.printed())
-}
-
-fn fade_out(left: &mut [f32], right: &mut [f32], to_end: usize) {
-    for (i, (l, r)) in left.iter_mut().zip(right).enumerate() {
-        let remaining = to_end - i;
-        if remaining <= SPLICE {
-            let gain = remaining as f32 / FADE;
-            *l *= gain;
-            *r *= gain;
-        }
-    }
 }
 
 pub fn bounce(name: String, clips: &[Clip], waves: &[Arc<Wave>], bpm: f64, start: i32, end: i32) -> Option<(Wave, f64)> {

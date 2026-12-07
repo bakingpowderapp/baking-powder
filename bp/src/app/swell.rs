@@ -156,7 +156,7 @@ impl App {
             return self.swell_failed(original.name);
         };
         let bpm = self.project.bpm;
-        let cut = Transport { beat: beats(start), frame: 0, frames_per_beat: audio::frames_per_beat(rendered.rate, bpm) }.frame_of(beats(end));
+        let cut = Transport::through(beats(start), 0, audio::frames_per_beat(rendered.rate, bpm)).frame_of(beats(end));
         let swell = turned(rendered, cut);
         let seconds = swell.seconds();
         let clip = self.swell_clip(original.name.clone(), swell, start);

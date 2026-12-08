@@ -868,15 +868,18 @@ impl Runner {
     }
 
     pub fn release(&mut self, sink: &mut impl Sink) {
-        if self.arp.on {
-            self.silence(sink);
-            self.sounding_len = 0;
-        } else {
+        self.silence(sink);
+        self.sounding_len = 0;
+        if !self.heard {
             for &(midi, _) in &self.held[..self.held_len] {
                 self.snapper.note_off(sink, midi);
             }
         }
         self.snapper.release(sink);
+        let passed = std::mem::take(&mut self.passed);
+        for midi in (0..=u8::MAX).filter(|midi| passed & key(*midi) != 0) {
+            sink.note_off(midi);
+        }
         self.held_len = 0;
         self.cues_len = 0;
         self.entered = [UNENTERED; 128];

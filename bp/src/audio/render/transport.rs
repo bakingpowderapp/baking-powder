@@ -96,9 +96,13 @@ impl Renderer {
         }
     }
 
+    pub(super) fn window_open(&self, track: usize) -> bool {
+        self.window(track).is_some_and(|window| window.moved && window.to > self.frame)
+    }
+
     pub(super) fn release_active(&mut self) {
         let now = self.frame;
-        let playing_on: [bool; TRACKS] = std::array::from_fn(|track| self.window(track).is_some_and(|window| window.moved && window.to > now));
+        let playing_on: [bool; TRACKS] = std::array::from_fn(|track| self.window_open(track));
         let (table, count) = (&self.table, self.count);
         self.active.retain(|active| {
             let kept = playing_on.get(active.track).copied().unwrap_or(false);

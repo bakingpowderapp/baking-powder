@@ -305,6 +305,7 @@ impl Renderer {
             }
             Message::Stop => {
                 self.release_active();
+                self.release_tracks();
                 if self.playing {
                     self.tail = Some(Outgoing::on(self.line().transport()));
                     self.rest();
@@ -341,6 +342,14 @@ impl Renderer {
         self.playing = true;
         self.plays = self.plays.wrapping_add(1);
         self.seek(from);
+    }
+
+    fn release_tracks(&self) {
+        for (track, cell) in self.table.tracks.iter().enumerate().take(self.count) {
+            if !self.window_open(track) {
+                release_rows(&cell.rows);
+            }
+        }
     }
 
     pub(super) fn insert_track(&mut self, at: usize, mut rack: Vec<Insert>, strip: Strip) {

@@ -325,24 +325,12 @@ impl Stream {
         if released == 0 {
             return;
         }
-        let (mut kept, mut unstruck) = (opened, 0u128);
+        let mut kept = opened;
         let (clocked, scanned) = (self.clocked, self.scanned);
         for index in opened..self.events.len() {
-            let (at, event) = self.events[index];
-            let spared = match event {
-                Event::On { midi, .. } | Event::Strike { midi, .. } if index < primed && released & note(midi) != 0 => {
-                    unstruck |= note(midi);
-                    true
-                }
-                Event::Off { midi } if index >= primed && at == now && unstruck & note(midi) != 0 => {
-                    unstruck &= !note(midi);
-                    self.onsets.heard &= !note(midi);
-                    true
-                }
-                _ => false,
-            };
+            let spared = index < primed && matches!(self.events[index].1, Event::On { midi, .. } | Event::Strike { midi, .. } if released & note(midi) != 0);
             if spared {
-                self.primed -= usize::from(index < primed);
+                self.primed -= 1;
                 self.clocked -= usize::from(index < clocked);
                 self.scanned -= usize::from(index < scanned);
             } else {

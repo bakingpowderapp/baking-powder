@@ -965,7 +965,7 @@ impl Browser {
             Key::Delete => None,
             Key::Space => Some(' '),
             Key::Char(c) => Some(if shift { c.to_ascii_uppercase() } else { c }),
-            Key::Left | Key::Right | Key::Up | Key::Down => return (false, None),
+            Key::Tab | Key::Left | Key::Right | Key::Up | Key::Down => return (false, None),
         };
         let Some(rename) = &mut self.rename else {
             return (false, None);

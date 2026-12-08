@@ -369,7 +369,7 @@ impl Rack {
                 panel.chosen = 0;
                 (true, None)
             }
-            Key::Char(_) | Key::Space | Key::Left | Key::Right => (false, None),
+            Key::Char(_) | Key::Space | Key::Tab | Key::Left | Key::Right => (false, None),
         }
     }
 

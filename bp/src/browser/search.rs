@@ -197,7 +197,7 @@ impl Browser {
             Key::Return => (self.blur(), None),
             Key::Escape => (self.clear_search(), None),
             Key::Up | Key::Down => self.step_hits(key),
-            Key::Left | Key::Right => (false, None),
+            Key::Left | Key::Right | Key::Tab => (false, None),
             Key::Delete => self.untyped(),
             Key::Space => self.typed(' ', command),
             Key::Char(c) => self.typed(if shift { c.to_ascii_uppercase() } else { c }, command),

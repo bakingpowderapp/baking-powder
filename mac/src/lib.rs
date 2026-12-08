@@ -37,6 +37,7 @@ const NS_CONTROL: u64 = 1 << 18;
 const NS_COMMAND: u64 = 1 << 20;
 const KEY_RETURN: u16 = 36;
 const KEY_ENTER: u16 = 76;
+const KEY_TAB: u16 = 48;
 const KEY_ESCAPE: u16 = 53;
 const KEY_DELETE: u16 = 51;
 const KEY_FORWARD_DELETE: u16 = 117;
@@ -62,6 +63,7 @@ fn key_of(event: id) -> Option<Key> {
     let code: u16 = msg!(event, c"keyCode");
     match code {
         KEY_RETURN | KEY_ENTER => return Some(Key::Return),
+        KEY_TAB => return Some(Key::Tab),
         KEY_ESCAPE => return Some(Key::Escape),
         KEY_DELETE | KEY_FORWARD_DELETE => return Some(Key::Delete),
         KEY_LEFT => return Some(Key::Left),

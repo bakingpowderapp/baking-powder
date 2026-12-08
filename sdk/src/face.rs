@@ -418,7 +418,7 @@ impl Face {
                 entry.text.push(c);
                 true
             }
-            Key::Char(_) | Key::Space | Key::Left | Key::Right | Key::Up | Key::Down => false,
+            Key::Char(_) | Key::Space | Key::Tab | Key::Left | Key::Right | Key::Up | Key::Down => false,
         }
     }
 

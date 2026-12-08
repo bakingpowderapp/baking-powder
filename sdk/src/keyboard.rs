@@ -2,6 +2,7 @@
 pub enum Key {
     Space,
     Return,
+    Tab,
     Escape,
     Delete,
     Left,

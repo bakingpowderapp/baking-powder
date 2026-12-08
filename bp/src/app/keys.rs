@@ -196,6 +196,7 @@ impl App {
     pub(super) fn rename_key(&mut self, key: Key, shift: bool, command: bool) -> bool {
         let typed = match key {
             Key::Return => return self.finish_rename(),
+            Key::Tab => return self.rename_next(shift),
             Key::Escape => {
                 self.rename = None;
                 return true;
@@ -216,6 +217,25 @@ impl App {
                 true
             }
         }
+    }
+
+    fn rename_next(&mut self, back: bool) -> bool {
+        let Some(from) = self.rename.as_ref().map(|rename| rename.track) else {
+            return false;
+        };
+        self.finish_rename();
+        let visible = self.visible_tracks();
+        let next = visible.iter().position(|&track| track == from).and_then(|at| if back { at.checked_sub(1) } else { Some(at + 1) }).and_then(|at| visible.get(at).copied());
+        let Some(next) = next else {
+            return true;
+        };
+        self.select(next);
+        let title = tile_title(self.track_tile(self.track_slot(next)));
+        if title.intersect(self.track_viewport()).h < title.h {
+            self.scroll_to_selected();
+        }
+        self.rename = Some(Rename { track: next, text: String::new() });
+        true
     }
 
     pub(super) fn finish_rename(&mut self) -> bool {
@@ -264,7 +284,7 @@ impl App {
         match key {
             Key::Char(key) => self.lift_key(key),
             Key::Left | Key::Right | Key::Up | Key::Down => self.roll.silence(),
-            Key::Space | Key::Return | Key::Escape | Key::Delete => {}
+            Key::Space | Key::Return | Key::Tab | Key::Escape | Key::Delete => {}
         }
         false
     }

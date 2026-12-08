@@ -224,6 +224,9 @@ impl App {
         let ink = if selected || picked { Tone::Ground } else { Tone::Ink100 };
         if group {
             self.draw_mark_at(inner.x + HEADER_PAD, y + (font::GLYPH_H * TEXT_SCALE - FOLD_MARK_W) / 2, if folded { Mark::Right } else { Mark::Down }, 1, ink);
+            if self.project.members_of(track).into_iter().any(|member| self.curve_exists(Host::Track(member), &Aim::Gain)) {
+                face::draw_dot(&mut self.list, inner.x + face::DOT_INSET, inner.y + face::DOT_INSET);
+            }
         }
         let room = font::glyphs_in(inner.x + inner.w - x, TEXT_SCALE);
         match self.rename.as_ref().filter(|rename| rename.track == track) {

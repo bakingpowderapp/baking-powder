@@ -18,11 +18,11 @@ pub fn blocks_per_beat(bpm: f64) -> f64 {
 }
 
 impl Trace {
-    pub fn start(signal: &Project, waves: &[Arc<Wave>], end: i32) -> Option<Tracing> {
+    pub fn start(signal: &Project, waves: &[Arc<Wave>], known: Analyses, end: i32) -> Option<Tracing> {
         let span = (0, end);
         let expected = Reach::of(signal.bpm, span, Tail::Cut)?.expected();
         let (project, waves) = (signal.clone(), waves.to_vec());
-        Job::spawn("bp-duck", expected, move |counted, stopped| {
+        Job::spawn("bp-duck", expected, move |counted, watch| {
             let mut blocks = Vec::with_capacity(expected / BLOCK);
             let (mut block, mut filled) = (fx::Heard::default(), 0);
             let hear = |left: &[f32], right: &[f32]| {
@@ -38,7 +38,7 @@ impl Trace {
                     }
                 }
             };
-            render_span(&project, &waves, span, Tail::Cut, None, &[], counted, stopped, None, hear, |_, _| {}, |_| {})?;
+            render_span(&project, &waves, &known, span, Tail::Cut, None, &[], counted, watch, None, hear, |_, _| {}, |_| {})?;
             Some(Trace { heard: blocks })
         })
     }

@@ -178,8 +178,72 @@ fn signals(rack: &[Row]) -> impl Iterator<Item = usize> + '_ {
     })
 }
 
-fn kept(track: &Track) -> usize {
-    reversed_rows(&track.rack, &track.automation).last().map_or(0, |last| last + 1)
+fn sources(rack: &[Row]) -> impl Iterator<Item = usize> + '_ {
+    rack.iter().filter_map(|row| match row {
+        Row::Effect(slot) if !slot.bypass => slot.source().map(|(track, _)| track),
+        _ => None,
+    })
+}
+
+fn unbypassed(project: &Project, host: Host, row: usize) -> bool {
+    matches!(project.rack(host).get(row), Some(Row::Effect(slot)) if !slot.bypass)
+}
+
+fn lit(bits: u64, track: usize) -> bool {
+    track < TRACKS && bits & (1 << track) != 0
+}
+
+pub struct Audible {
+    tracks: u64,
+    keys: u64,
+    hushed: u64,
+    sends: [bool; SEND_COUNT],
+}
+
+impl Audible {
+    pub fn of(project: &Project, solo: Option<usize>, solos: &[Option<CoreSolo>]) -> Audible {
+        let count = project.tracks.len().min(TRACKS);
+        let heard = heard(project);
+        let sends: [bool; SEND_COUNT] = std::array::from_fn(|send| solo.is_none_or(|alone| alone == send) && (0..count).any(|track| heard[track] && fed_send(&project.tracks[track], send)));
+        let mastered = |track: usize| solo.is_none() && project.group_of(track).is_none();
+        let sent = |track: usize| (0..SEND_COUNT).any(|send| sends[send] && fed_send(&project.tracks[track], send));
+        let mut queue: Vec<(usize, bool)> = (0..count).filter(|&track| heard[track] && (mastered(track) || sent(track))).map(|track| (track, false)).collect();
+        let returns = project.sends.iter().zip(sends).filter(|(_, fed)| *fed).map(|(ret, _)| &ret.rack[..]);
+        queue.extend(returns.chain(std::iter::once(&project.master.rack[..])).flat_map(sources).map(|track| (track, true)));
+        let (mut tracks, mut keys) = (0u64, 0u64);
+        while let Some((track, keyed)) = queue.pop() {
+            if track >= count {
+                continue;
+            }
+            let (fresh, freshly_keyed) = (!lit(tracks, track), keyed && !lit(keys, track));
+            tracks |= 1 << track;
+            if keyed {
+                keys |= 1 << track;
+            }
+            if fresh {
+                queue.extend(sources(&project.tracks[track].rack).map(|source| (source, true)));
+                queue.extend(project.members_of(track).into_iter().filter(|&member| pours(project, &heard, member)).map(|member| (member, false)));
+            }
+            if freshly_keyed {
+                queue.extend(project.members_of(track).into_iter().filter(|&member| !project.tracks[member].mute).map(|member| (member, true)));
+            }
+        }
+        let hushed = (0..count).filter(|&track| solos.get(track).copied().flatten().is_some_and(|alone| !alone.effects)).fold(0, |hushed, track| hushed | 1 << track);
+        Audible { tracks, keys, hushed, sends }
+    }
+
+    pub fn hears(&self, project: &Project, host: Host, row: usize) -> bool {
+        unbypassed(project, host, row)
+            && match host {
+                Host::Track(track) => lit(self.tracks, track) && !lit(self.hushed, track),
+                Host::Send(send) => self.sends.get(send).copied().unwrap_or(false),
+                Host::Master => true,
+            }
+    }
+
+    pub fn keys(&self, project: &Project, host: Host, row: usize) -> bool {
+        unbypassed(project, host, row) && host.track().is_some_and(|track| lit(self.keys, track))
+    }
 }
 
 pub(super) fn feeders(project: &Project, track: usize, keep: usize) -> Vec<usize> {
@@ -200,11 +264,10 @@ fn settle_last(rack: &mut [Row]) -> Option<&'static str> {
     None
 }
 
-fn cut(ret: &mut Return) {
-    let kept = reversed_rows(&ret.rack, &ret.automation).last().map_or(0, |last| last + 1);
-    ret.rack.truncate(kept);
+fn cut(ret: &mut Return, keep: usize) {
+    ret.rack.truncate(keep);
     if let Some(band) = settle_last(&mut ret.rack) {
-        let last = kept - 1;
+        let last = keep - 1;
         remove_levels(&mut ret.automation, |aim| reversing(aim, last, band));
     }
 }
@@ -215,8 +278,7 @@ fn unvolumed(ret: &Return) -> Return {
     flat
 }
 
-fn trim(track: &mut Track) {
-    let keep = kept(track);
+fn trim(track: &mut Track, keep: usize) {
     track.rack.truncate(keep);
     if let Some(band) = settle_last(&mut track.rack) {
         let last = keep - 1;
@@ -233,13 +295,13 @@ pub(super) fn remove_levels(automation: &mut Automation, output: impl Fn(&Aim) -
     automation.curves.retain(|curve| !output(&curve.aim));
 }
 
-fn reduce(track: &Track, role: Role, returns: &[bool; SEND_COUNT]) -> Track {
+fn reduce(track: &Track, role: Role, keep: usize, returns: &[bool; SEND_COUNT]) -> Track {
     match role {
         Role::Blank => Track { audio: track.audio, group: track.group, inside: track.inside, solo: track.solo, mute: track.mute, ..Track::audio() },
         Role::Host => {
             let mut reduced = Track { name: String::new(), gain: 1.0, delay_ms: 0.0, sends: [0.0; SEND_COUNT], folded: false, ..track.clone() };
             remove_levels(&mut reduced.automation, |aim| matches!(aim, Aim::Send(_)));
-            trim(&mut reduced);
+            trim(&mut reduced, keep);
             reduced
         }
         Role::Whole => {
@@ -257,12 +319,14 @@ pub fn unforeseen<'a>(project: &'a Project, recipe: Option<&'a Recipe>) -> impl 
     })
 }
 
-pub fn recipe(project: &Project, solo: Option<usize>, waves: &[Arc<Wave>], hosted: impl Fn(Host) -> bool) -> Option<Recipe> {
+pub fn recipe(project: &Project, solo: Option<usize>, waves: &[Arc<Wave>], hosted: impl Fn(Host, usize) -> bool) -> Option<Recipe> {
     let count = project.tracks.len();
-    let rows: Vec<(Host, usize)> = hosts(count).filter(|&host| hosted(host)).flat_map(|host| reversed_rows(project.rack(host), project.automation(host)).map(move |row| (host, row))).collect();
+    let hosted = &hosted;
+    let rows: Vec<(Host, usize)> = hosts(count).flat_map(|host| reversed_rows(project.rack(host), project.automation(host)).filter(move |&row| hosted(host, row)).map(move |row| (host, row))).collect();
     if rows.is_empty() {
         return None;
     }
+    let keep = |host: Host| rows.iter().filter(|(at, _)| *at == host).map(|(_, row)| row + 1).max().unwrap_or(0);
     let deep = rows.iter().any(|(host, _)| host.track().is_none());
     let master = rows.iter().any(|(host, _)| *host == Host::Master);
     let returns: [bool; SEND_COUNT] = std::array::from_fn(|send| master || rows.iter().any(|(host, _)| *host == Host::Send(send)));
@@ -273,7 +337,7 @@ pub fn recipe(project: &Project, solo: Option<usize>, waves: &[Arc<Wave>], hoste
             match host.track() {
                 Some(track) => {
                     roles[track] = Role::Host;
-                    queue.extend(feeders(project, track, kept(&project.tracks[track])));
+                    queue.extend(feeders(project, track, keep(host)));
                 }
                 None => queue.extend((0..count).filter(|&track| reaches(project, track, host))),
             }
@@ -288,7 +352,7 @@ pub fn recipe(project: &Project, solo: Option<usize>, waves: &[Arc<Wave>], hoste
     }
     let heard = heard(project);
     let mut reduced = Project::new();
-    reduced.tracks = project.tracks.iter().enumerate().map(|(track, original)| reduce(original, roles[track], &returns)).collect();
+    reduced.tracks = project.tracks.iter().enumerate().map(|(track, original)| reduce(original, roles[track], keep(Host::Track(track)), &returns)).collect();
     reduced.bpm = project.bpm;
     if reduced.tracks.iter().flat_map(|track| &track.rack).any(|row| matches!(row, Row::Midi(midi) if midi.force_key)) {
         (reduced.root, reduced.scale) = (project.root, project.scale);
@@ -296,10 +360,10 @@ pub fn recipe(project: &Project, solo: Option<usize>, waves: &[Arc<Wave>], hoste
     if deep {
         reduced.master = unvolumed(&project.master);
         reduced.sends = std::array::from_fn(|send| if master { project.sends[send].clone() } else { unvolumed(&project.sends[send]) });
-        cut(&mut reduced.master);
+        cut(&mut reduced.master, keep(Host::Master));
         if !master {
-            for send in &mut reduced.sends {
-                cut(send);
+            for (index, send) in reduced.sends.iter_mut().enumerate() {
+                cut(send, keep(Host::Send(index)));
             }
         }
     }
@@ -397,7 +461,7 @@ fn helpers() -> usize {
     std::thread::available_parallelism().map_or(0, |cores| (cores.get() / 2).saturating_sub(1))
 }
 
-fn render(recipe: &Recipe, sample_rate: f64, seen: (f64, f64), progress: &Progress, memo: &mut Option<Memo>, mut preempted: impl FnMut() -> bool) -> Option<Vec<Rendered>> {
+fn render(recipe: &Recipe, sample_rate: f64, seen: (f64, f64), known: &Analyses, mut report: impl FnMut(usize, usize), memo: &mut Option<Memo>, mut preempted: impl FnMut() -> bool) -> Option<Vec<Rendered>> {
     let project = &recipe.project;
     let (from, until) = seen;
     let frames_per_beat = frames_per_beat(sample_rate, project.bpm);
@@ -411,7 +475,7 @@ fn render(recipe: &Recipe, sample_rate: f64, seen: (f64, f64), progress: &Progre
     let recalled: Vec<bool> = (0..rounds.len()).map(|round| memo.as_ref().is_some_and(|memo| memo.recalls(sample_rate, seen, recipe, &rounds, &keys[round], round))).collect();
     let work = total.div_ceil(BLOCK) * recalled.iter().filter(|&&hit| !hit).count();
     let mut worked = 0;
-    progress.report(worked, work);
+    report(worked, work);
     let mut rendered: Vec<Rendered> = Vec::with_capacity(recipe.rows.len());
     let mut captures: Vec<Vec<Arc<Capture>>> = Vec::with_capacity(rounds.len());
     for (round, rows) in rounds.iter().enumerate() {
@@ -421,6 +485,7 @@ fn render(recipe: &Recipe, sample_rate: f64, seen: (f64, f64), progress: &Progre
                 let (mut audio, mut renderer) = Audio::open(sample_rate, BLOCK, Seer::Blind);
                 renderer.patient();
                 renderer.start_workers(helpers(), || None);
+                audio.adopt(known);
                 audio.sync(project, recipe.solo, &[], &recipe.waves);
                 audio.play(from);
                 renderer.drain();
@@ -441,7 +506,7 @@ fn render(recipe: &Recipe, sample_rate: f64, seen: (f64, f64), progress: &Progre
                     renderer.render(&mut l[..n], &mut r[..n]);
                     done += n;
                     worked += 1;
-                    progress.report(worked, work);
+                    report(worked, work);
                 }
                 rows.iter().map(|&(host, index)| Arc::new(renderer.take_capture(host, index).unwrap_or_else(|| Capture::new(0)))).collect()
             }
@@ -526,6 +591,16 @@ impl Progress {
         self.0.store(0, Ordering::Relaxed);
     }
 
+    fn counts(&self) -> (usize, usize) {
+        let word = self.0.load(Ordering::Relaxed);
+        ((word >> 32) as usize, (word as u32) as usize)
+    }
+
+    pub(super) fn frames(&self) -> (usize, usize) {
+        let (done, work) = self.counts();
+        (done * BLOCK, work * BLOCK)
+    }
+
     pub fn fraction(&self) -> Option<f32> {
         let word = self.0.load(Ordering::Relaxed);
         let (done, work) = ((word >> 32) as u32, word as u32);
@@ -541,7 +616,7 @@ pub struct Job {
 
 pub enum Seer {
     Blind,
-    Inline { seen: (f64, f64) },
+    Inline { seen: (f64, f64), watch: Watch, known: Analyses },
     Thread { jobs: Sender<Job>, results: Receiver<(u64, Vec<Rendered>)>, generation: u64, progress: Arc<Progress> },
 }
 
@@ -559,10 +634,14 @@ impl Seer {
         !matches!(self, Seer::Blind)
     }
 
+    pub(super) fn inline(&self) -> bool {
+        matches!(self, Seer::Inline { .. })
+    }
+
     pub(super) fn sibling(&self) -> Seer {
         match self {
             Seer::Blind => Seer::Blind,
-            Seer::Inline { seen } => Seer::Inline { seen: *seen },
+            Seer::Inline { seen, watch, known } => Seer::Inline { seen: *seen, watch: watch.clone(), known: known.clone() },
             Seer::Thread { .. } => Seer::spawn(),
         }
     }
@@ -570,7 +649,13 @@ impl Seer {
     pub fn dispatch(&mut self, recipe: Option<Recipe>, sample_rate: f64) -> Vec<Rendered> {
         match self {
             Seer::Blind => Vec::new(),
-            Seer::Inline { seen } => recipe.and_then(|recipe| render(&recipe, sample_rate, *seen, &Progress::default(), &mut None, || false)).unwrap_or_default(),
+            Seer::Inline { seen, watch, known } => recipe
+                .filter(|_| !watch.stopped())
+                .and_then(|recipe| {
+                    let (before, _) = watch.warmed.counts();
+                    render(&recipe, sample_rate, *seen, known, |done, work| watch.warmed.report(before + done, before + work), &mut None, || watch.stopped())
+                })
+                .unwrap_or_default(),
             Seer::Thread { jobs, generation, .. } => {
                 *generation += 1;
                 let _ = jobs.send(Job { generation: *generation, sample_rate, recipe });
@@ -609,7 +694,7 @@ fn serve(queue: &Receiver<Job>, results: &Sender<(u64, Vec<Rendered>)>, progress
         }
         let mut preempting = None;
         let rendered = job.recipe.as_ref().and_then(|recipe| {
-            render(recipe, job.sample_rate, (0.0, 0.0), progress, &mut memo, || match queue.try_recv() {
+            render(recipe, job.sample_rate, (0.0, 0.0), &Analyses::default(), |done, work| progress.report(done, work), &mut memo, || match queue.try_recv() {
                 Ok(newer) => {
                     preempting = Some(newer);
                     true

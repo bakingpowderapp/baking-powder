@@ -157,6 +157,34 @@ fn unprocessed(group: &mut Track) {
     group.automation = Automation::NONE;
 }
 
+fn signals(track: &Track) -> impl Iterator<Item = usize> + '_ {
+    track.rack.iter().filter_map(|row| match row {
+        Row::Effect(slot) => slot.source().map(|(source, _)| source),
+        _ => None,
+    })
+}
+
+fn needed(project: &Project, head: usize) -> u64 {
+    let count = project.tracks.len();
+    let mut kept = 0u64;
+    let mut queue = vec![head];
+    while let Some(track) = queue.pop() {
+        if track >= count || kept & (1 << track) != 0 {
+            continue;
+        }
+        kept |= 1 << track;
+        let fed = project.fed_by(track);
+        queue.extend((0..count).filter(|&source| fed & (1 << source) != 0));
+        queue.extend(project.members_of(track));
+        queue.extend(signals(&project.tracks[track]));
+    }
+    kept
+}
+
+fn silenced(track: &Track) -> Track {
+    if track.group { Track::group() } else { Track { inside: track.inside, ..Track::audio() } }
+}
+
 pub(super) fn trimmed(wave: Wave, least: usize) -> Wave {
     let floor = wav::quantized(FLATTEN_SILENCE).unsigned_abs();
     let channels = wave.channels.max(1);
@@ -937,10 +965,14 @@ impl App {
             self.stop();
         }
         let name = stem_of(&path);
-        match audio::Export::start(&self.project, &self.pool.waves, span, tail) {
+        match audio::Export::start(&self.project, &self.pool.waves, self.analyses(), span, tail) {
             Some(export) => self.disk.exporting = Some(Exporting { rendering: Rendering::Sound(Bound::File(path), export), name, title: format!("{EXPORTING} · {}", spanned(span.1 - span.0).to_uppercase()), age: 0.0 }),
             None => self.exported(path, false),
         }
+    }
+
+    pub(super) fn analyses(&self) -> audio::Analyses {
+        self.audio.as_ref().map(Audio::analyses).unwrap_or_default()
     }
 
     pub(super) fn bounce_span(&self) -> Option<(i32, i32)> {
@@ -967,7 +999,7 @@ impl App {
             self.stop();
         }
         let (at, joins) = self.bounce_slot();
-        let Some(export) = audio::Export::start(&self.bounced_project(at, joins), &self.pool.waves, (start, end), audio::Tail::Cut) else {
+        let Some(export) = audio::Export::start(&self.bounced_project(at, joins), &self.pool.waves, self.analyses(), (start, end), audio::Tail::Cut) else {
             return false;
         };
         let name = self.pool.fresh_name(&format!("Master {BOUNCE}"));
@@ -1028,7 +1060,7 @@ impl App {
             let flattening = queue.remove(0);
             let project = Self::flattened_project(&unflattened, flattening.head);
             let span = (flattening.start, flattening.start + flattening.song);
-            let Some(export) = audio::Export::start(&project, &self.pool.waves, span, audio::Tail::Rings) else {
+            let Some(export) = audio::Export::start(&project, &self.pool.waves, self.analyses(), span, audio::Tail::Rings) else {
                 continue;
             };
             let name = self.project.tracks[flattening.head].name.clone();
@@ -1042,10 +1074,17 @@ impl App {
 
     pub(super) fn flattened_project(unflattened: &Project, head: usize) -> Project {
         let mut project = unflattened.clone();
+        let needed = needed(unflattened, head);
         project.master = Return::DEFAULT;
+        project.sends = std::array::from_fn(|_| Return::DEFAULT);
         for (index, track) in project.tracks.iter_mut().enumerate() {
+            if needed & (1 << index) == 0 {
+                *track = silenced(track);
+            }
             track.solo = index == head;
             track.sends = [0.0; SEND_COUNT];
+            track.automation.curves.retain(|curve| !matches!(curve.aim, Aim::Send(_)));
+            track.automation.lfos.retain(|lfo| !matches!(lfo.aim, Aim::Send(_)));
         }
         let alone = &mut project.tracks[head];
         alone.mute = false;

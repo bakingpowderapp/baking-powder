@@ -339,6 +339,19 @@ impl Audio {
         sync::beats_of(&mut self.beats, wave)
     }
 
+    pub fn analyses(&self) -> Analyses {
+        Analyses { beats: self.beats.clone(), lids: self.lids.learned() }
+    }
+
+    pub(super) fn adopt(&mut self, known: &Analyses) {
+        for (wave, beats) in &known.beats {
+            if !self.beats.iter().any(|(held, _)| Arc::ptr_eq(held, wave)) {
+                self.beats.push((Arc::clone(wave), Arc::clone(beats)));
+            }
+        }
+        self.lids.learn(&known.lids);
+    }
+
     pub fn preview_gain(&self, gain: f32) {
         self.link.send(Message::PreviewGain { gain });
     }

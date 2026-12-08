@@ -1,7 +1,6 @@
 use super::*;
 use super::files::{Bound, Exporting, Rendering, mix_lanes, spanned, trimmed};
 use crate::arp::Transport;
-use crate::project::Return;
 
 pub(super) const SWELL_DESC: &str = "Renders the clip through its track, keeps only its tail, reversed, rising into where the clip started";
 const SWELL: &str = "SWELL";
@@ -10,34 +9,6 @@ const SWELLED: &str = "swell";
 const SILENT: &str = "SILENT";
 const TICK_EPSILON: f64 = 1e-6;
 const CAP_EPSILON: f64 = 1e-2;
-
-fn signals(track: &Track) -> impl Iterator<Item = usize> + '_ {
-    track.rack.iter().filter_map(|row| match row {
-        Row::Effect(slot) => slot.source().map(|(source, _)| source),
-        _ => None,
-    })
-}
-
-fn needed(project: &Project, head: usize) -> u64 {
-    let count = project.tracks.len();
-    let mut kept = 0u64;
-    let mut queue = vec![head];
-    while let Some(track) = queue.pop() {
-        if track >= count || kept & (1 << track) != 0 {
-            continue;
-        }
-        kept |= 1 << track;
-        let fed = project.fed_by(track);
-        queue.extend((0..count).filter(|&source| fed & (1 << source) != 0));
-        queue.extend(project.members_of(track));
-        queue.extend(signals(&project.tracks[track]));
-    }
-    kept
-}
-
-fn silenced(track: &Track) -> Track {
-    if track.group { Track::group() } else { Track { inside: track.inside, ..Track::audio() } }
-}
 
 fn turned(wave: Wave, cut: i64) -> Wave {
     let wave = trimmed(wave, 0);
@@ -89,7 +60,7 @@ impl App {
         }
         let clip = self.project.tracks[track].clips[index].clone();
         let (start, end) = (clip.start, clip.end());
-        let Some(export) = audio::Export::start(&self.swelled_project(track, clip), &self.pool.waves, (start, end), audio::Tail::Swell) else {
+        let Some(export) = audio::Export::start(&self.swelled_project(track, clip), &self.pool.waves, self.analyses(), (start, end), audio::Tail::Swell) else {
             return false;
         };
         let name = self.project.tracks[track].name.clone();
@@ -103,15 +74,6 @@ impl App {
         let owner = &mut alone.tracks[track];
         owner.clips = vec![clip];
         owner.follows = None;
-        let needed = needed(&alone, track);
-        for (index, other) in alone.tracks.iter_mut().enumerate() {
-            if needed & (1 << index) == 0 {
-                *other = silenced(other);
-            }
-            other.automation.curves.retain(|curve| !matches!(curve.aim, Aim::Send(_)));
-            other.automation.lfos.retain(|lfo| !matches!(lfo.aim, Aim::Send(_)));
-        }
-        alone.sends = std::array::from_fn(|_| Return::DEFAULT);
         Self::flattened_project(&alone, track)
     }
 

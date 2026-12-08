@@ -528,7 +528,8 @@ impl Audio {
             return;
         }
         let soloed = project.tracks.iter().any(|track| track.solo);
-        let recipe = vision::recipe(project, solo, waves, |_| true);
+        let audible = self.seer.inline().then(|| vision::Audible::of(project, solo, solos));
+        let recipe = vision::recipe(project, solo, waves, |host, row| audible.as_ref().is_none_or(|audible| audible.hears(project, host, row)));
         if recipe != self.recipe || (twins_changed && !soloed) {
             for (host, index) in vision::unforeseen(project, recipe.as_ref()) {
                 self.link.send(Message::Forget { host, index });
@@ -539,7 +540,8 @@ impl Audio {
             self.deliver(rendered);
         }
         let twinned = |host: Host| host.track().and_then(|track| self.tracks.get(track)).is_some_and(|mirror| mirror.twinned);
-        let twin_recipe = (soloed && self.tracks.iter().any(|mirror| mirror.twinned)).then(|| vision::recipe(&unsoloed(project), solo, waves, twinned)).flatten();
+        let keyed = |host: Host, row: usize| twinned(host) && audible.as_ref().is_none_or(|audible| audible.keys(project, host, row));
+        let twin_recipe = (soloed && self.tracks.iter().any(|mirror| mirror.twinned)).then(|| vision::recipe(&unsoloed(project), solo, waves, keyed)).flatten();
         if twin_recipe != self.twin_recipe || (twins_changed && soloed) {
             self.twin_recipe = twin_recipe;
             let rendered = self.twin_seer.dispatch(self.twin_recipe.clone(), self.link.sample_rate);

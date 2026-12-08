@@ -247,7 +247,7 @@ impl App {
             Ok(walk) => walk,
             Err(reply) => return call.answer(reply),
         };
-        match audio::Job::spawn("bp-library", 0, move |_, stopped| Some(walk(stopped))) {
+        match audio::Job::spawn("bp-library", 0, move |_, watch| Some(walk(&watch.stopped))) {
             Some(walk) => {
                 call.release();
                 self.agent.browsing.push(Browsing { call, walk });
@@ -290,7 +290,7 @@ impl App {
             return call.answer(mcp::Reply::refused(format!("Already listening to beats {} to {}; ask again once it answers", hearing.asked.span.0, hearing.asked.span.1)));
         }
         let solos: Vec<Option<CoreSolo>> = (0..project.tracks.len()).map(|track| asked.core.filter(|_| asked.track == Some(track))).collect();
-        match start_listen(&project, against, &self.pool.waves, asked.ticks, asked.hosts.clone(), (asked.alone, solos), (kept.as_ref().map(|(_, difference)| *difference), preview)) {
+        match start_listen(&project, against, &self.pool.waves, self.analyses(), asked.ticks, asked.hosts.clone(), (asked.alone, solos), (kept.as_ref().map(|(_, difference)| *difference), preview)) {
             Some(listen) => {
                 if let Some((path, _)) = &kept
                     && let Err(text) = mcp::housed(self, path)
@@ -1126,12 +1126,12 @@ impl Nulled {
     }
 }
 
-fn start_listen(project: &Project, against: Option<Project>, waves: &[Arc<Wave>], span: (i32, i32), hosts: Vec<crate::project::Host>, (alone, solos): (Option<usize>, Vec<Option<CoreSolo>>), (keep, preview): (Option<bool>, bool)) -> Option<Listen> {
+fn start_listen(project: &Project, against: Option<Project>, waves: &[Arc<Wave>], known: audio::Analyses, span: (i32, i32), hosts: Vec<crate::project::Host>, (alone, solos): (Option<usize>, Vec<Option<CoreSolo>>), (keep, preview): (Option<bool>, bool)) -> Option<Listen> {
     let expected = audio::Reach::of(project.bpm, span, Tail::Cut)?.expected();
     let bar = (frames_per_beat(EXPORT_SAMPLE_RATE, project.bpm) * f64::from(BEATS_PER_BAR)).round() as usize;
     let hop = ((EXPORT_SAMPLE_RATE * HOP_SECONDS).round() as usize).max(1);
     let (project, waves) = (project.clone(), waves.to_vec());
-    audio::Job::spawn("bp-listen", expected, move |counted, stopped| {
+    audio::Job::spawn("bp-listen", expected, move |counted, watch| {
         let mut nulled = match &against {
             Some(reference) => {
                 let (mut left, mut right) = (Vec::new(), Vec::new());
@@ -1139,7 +1139,7 @@ fn start_listen(project: &Project, against: Option<Project>, waves: &[Arc<Wave>]
                     left.extend_from_slice(l);
                     right.extend_from_slice(r);
                 };
-                render_span(reference, &waves, span, Tail::Cut, alone, &solos, &AtomicUsize::new(0), stopped, None, held, |_, _| {}, |_| {})?;
+                render_span(reference, &waves, &known, span, Tail::Cut, alone, &solos, &AtomicUsize::new(0), watch, None, held, |_, _| {}, |_| {})?;
                 Some(Nulled { ear: Ear::sparse(EXPORT_SAMPLE_RATE, bar), left, right, at: 0 })
             }
             None => None,
@@ -1166,7 +1166,7 @@ fn start_listen(project: &Project, against: Option<Project>, waves: &[Arc<Wave>]
                 current.iter_mut().for_each(|rows| *rows = [0.0; RACK_ROWS]);
             }
         };
-        render_span(&project, &waves, span, Tail::Cut, alone, &solos, counted, stopped, Some(bar), hear, gauged, |audio| {
+        render_span(&project, &waves, &known, span, Tail::Cut, alone, &solos, counted, watch, Some(bar), hear, gauged, |audio| {
             over = audio.master_peak();
             tracks = audio.heard_tracks();
             returns = audio.heard_returns();

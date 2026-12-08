@@ -192,6 +192,9 @@ struct Known {
     used: bool,
 }
 
+#[derive(Clone, Default)]
+pub(super) struct Learned(Vec<(Ask, Option<Arc<Lid>>)>);
+
 struct Held {
     place: (usize, usize),
     wave: Arc<Wave>,
@@ -264,6 +267,18 @@ impl Lids {
         let lid = Lid::of(&ask, &mut |_| false).flatten().map(Arc::new);
         self.known.push(Known { ask, lid: lid.clone(), used: true });
         Found::Ready(lid)
+    }
+
+    pub(super) fn learned(&self) -> Learned {
+        Learned(self.known.iter().map(|known| (known.ask.clone(), known.lid.clone())).collect())
+    }
+
+    pub(super) fn learn(&mut self, learned: &Learned) {
+        for (ask, lid) in &learned.0 {
+            if !self.known.iter().any(|known| known.ask == *ask) {
+                self.known.push(Known { ask: ask.clone(), lid: lid.clone(), used: false });
+            }
+        }
     }
 
     pub(super) fn done(&self, place: (usize, usize), ceiling: Ceiling) -> Option<f32> {

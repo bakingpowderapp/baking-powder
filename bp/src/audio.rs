@@ -30,7 +30,7 @@ use render::*;
 pub use control::Audio;
 pub use engine::{Demote, Workers};
 pub use render::Renderer;
-use vision::{Capture, Recipe, Rendered, Vision};
+use vision::{Capture, Progress, Recipe, Rendered, Vision};
 pub use vision::Seer;
 
 const RECLAIM: usize = 8192;
@@ -578,38 +578,57 @@ impl Reach {
     }
 }
 
+#[derive(Clone, Default)]
+pub struct Watch {
+    pub(crate) stopped: Arc<AtomicBool>,
+    warmed: Arc<Progress>,
+}
+
+impl Watch {
+    pub(crate) fn stopped(&self) -> bool {
+        self.stopped.load(Ordering::Relaxed)
+    }
+}
+
+#[derive(Clone, Default)]
+pub struct Analyses {
+    beats: Vec<(Arc<Wave>, Arc<Beats>)>,
+    lids: lid::Learned,
+}
+
 pub struct Job<T> {
     counted: Arc<AtomicUsize>,
     expected: usize,
-    stopped: Arc<AtomicBool>,
+    watch: Watch,
     thread: Option<JoinHandle<Option<T>>>,
 }
 
 pub type Export = Job<Vec<u8>>;
 
 impl Export {
-    pub fn start(project: &Project, waves: &[Arc<Wave>], span: (i32, i32), tail: Tail) -> Option<Export> {
+    pub fn start(project: &Project, waves: &[Arc<Wave>], known: Analyses, span: (i32, i32), tail: Tail) -> Option<Export> {
         let expected = Reach::of(project.bpm, span, tail)?.expected();
         let (project, waves) = (project.clone(), waves.to_vec());
-        Job::spawn("bp-export", expected, move |counted, stopped| {
+        Job::spawn("bp-export", expected, move |counted, watch| {
             let mut file = Wav::new(expected);
-            render_span(&project, &waves, span, tail, None, &[], counted, stopped, None, |left, right| file.append(left, right), |_, _| {}, |_| {})?;
+            render_span(&project, &waves, &known, span, tail, None, &[], counted, watch, None, |left, right| file.append(left, right), |_, _| {}, |_| {})?;
             Some(file.finish())
         })
     }
 }
 
 impl<T: Send + 'static> Job<T> {
-    pub(crate) fn spawn(name: &str, expected: usize, work: impl FnOnce(&AtomicUsize, &AtomicBool) -> Option<T> + Send + 'static) -> Option<Job<T>> {
+    pub(crate) fn spawn(name: &str, expected: usize, work: impl FnOnce(&AtomicUsize, &Watch) -> Option<T> + Send + 'static) -> Option<Job<T>> {
         let counted = Arc::new(AtomicUsize::new(0));
-        let stopped = Arc::new(AtomicBool::new(false));
-        let (counting, stopping) = (Arc::clone(&counted), Arc::clone(&stopped));
-        let thread = std::thread::Builder::new().name(String::from(name)).spawn(move || work(&counting, &stopping)).ok()?;
-        Some(Job { counted, expected, stopped, thread: Some(thread) })
+        let watch = Watch::default();
+        let (counting, watching) = (Arc::clone(&counted), watch.clone());
+        let thread = std::thread::Builder::new().name(String::from(name)).spawn(move || work(&counting, &watching)).ok()?;
+        Some(Job { counted, expected, watch, thread: Some(thread) })
     }
 
     pub fn progress(&self) -> f32 {
-        (self.counted.load(Ordering::Relaxed) as f32 / self.expected.max(1) as f32).min(1.0)
+        let (warmed, warming) = self.watch.warmed.frames();
+        ((warmed + self.counted.load(Ordering::Relaxed)) as f32 / (warming + self.expected).max(1) as f32).min(1.0)
     }
 
     pub fn finished(&self) -> bool {
@@ -617,7 +636,7 @@ impl<T: Send + 'static> Job<T> {
     }
 
     pub fn cancel(&self) {
-        self.stopped.store(true, Ordering::Relaxed);
+        self.watch.stopped.store(true, Ordering::Relaxed);
     }
 
     pub fn take(&mut self) -> Option<T> {
@@ -625,15 +644,17 @@ impl<T: Send + 'static> Job<T> {
     }
 }
 
-pub(crate) fn render_span(project: &Project, waves: &[Arc<Wave>], span: (i32, i32), tail: Tail, solo: Option<usize>, solos: &[Option<CoreSolo>], counted: &AtomicUsize, stopped: &AtomicBool, measuring: Option<usize>, mut heard: impl FnMut(&[f32], &[f32]), mut gauged: impl FnMut(&Audio, usize), finished: impl FnOnce(&Audio)) -> Option<()> {
+pub(crate) fn render_span(project: &Project, waves: &[Arc<Wave>], known: &Analyses, span: (i32, i32), tail: Tail, solo: Option<usize>, solos: &[Option<CoreSolo>], counted: &AtomicUsize, watch: &Watch, measuring: Option<usize>, mut heard: impl FnMut(&[f32], &[f32]), mut gauged: impl FnMut(&Audio, usize), finished: impl FnOnce(&Audio)) -> Option<()> {
     let Reach { song, hold, most } = Reach::of(project.bpm, span, tail)?;
-    let seen = match tail {
-        Tail::Swell => (beats(span.0), beats(span.1) + EXPORT_SWELL_TAIL_SECONDS * project.bpm / 60.0),
-        Tail::Cut | Tail::Rings => (0.0, 0.0),
+    let until = match tail {
+        Tail::Swell => beats(span.1) + EXPORT_SWELL_TAIL_SECONDS * project.bpm / 60.0,
+        Tail::Cut | Tail::Rings => 0.0,
     };
-    let (mut audio, mut renderer) = Audio::open(EXPORT_SAMPLE_RATE, EXPORT_BLOCK, Seer::Inline { seen });
+    let seer = Seer::Inline { seen: (beats(span.0), until), watch: watch.clone(), known: known.clone() };
+    let (mut audio, mut renderer) = Audio::open(EXPORT_SAMPLE_RATE, EXPORT_BLOCK, seer);
     renderer.patient();
     renderer.start_workers(std::thread::available_parallelism().map_or(0, |cores| cores.get().saturating_sub(EXPORT_SPARED_CORES)), || None);
+    audio.adopt(known);
     audio.sync(project, solo, solos, waves);
     let timing = audio.timing();
     let shifts: Vec<(isize, isize)> = (0..timing.tracks.len()).map(|track| shift(timing, project, track)).collect();
@@ -653,7 +674,7 @@ pub(crate) fn render_span(project: &Project, waves: &[Arc<Wave>], span: (i32, i3
     let (mut left, mut right) = (vec![0.0; EXPORT_BLOCK], vec![0.0; EXPORT_BLOCK]);
     let (mut rendered, mut done, mut quiet) = (0, 0, 0);
     while done < most && (done < song || quiet < hold) {
-        if stopped.load(Ordering::Relaxed) {
+        if watch.stopped() {
             return None;
         }
         if rendered == early + song {

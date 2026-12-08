@@ -149,7 +149,7 @@ impl App {
                 }
                 let kept = old.iter().position(|signal| signal.renders(&recipe, end, &waves)).map(|at| old.swap_remove(at));
                 let last = shown.iter().find(|(user, _)| *user == (track, row)).map(|(_, trace)| Arc::clone(trace));
-                let sought = kept.map_or_else(|| Trace::start(&recipe, &waves, end).map_or(Sought::Found(None), Sought::Rendering), |signal| signal.sought);
+                let sought = kept.map_or_else(|| Trace::start(&recipe, &waves, self.analyses(), end).map_or(Sought::Found(None), Sought::Rendering), |signal| signal.sought);
                 signals.push(Signal { recipe, end, waves, users: vec![(track, row)], sought, last });
             }
         }
@@ -270,7 +270,7 @@ impl App {
             self.land_duck(host, row, &trace);
             return;
         }
-        let Some(tracing) = Trace::start(&recipe, &waves, end) else {
+        let Some(tracing) = Trace::start(&recipe, &waves, self.analyses(), end) else {
             return;
         };
         if self.playing {

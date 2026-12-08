@@ -636,6 +636,9 @@ pub(crate) fn fade_to_json(fade: Fade) -> Json {
     fields.push("fromSeconds", Json::Number(fade.from));
     fields.push("toSeconds", Json::Number(fade.to));
     fields.number("bend", single(fade.bend), 0.0);
+    if fade.floor > 0.0 {
+        fields.push("floorDb", Json::Number(fade.floor_db()));
+    }
     fields.into_json()
 }
 
@@ -664,7 +667,7 @@ fn fade_from_json(json: &Json, slope: Slope) -> Option<Fade> {
         Slope::Rise => (from.min(to), to),
         Slope::Fall => (from, to.max(from)),
     };
-    Some(Fade { from, to, bend: at("bend").unwrap_or(0.0).clamp(-1.0, 1.0) as f32 })
+    Some(Fade { from, to, bend: at("bend").unwrap_or(0.0).clamp(-1.0, 1.0) as f32, floor: at("floorDb").map_or(0.0, Fade::floor_of) })
 }
 
 fn stretch_from_json(json: &Json) -> Option<(f64, f64, Option<f64>)> {

@@ -19,11 +19,11 @@ const ALL_DESC: &str = "Gives this clip's fades, spans, ceilings, PTCH and FIN t
 const ALIKE_SECONDS: f64 = 1.0;
 const ALIKE_LENGTHS: f64 = 4.0;
 pub(super) const ALL: &str = "ALL";
-const IN_START_DESC: &str = "Drag across: silent up to here; SHIFT-press returns it to the start";
+const IN_START_DESC: &str = "Drag across: the floor level up to here, up and down sets it; SHIFT-press returns it to the start and silence";
 const IN_END_DESC: &str = "Drag across: the level rises from the lower node to here; SHIFT-press removes the fade";
 const IN_BEND_DESC: &str = "Up lifts the level sooner, down holds it back longer; SHIFT-press straightens it";
 const OUT_START_DESC: &str = "Drag across: the level falls from here to the lower node; SHIFT-press removes the fade";
-const OUT_END_DESC: &str = "Drag across: silent from here on; SHIFT-press returns it to the end";
+const OUT_END_DESC: &str = "Drag across: the floor level from here on, up and down sets it; SHIFT-press returns it to the end and silence";
 const OUT_BEND_DESC: &str = "Up holds the level longer, down drops it sooner; SHIFT-press straightens it";
 const FADE_SELECT_DESC: &str = "Drag across to select, SHIFT-drag to box a ceiling; the fade's middle node bends it";
 const CEILING_DESC: &str = "Drag sets how loud it may play; SHIFT-press or Delete removes it";
@@ -79,7 +79,7 @@ pub(super) enum Picked {
 
 #[derive(Clone, Copy)]
 pub(super) enum FadeDrag {
-    Node { slope: Slope, part: FadePart, origin_x: i32, armed: bool },
+    Node { slope: Slope, part: FadePart, origin: (i32, i32), armed: bool, lifted: bool, floor: f64 },
     Bend { slope: Slope, at: f64, level: f64, y: i32 },
 }
 
@@ -418,11 +418,12 @@ impl App {
     pub(super) fn fade_node(&self, shown: &ShownWave, slope: Slope, part: FadePart) -> Rect {
         let body = self.wave_body();
         let seconds = shown.fade_seconds(slope, part);
-        let y = match part {
-            FadePart::Top => body.y + FADE_INSET,
-            FadePart::Middle => body.y + FADE_INSET + ((1.0 - shown.fades.of(slope).map_or(0.5, |fade| fade.gain(slope, seconds))) * f64::from(fade_depth(body))).round() as i32,
-            FadePart::Bottom => body.y + FADE_INSET + fade_depth(body),
+        let level = match part {
+            FadePart::Top => 1.0,
+            FadePart::Middle => shown.fades.of(slope).map_or(0.5, |fade| fade.gain(slope, seconds)),
+            FadePart::Bottom => shown.fades.of(slope).map_or(0.0, |fade| fade.floor),
         };
+        let y = body.y + FADE_INSET + ((1.0 - level) * f64::from(fade_depth(body))).round() as i32;
         let (left, x) = (body.x + FADE_INSET, body.x + shown.x_at(seconds.min(shown.wave.seconds()) * shown.wave.rate) - AUTO_NODE / 2);
         Rect::new(x.clamp(left, (body.x + body.w - FADE_INSET - AUTO_NODE).max(left)), y, AUTO_NODE, AUTO_NODE)
     }
@@ -433,7 +434,7 @@ impl App {
         let reached = |node: &Rect| Rect::new(node.x - AUTO_GRAB, node.y - AUTO_GRAB, node.w + 2 * AUTO_GRAB, node.h + 2 * AUTO_GRAB).intersect(body).contains(x, y);
         let middle = |node: &Rect| node.x + AUTO_NODE / 2;
         let other_half = |slope: Slope, node: &Rect| (slope == Slope::Fall) != (x > middle(node));
-        let nearest = nodes.into_iter().filter(|(_, _, node)| reached(node)).min_by_key(|(slope, _, node)| ((x - middle(node)).abs(), other_half(*slope, node)));
+        let nearest = nodes.into_iter().filter(|(_, _, node)| reached(node)).min_by_key(|(slope, _, node)| ((x - middle(node)).abs(), other_half(*slope, node), (y - node.y - AUTO_NODE / 2).abs()));
         let bending = || shown.bent().map(|slope| (slope, self.fade_node(shown, slope, FadePart::Middle))).filter(|(_, node)| reached(node)).min_by_key(|(_, node)| (x - middle(node)).abs()).map(|(slope, _)| (slope, FadePart::Middle));
         nearest.map(|(slope, part, _)| (slope, part)).or_else(bending)
     }
@@ -463,7 +464,10 @@ impl App {
                 let at = shown.fade_seconds(slope, part);
                 FadeDrag::Bend { slope, at, level: fade.gain(slope, at), y }
             }
-            FadePart::Top | FadePart::Bottom => FadeDrag::Node { slope, part, origin_x: x, armed: false },
+            FadePart::Top | FadePart::Bottom => {
+                let floor = self.shown_wave().and_then(|shown| shown.fades.of(slope)).map_or(0.0, |fade| fade.floor);
+                FadeDrag::Node { slope, part, origin: (x, y), armed: false, lifted: false, floor }
+            }
         };
         self.drag = Some(Drag::Fade(drag));
         true
@@ -478,8 +482,8 @@ impl App {
         let fade = match (part, slope) {
             (FadePart::Top, _) => None,
             (FadePart::Middle, _) => shown.fades.of(slope).map(|fade| Fade { bend: 0.0, ..fade }),
-            (FadePart::Bottom, Slope::Rise) => reaching.map(|rise| Fade { from: rest, ..rise }),
-            (FadePart::Bottom, Slope::Fall) => reaching.map(|fall| Fade { to: rest, ..fall }),
+            (FadePart::Bottom, Slope::Rise) => reaching.map(|rise| Fade { from: rest, floor: 0.0, ..rise }),
+            (FadePart::Bottom, Slope::Fall) => reaching.map(|fall| Fade { to: rest, floor: 0.0, ..fall }),
         };
         self.set_fade(slope, fade)
     }
@@ -514,8 +518,9 @@ impl App {
         };
         let body = self.wave_body();
         match drag {
-            FadeDrag::Node { slope, part, origin_x, armed } => {
-                let arming = !armed && (x - origin_x).abs() >= DRAG_ARM_PX;
+            FadeDrag::Node { slope, part, origin, armed, lifted, floor } => {
+                let arming = !armed && (x - origin.0).abs() >= DRAG_ARM_PX;
+                let lifting = !lifted && part == FadePart::Bottom && (y - origin.1).abs() >= DRAG_ARM_PX;
                 let stacked = self.fade_node(&shown, Slope::Rise, part) == self.fade_node(&shown, Slope::Fall, part);
                 let seconds = shown.seconds_at_x(x - body.x);
                 let slope = if !(arming && stacked) {
@@ -527,25 +532,26 @@ impl App {
                 } else {
                     slope
                 };
-                let armed = armed || arming;
-                self.drag = Some(Drag::Fade(FadeDrag::Node { slope, part, origin_x, armed }));
-                if !armed {
+                let (armed, lifted) = (armed || arming, lifted || lifting);
+                self.drag = Some(Drag::Fade(FadeDrag::Node { slope, part, origin, armed, lifted, floor }));
+                if !armed && !lifted {
                     return false;
                 }
                 let rest = shown.fade_rest(slope);
-                let held = shown.reaching(slope, shown.fades.of(slope)).unwrap_or(Fade { from: rest, to: rest, bend: 0.0 });
-                let moved = match (slope, part) {
-                    (Slope::Rise, FadePart::Bottom) | (Slope::Fall, FadePart::Top) => Fade { from: seconds.min(held.to), ..held },
-                    (Slope::Rise, FadePart::Top) | (Slope::Fall, FadePart::Bottom) => Fade { to: seconds.max(held.from), ..held },
-                    (_, FadePart::Middle) => held,
+                let held = shown.reaching(slope, shown.fades.of(slope)).unwrap_or(Fade { from: rest, to: rest, bend: 0.0, floor: 0.0 });
+                let timed = match (armed, slope, part) {
+                    (false, _, _) | (_, _, FadePart::Middle) => held,
+                    (true, Slope::Rise, FadePart::Bottom) | (true, Slope::Fall, FadePart::Top) => Fade { from: seconds.min(held.to), ..held },
+                    (true, Slope::Rise, FadePart::Top) | (true, Slope::Fall, FadePart::Bottom) => Fade { to: seconds.max(held.from), ..held },
                 };
+                let moved = if lifted { timed.floored(floor + f64::from(origin.1 - y) / f64::from(fade_depth(body))) } else { timed };
                 self.set_fade(slope, shown.reaching(slope, shown.fades.with(slope, Some(moved)).of(slope)))
             }
             FadeDrag::Bend { slope, at, level, y: pressed } => {
                 let Some(fade) = shown.fades.of(slope) else {
                     return false;
                 };
-                let ((start, end), (before, after)) = (fade.ends(slope), slope.levels());
+                let ((start, end), (before, after)) = (fade.ends(slope), fade.levels(slope));
                 let through = level + f64::from(pressed - y) / f64::from(fade_depth(body));
                 self.set_fade(slope, Some(Fade { bend: bend_through(before, after, (at - start) / (end - start), through), ..fade }))
             }
@@ -1027,13 +1033,14 @@ impl App {
         if let Some((slope, part)) = self.fade_held() {
             let at = || clock(shown.fade_seconds(slope, part));
             let bend = || face::spell(Format::SignedPercent, f64::from(shown.fades.of(slope).map_or(0.0, |fade| fade.bend)));
+            let floored = || format!("{} {}", at(), face::spell(Format::Floor, shown.fades.of(slope).map_or(f64::NEG_INFINITY, Fade::floor_db)));
             return Some(match (slope, part) {
-                (Slope::Rise, FadePart::Bottom) => ("FADE IN START", at(), IN_START_DESC),
+                (Slope::Rise, FadePart::Bottom) => ("FADE IN START", floored(), IN_START_DESC),
                 (Slope::Rise, FadePart::Middle) => ("FADE IN BEND", bend(), IN_BEND_DESC),
                 (Slope::Rise, FadePart::Top) => ("FADE IN END", at(), IN_END_DESC),
                 (Slope::Fall, FadePart::Top) => ("FADE OUT START", at(), OUT_START_DESC),
                 (Slope::Fall, FadePart::Middle) => ("FADE OUT BEND", bend(), OUT_BEND_DESC),
-                (Slope::Fall, FadePart::Bottom) => ("FADE OUT END", at(), OUT_END_DESC),
+                (Slope::Fall, FadePart::Bottom) => ("FADE OUT END", floored(), OUT_END_DESC),
             });
         }
         if let Some((index, part)) = self.lit_ceiling() {

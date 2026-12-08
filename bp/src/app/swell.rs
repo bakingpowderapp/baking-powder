@@ -141,7 +141,7 @@ impl App {
         if let Some(file) = &mut clip.file {
             file.head = seconds - f64::from(at - start) * tick_seconds;
             if at < reach {
-                file.fades = Fades { rise: Some(Fade { from: file.head, to: file.head + Span::RAMP, bend: 0.0 }), fall: None };
+                file.fades = Fades { rise: Some(Fade { from: file.head, to: file.head + Span::RAMP, bend: 0.0, floor: 0.0 }), fall: None };
             }
         }
         self.pool.keep(wave, None);

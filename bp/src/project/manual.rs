@@ -1,4 +1,4 @@
-use super::{Aim, BEATS_PER_BAR, BUSES, Bus, Ceiling, DECKS, File, LaneLfo, Layer, PaletteColumn, Project, RACK_ROWS, Return, SEND_COUNT, Slope, TRACKS, Track, VELOCITY};
+use super::{Aim, BEATS_PER_BAR, BUSES, Bus, Ceiling, DECKS, Fade, File, LaneLfo, Layer, PaletteColumn, Project, RACK_ROWS, Return, SEND_COUNT, Slope, TRACKS, Track, VELOCITY};
 use crate::arp::{Articulation, MidiRow};
 use fx::params::Signal;
 use fx::{Kind, Slot};
@@ -149,15 +149,21 @@ fn wave(fields: &mut Fields) {
     ceiling.manual("levelDb", bounded(0.0, Ceiling::FLOOR..=0.0, false), "the box's top edge: nothing inside it plays louder, both channels and both swings, as the wave view draws the wave after levelDb, spans and fades; a limiter turns just the loudest moments down to touch it, ramping 3 ms in and 12 ms out, spilling at most one ramp past the box");
     fields.push("ceilings", listed("file-time boxes that may overlap, the lowest holding where they do", ceiling.into_json()));
     let mut rise = Fields::new();
-    rise.push("fromSeconds", Json::from("number 0 to toSeconds: where in the file the level starts to rise, silent before; omit fadeIn for none"));
+    rise.push("fromSeconds", Json::from("number 0 to toSeconds: where in the file the level starts to rise from floorDb, at floorDb before; omit fadeIn for none"));
     rise.push("toSeconds", Json::from("number above 0: where it reaches full level, full after; never past fadeOut's fromSeconds"));
     rise.manual("bend", bounded(0.0, -1.0..=1.0, false), "bows the rise, lifting the level sooner above 0, holding it down longer below; 1 is steepest");
+    rise.push("floorDb", floor("the level before fromSeconds, where the rise starts"));
     fields.push(Slope::Rise.key(), rise.into_json());
     let mut fall = Fields::new();
     fall.push("fromSeconds", Json::from("number 0 or more: where in the file the level starts to fall, full before; never before fadeIn's toSeconds; omit fadeOut for none"));
-    fall.push("toSeconds", Json::from("number fromSeconds or more: where it reaches silence, silent after"));
+    fall.push("toSeconds", Json::from("number fromSeconds or more: where it reaches floorDb, at floorDb after"));
     fall.manual("bend", bounded(0.0, -1.0..=1.0, false), "bows the fall, holding the level longer above 0, dropping sooner below; 1 is steepest");
+    fall.push("floorDb", floor("the level the fall reaches at toSeconds and holds after"));
     fields.push(Slope::Fall.key(), fall.into_json());
+}
+
+fn floor(about: &str) -> Json {
+    Json::from(format!("number {} to {}: {about}; omit for silence", sdk::json::number(*Fade::FLOOR_DB.start()), sdk::json::number(*Fade::FLOOR_DB.end())))
 }
 
 fn curve() -> Json {

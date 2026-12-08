@@ -1,4 +1,4 @@
-use std::ops::Range;
+use std::ops::{Range, RangeInclusive};
 use super::{BEATS_PER_BAR, Curve, LONGEST_TICKS, TICKS_PER_BAR, TICKS_PER_BEAT, Track, VELOCITY, beats, bowed, ticks};
 use crate::arp::Articulation;
 use super::warp::{ENVELOPE_MAX, Loop};
@@ -158,13 +158,6 @@ impl Slope {
             Slope::Fall => Slope::Rise,
         }
     }
-
-    pub fn levels(self) -> (f64, f64) {
-        match self {
-            Slope::Rise => (0.0, 1.0),
-            Slope::Fall => (1.0, 0.0),
-        }
-    }
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -172,9 +165,32 @@ pub struct Fade {
     pub from: f64,
     pub to: f64,
     pub bend: f32,
+    pub floor: f64,
 }
 
 impl Fade {
+    pub const FLOOR_DB: RangeInclusive<f64> = -60.0..=-0.1;
+
+    pub fn floor_of(db: f64) -> f64 {
+        sdk::dsp::db_to_gain(db.clamp(*Fade::FLOOR_DB.start(), *Fade::FLOOR_DB.end()))
+    }
+
+    pub fn floor_db(self) -> f64 {
+        20.0 * self.floor.log10()
+    }
+
+    pub fn floored(self, level: f64) -> Fade {
+        let floor = if level < sdk::dsp::db_to_gain(*Fade::FLOOR_DB.start()) { 0.0 } else { level.min(sdk::dsp::db_to_gain(*Fade::FLOOR_DB.end())) };
+        Fade { floor, ..self }
+    }
+
+    pub fn levels(self, slope: Slope) -> (f64, f64) {
+        match slope {
+            Slope::Rise => (self.floor, 1.0),
+            Slope::Fall => (1.0, self.floor),
+        }
+    }
+
     pub fn ends(self, slope: Slope) -> (f64, f64) {
         match slope {
             Slope::Rise => (self.from.min(self.to - Span::RAMP), self.to),
@@ -195,7 +211,7 @@ impl Fade {
     }
 
     pub fn gain(self, slope: Slope, seconds: f64) -> f64 {
-        let ((start, end), (before, after)) = (self.ends(slope), slope.levels());
+        let ((start, end), (before, after)) = (self.ends(slope), self.levels(slope));
         if seconds <= start {
             before
         } else if seconds >= end {

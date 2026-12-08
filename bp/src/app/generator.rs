@@ -134,6 +134,11 @@ impl App {
                 (None, None) => self.picture_pressed(host, row, x, y, clicks),
             };
         }
+        if !self.face.panel_open()
+            && let Some((band, param)) = self.project.rack(host)[row].faced().armable_at(x, y, self.face.view())
+        {
+            self.seed(host, Aim::knob(row, band, param));
+        }
         let (bpm, picture, shift) = (self.project.bpm, self.picture_inner(), self.shift);
         let entry = &mut self.project.rack_mut(host)[row];
         if let (Row::Core(layer), Some(which)) = (&*entry, graph) {
@@ -304,6 +309,13 @@ impl App {
     pub(super) fn rack_down(&mut self, x: i32, y: i32, clicks: i32) -> bool {
         let (rx, ry) = self.rack_point(x, y);
         let (host, offer) = (self.host(), self.offer());
+        if !self.rack.panel_open() && !self.shift && clicks < 2 {
+            let rack = self.project.rack(host);
+            let mixed = self.rack.name_at(rx, ry, rack, offer).and_then(|row| rack[row].mix_aim(row));
+            if let Some(aim) = mixed {
+                self.seed(host, aim);
+            }
+        }
         let (changed, action) = self.rack.down(rx, ry, clicks, self.shift, offer, self.project.rack_mut(host));
         if let Some(action) = action {
             self.rack_action(action);

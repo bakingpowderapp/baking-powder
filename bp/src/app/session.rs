@@ -85,6 +85,8 @@ impl App {
             armed: None,
             armed_returns: Default::default(),
             lfo_strip: None,
+            touch: None,
+            grips: Vec::new(),
             ducks: ducks::Ducks::default(),
             cut_flash: None,
             clipboard: Clipboard::Empty,
@@ -283,6 +285,7 @@ impl App {
     }
 
     pub(super) fn restore(&mut self, step: Step) {
+        self.release_grips();
         if step.song != self.disk.song {
             self.turn_to(step.song, step.project, step.path, step.marks);
             return;
@@ -403,6 +406,7 @@ impl App {
         self.wave_view = None;
         self.lfo_face.close();
         self.lfo_strip = None;
+        self.release_grips();
         self.monitored = None;
         self.generators.clear();
         self.soloed = None;

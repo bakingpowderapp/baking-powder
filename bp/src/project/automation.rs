@@ -1,10 +1,11 @@
-use super::{GAIN, MIX, Row, SEND, SEND_NAMES, SongNote, Track, VOL, beats};
+use super::{GAIN, Host, MIX, Project, Row, SEND, SEND_COUNT, SEND_NAMES, SongNote, Track, VOL, beats};
 use crate::arp::Join;
 use sdk::division::Division;
 use sdk::dsp::{sample_hold, square, triangle};
 use sdk::face::Drawn;
 use sdk::param;
 use sdk::schema::choice;
+use std::borrow::Cow;
 use std::f64::consts::{PI, TAU};
 
 choice!(pub LfoClock { Song = "song", Note = "note" });
@@ -709,6 +710,69 @@ impl Automation {
                 self.lay_node(&curve.aim, curve.lfo, curve.steps, Node { tick: node.tick + at, ..*node });
             }
         }
+    }
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct Grip {
+    pub host: Host,
+    pub aim: Aim,
+    pub lfo: Option<LfoField>,
+}
+
+impl Grip {
+    fn holds(&self, host: Host, aim: &Aim, lfo: Option<LfoField>) -> bool {
+        self.host == host && self.aim == *aim && (self.lfo.is_none() || self.lfo == lfo)
+    }
+}
+
+impl Automation {
+    pub fn loosened(&self, host: Host, grips: &[Grip]) -> Automation {
+        let held = |aim: &Aim, lfo: Option<LfoField>| grips.iter().any(|grip| grip.holds(host, aim, lfo));
+        let curves = self.curves.iter().filter(|curve| !held(&curve.aim, curve.lfo)).cloned().collect();
+        let lfos = self.lfos.iter().filter(|lfo| !held(&lfo.aim, None)).cloned().collect();
+        Automation { curves, lfos }
+    }
+
+    pub fn lanes_of(&self, aim: &Aim) -> Automation {
+        let curves = self.curves.iter().filter(|curve| curve.aim == *aim).cloned().collect();
+        let lfos = self.lfos.iter().filter(|lfo| lfo.aim == *aim).cloned().collect();
+        Automation { curves, lfos }
+    }
+
+    pub fn gripped(&self, host: Host) -> Vec<Grip> {
+        let mut found: Vec<Grip> = Vec::new();
+        let curved = self.curves.iter().flat_map(|curve| [(&curve.aim, curve.lfo), (&curve.aim, None)]);
+        let waved = self.lfos.iter().filter(|lfo| lfo.amount > 0.0).map(|lfo| (&lfo.aim, None));
+        for (aim, lfo) in curved.chain(waved) {
+            let grip = Grip { host, aim: aim.clone(), lfo };
+            if !found.contains(&grip) {
+                found.push(grip);
+            }
+        }
+        found
+    }
+}
+
+impl Project {
+    pub fn hosts(&self) -> impl Iterator<Item = Host> + use<> {
+        (0..self.tracks.len()).map(Host::Track).chain((0..SEND_COUNT).map(Host::Send)).chain(std::iter::once(Host::Master))
+    }
+
+    pub fn hosts_here(&self, host: Host) -> bool {
+        host.track().is_none_or(|track| track < self.tracks.len())
+    }
+
+    pub fn loosened(&self, grips: &[Grip]) -> Cow<'_, Project> {
+        if grips.iter().all(|grip| !self.hosts_here(grip.host)) {
+            return Cow::Borrowed(self);
+        }
+        let mut loose = self.clone();
+        for grip in grips.iter().filter(|grip| self.hosts_here(grip.host)) {
+            let lanes = loose.automation(grip.host).loosened(grip.host, grips);
+            *loose.automation_mut(grip.host) = lanes;
+        }
+        Cow::Owned(loose)
     }
 }
 

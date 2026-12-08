@@ -132,6 +132,10 @@ impl App {
         }
         self.playing = true;
         self.playhead = from;
+        if !self.grips.is_empty() {
+            self.grips.clear();
+            self.sync_audio();
+        }
         if let Some(audio) = &mut self.audio {
             audio.play(from);
         }
@@ -258,7 +262,9 @@ impl App {
         let range = self.loop_beats();
         let solos = self.solos();
         let preview = self.preview_gain();
+        let grips = self.gripped();
         if let Some(audio) = &mut self.audio {
+            audio.grip(grips);
             audio.install(&self.project, self.soloed, &solos, &self.pool.waves);
             audio.set_loop(range);
             audio.place(self.playhead);
@@ -287,8 +293,12 @@ impl App {
         }
         let solos = self.solos();
         let range = self.loop_beats();
+        self.hold_touch();
+        self.settle_grips();
+        let grips = self.gripped();
         if let Some(audio) = &mut self.audio {
             audio.reclaim();
+            audio.grip(grips);
             audio.sync(&self.project, self.soloed, &solos, &self.pool.waves);
             audio.set_loop(range);
         }

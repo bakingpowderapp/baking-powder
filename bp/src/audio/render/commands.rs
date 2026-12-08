@@ -237,6 +237,7 @@ impl Renderer {
                 self.resettle_notes();
             }
             Message::Curves(curves) => {
+                self.gliding |= regained(&self.curves, &curves);
                 let old = std::mem::replace(&mut self.curves, curves);
                 self.retire(Displaced::Curves(old));
             }
@@ -248,6 +249,7 @@ impl Renderer {
                 self.retire(Displaced::Lagged(old));
             }
             Message::ReturnCurves(curves) => {
+                self.return_gliding |= regained(&self.return_curves, &curves);
                 let old = std::mem::replace(&mut self.return_curves, curves);
                 self.retire(Displaced::Curves(old));
             }
@@ -711,4 +713,9 @@ fn carry(fresh: &mut Lagged, lfos: &Lfos, held: &Lagged, known: &Lfos) {
             }
         }
     }
+}
+
+fn regained(old: &Curves, new: &Curves) -> u64 {
+    let gained = |lanes: &[Curve]| lanes.iter().any(|curve| curve.aim == Aim::Gain && curve.lfo.is_none());
+    old.iter().zip(new.iter()).enumerate().filter(|(_, (old, new))| !gained(old) && gained(new)).fold(0, |mask, (index, _)| mask | 1u64.checked_shl(index as u32).unwrap_or(0))
 }

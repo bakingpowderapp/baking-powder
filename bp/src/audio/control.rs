@@ -103,6 +103,7 @@ pub struct Audio {
     cleared: bool,
     beats: Vec<(Arc<Wave>, Arc<Beats>)>,
     lids: Lids,
+    grips: Vec<Grip>,
 }
 
 impl Link {
@@ -246,6 +247,7 @@ impl Audio {
             cleared: false,
             beats: Vec::new(),
             lids,
+            grips: Vec::new(),
         };
         let table = Arc::new(Table::new(max_frames, cap(sample_rate), Arc::clone(&meters)));
         table.warm();
@@ -309,6 +311,10 @@ impl Audio {
     pub fn noted(&self, track: usize, row: usize) -> Option<Lane> {
         let row = self.tracks.get(track).map_or(row, |mirror| copies(&mirror.places, row).start);
         self.meters.sequenced.get(track).and_then(|rows| rows.get(row)).and_then(|cells| Lane::load(cells).clocked())
+    }
+
+    pub fn grip(&mut self, grips: Vec<Grip>) {
+        self.grips = grips;
     }
 
     pub fn play(&mut self, from: f64) {

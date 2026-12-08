@@ -178,7 +178,8 @@ impl App {
         self.list.transform((rect.x, rect.y), 1.0);
         let solo = host.track().and_then(|track| self.generator(track).core).map(|solo| (solo.row, solo.effects));
         let curved: Vec<bool> = self.project.rack(host).iter().enumerate().map(|(row, entry)| entry.mix_aim(row).is_some_and(|mixed| self.curve_exists(host, &mixed))).collect();
-        self.rack.draw(&mut self.list, self.project.rack(host), shown.map(|(_, row)| row), offer, solo, &curved);
+        let heard = self.heard_rack(host);
+        self.rack.draw(&mut self.list, &heard, shown.map(|(_, row)| row), offer, solo, &curved);
         self.list.transform((0, 0), 1.0);
         let (browser, save, load, spectrum) = (self.browser_square(), self.save_cell(), self.load_cell(), self.spectrum_square());
         self.draw_square(browser, "F", true, self.view.aside == Aside::Browser, self.hover == Hover::Button(Button::Show(Aside::Browser)));
@@ -197,7 +198,7 @@ impl App {
     }
 
     fn displayed(&self, host: Host, row: usize) -> Row {
-        if self.face.dragged_cell().is_some() || self.tv.dragging() { self.project.rack(host)[row] } else { self.automated_row(host, row) }
+        self.automated_row(host, row)
     }
 
     pub(super) fn draw_big(&mut self) {
@@ -498,7 +499,7 @@ impl App {
 
     pub(super) fn draw_master(&mut self) {
         let host = self.panel_host();
-        let label = if matches!(self.drag, Some(Drag::Master(_))) { decibels(self.master_gain()) } else { return_name(host) };
+        let label = if matches!(self.drag, Some(Drag::Master(_))) { decibels(self.automated_gain(host)) } else { return_name(host) };
         self.draw_control(self.master_name_cell(), BORDER, &label, false, self.hover == Hover::Button(Button::MasterName), self.monitored.is_some());
         let cell = self.master_volume();
         self.list.frame(cell, BORDER, Tone::Ink100);

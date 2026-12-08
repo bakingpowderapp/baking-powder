@@ -420,10 +420,6 @@ impl App {
         self.soloed == Some(send) || self.monitored == Some(Host::Send(send))
     }
 
-    pub(super) fn master_gain(&self) -> f32 {
-        self.project.gain_of(self.panel_host())
-    }
-
     pub(super) fn set_master_gain(&mut self, gain: f32) -> bool {
         let target = match self.panel_host() {
             Host::Send(send) => &mut self.project.sends[send].gain,
@@ -461,8 +457,8 @@ impl App {
         self.selection.track_picks = picks;
     }
 
-    pub(super) fn gang(&self, track: usize, origin_y: i32, origin: impl Fn(&Track) -> f32) -> Gang {
-        let origins = self.selection.pick_of(track).into_iter().map(|picked| (picked, origin(&self.project.tracks[picked]))).collect();
+    pub(super) fn gang(&self, track: usize, origin_y: i32, origin: impl Fn(usize) -> f32) -> Gang {
+        let origins = self.selection.pick_of(track).into_iter().map(|picked| (picked, origin(picked))).collect();
         Gang { origin_y, origins }
     }
 
@@ -602,7 +598,7 @@ impl App {
 
     pub(super) fn volume_down(&mut self, index: usize, y: i32, reset: bool) -> bool {
         if !reset {
-            self.drag = Some(Drag::Volume(self.gang(index, y, |picked| gain_to_position(picked.gain))));
+            self.drag = Some(Drag::Volume(self.gang(index, y, |picked| gain_to_position(self.automated_gain(Host::Track(picked))))));
             return true;
         }
         for picked in self.selection.pick_of(index) {
@@ -618,7 +614,7 @@ impl App {
     pub(super) fn delay_down(&mut self, track: usize, y: i32, reset: bool) {
         self.menu = Some(Menu::Add(track));
         if !reset {
-            self.drag = Some(Drag::Delay(self.gang(track, y, |picked| picked.delay_ms)));
+            self.drag = Some(Drag::Delay(self.gang(track, y, |picked| self.project.tracks[picked].delay_ms)));
             return;
         }
         for picked in self.selection.pick_of(track) {
@@ -631,7 +627,7 @@ impl App {
             audio.clear_clip();
         }
         if !reset {
-            self.drag = Some(Drag::Master(MasterDrag { origin_y: y, origin: gain_to_position(self.master_gain()) }));
+            self.drag = Some(Drag::Master(MasterDrag { origin_y: y, origin: gain_to_position(self.automated_gain(self.panel_host())) }));
             return true;
         }
         let host = self.panel_host();
@@ -668,7 +664,7 @@ impl App {
                 }
             }
         } else {
-            self.drag = Some(Drag::Send(SendDrag { send, gang: self.gang(track, y, |picked| picked.sends[send]), moved: false }));
+            self.drag = Some(Drag::Send(SendDrag { send, gang: self.gang(track, y, |picked| self.automated_send(picked, send)), moved: false }));
         }
         true
     }

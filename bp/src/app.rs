@@ -18,7 +18,7 @@ use crate::mcp;
 use crate::midi;
 use crate::palette::{Palette, SCALE as PALETTE_SCALE, Up};
 use crate::png::Png;
-use crate::project::{Aim, Automation, BEATS_PER_BAR, Bus, Ceiling, Chord, Clip, Cores, Curve, DECKS, DEFAULT_BPM, DELAY_MS, Denial, Document, Fade, Fades, File, Host, LONGEST_TICKS, Landed, LaneLfo, Layer, LfoField, NO_ROOM, Node, Note, Passage, Piece, Plan, Preset, Project, RACK_ROWS, Row, SEND_COUNT, SEND_NAMES, Slope, SongNote, Sounding, Span, TICKS_PER_BAR, TICKS_PER_BEAT, Track, VELOCITY, beats, bend_through, continues, gain_to_position, heard_at, joined, level_among, moved_index, moved_lfos, next_times, pitch_range, position_to_gain, removed_index, room, split, stacked, taken, ticks, tidy, travel_at};
+use crate::project::{Aim, Automation, BEATS_PER_BAR, Bus, Ceiling, Chord, Clip, Cores, Curve, DECKS, DEFAULT_BPM, DELAY_MS, Denial, Document, Fade, Fades, File, Grip, Host, LONGEST_TICKS, Landed, LaneLfo, Layer, LfoField, NO_ROOM, Node, Note, Passage, Piece, Plan, Preset, Project, RACK_ROWS, Row, SEND_COUNT, SEND_NAMES, Slope, SongNote, Sounding, Span, TICKS_PER_BAR, TICKS_PER_BEAT, Track, VELOCITY, beats, bend_through, continues, gain_to_position, heard_at, joined, level_among, moved_index, moved_lfos, next_times, pitch_range, position_to_gain, removed_index, room, split, stacked, taken, ticks, tidy, travel_at};
 use crate::project::codec::wave_names;
 use crate::rack::{self, Action, Offer, Pick, Rack};
 use crate::record::{self, Take};
@@ -92,6 +92,7 @@ mod session;
 mod settings;
 mod sorry;
 mod swell;
+mod touch;
 mod tracks;
 mod transport;
 mod view;
@@ -445,6 +446,8 @@ pub struct App {
     armed: Option<automation::Armed>,
     armed_returns: [Option<automation::Armed>; SEND_COUNT + 1],
     lfo_strip: Option<usize>,
+    touch: Option<touch::Touch>,
+    grips: Vec<(Grip, Option<Automation>)>,
     ducks: ducks::Ducks,
     cut_flash: Option<(i32, f32)>,
     clipboard: edit::Clipboard,

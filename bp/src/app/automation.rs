@@ -304,7 +304,7 @@ impl App {
 
     pub(super) fn automated_row(&self, host: Host, row: usize) -> Row {
         let mut shown = self.project.rack(host)[row];
-        let lanes = self.project.automation(host);
+        let lanes = self.heard_lanes(host);
         for curve in lanes.curves.iter().filter(|curve| curve.lfo.is_none()) {
             if let Aim::Knob { row: at, band, name } = &curve.aim
                 && *at == row

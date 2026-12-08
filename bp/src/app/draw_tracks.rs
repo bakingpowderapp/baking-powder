@@ -237,8 +237,8 @@ impl App {
             }
         }
         let readout = match &self.drag {
-            Some(Drag::Volume(gang)) if gang.holds(track) => Some(decibels(self.project.tracks[track].gain)),
-            Some(Drag::Send(drag)) if drag.gang.holds(track) => Some(format!("{} {}%", SEND_NAMES[drag.send], (self.project.tracks[track].sends[drag.send] * 100.0).round())),
+            Some(Drag::Volume(gang)) if gang.holds(track) => Some(decibels(self.automated_gain(Host::Track(track)))),
+            Some(Drag::Send(drag)) if drag.gang.holds(track) => Some(format!("{} {}%", SEND_NAMES[drag.send], (self.automated_send(track, drag.send) * 100.0).round())),
             Some(Drag::Delay(gang)) if gang.holds(track) => Some(milliseconds(self.project.tracks[track].delay_ms)),
             _ => None,
         };
@@ -425,8 +425,8 @@ impl App {
         }
     }
 
-    fn strip_travel(&self, host: Host, aim: &Aim) -> Option<f64> {
-        let lanes = self.project.automation(host);
+    pub(super) fn strip_travel(&self, host: Host, aim: &Aim) -> Option<f64> {
+        let lanes = self.heard_lanes(host);
         let waved = lanes.lfo(aim).cloned().or_else(|| {
             let referenced = lanes.curves.iter().any(|curve| curve.lfo.is_some() && curve.aim == *aim);
             referenced.then(|| lanes.lfos.iter().find(|lfo| lfo.aim == *aim).cloned().unwrap_or_else(|| LaneLfo::blank(aim.clone())))

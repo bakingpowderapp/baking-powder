@@ -138,6 +138,7 @@ impl Renderer {
 
     pub(super) fn automate(&mut self, at: f64, lane: Lane, frames: usize) {
         lane.store(&self.meters.lane);
+        let gliding = std::mem::take(&mut self.gliding);
         for index in 0..self.count {
             let Some(cell) = self.table.tracks.get(index) else {
                 break;
@@ -153,6 +154,7 @@ impl Renderer {
                     self.set_lane(cell, &curve.aim, curve.at(at));
                 } else if let Some(mut strip) = hold(&cell.strip) {
                     let (from, to) = swept(curve, at, self.segment_of(back, clocking), frames);
+                    let from = if glides(gliding, index) { strip.gain.at(0) } else { from };
                     strip.gain.sweep(from, to, frames);
                 }
             }
@@ -339,6 +341,7 @@ impl Renderer {
     pub(super) fn automate_returns(&mut self, at: f64, lane: Lane, frames: usize) {
         let mut master = None;
         let seconds = frames as f64 / self.sample_rate;
+        let gliding = std::mem::take(&mut self.return_gliding);
         let mut lagged = std::mem::take(&mut self.return_lagged);
         for index in 0..RETURNS {
             let host = return_host(index);
@@ -370,18 +373,24 @@ impl Renderer {
                 match host {
                     Host::Send(send) => {
                         if let Some(mut ret) = self.table.sends.get(send).and_then(|cell| grab(&cell.strip)) {
+                            let from = if glides(gliding, index) { ret.gain.at(0) } else { from };
                             ret.gain.sweep(from, to, frames);
                         }
                     }
-                    _ => master = Some((from, to)),
+                    _ => master = Some((if glides(gliding, index) { None } else { Some(from) }, to)),
                 }
             }
         }
         self.return_lagged = lagged;
         if let Some((from, to)) = master {
+            let from = from.unwrap_or_else(|| self.master.at(0));
             self.master.sweep(from, to, frames);
         }
     }
+}
+
+fn glides(gliding: u64, index: usize) -> bool {
+    gliding & 1u64.checked_shl(index as u32).unwrap_or(0) != 0
 }
 
 fn eased(held: &mut Option<f64>, travel: f64, alpha: f64) -> f64 {

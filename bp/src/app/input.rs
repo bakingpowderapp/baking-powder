@@ -82,7 +82,10 @@ impl App {
         }
         self.peek_hovered();
         match event {
-            Event::Up { .. } => self.finish_edit(),
+            Event::Up { .. } => {
+                self.lift_touch();
+                self.finish_edit();
+            }
             Event::Key { .. } => self.finish_step(Some(f32::INFINITY)),
             _ => {
                 self.settle_roll();
@@ -301,6 +304,7 @@ impl App {
             }
         }
         let finished = left | self.finish_typing() | (!matches!(target, Hover::Browser | Hover::Audition(_)) && self.browser.unpick());
+        self.touch_down(target);
         let changed = match self.modal_press(target, x, y, clicks) {
             Some(changed) => changed,
             None => self.press_on(target, x, y, clicks),

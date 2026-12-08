@@ -344,7 +344,8 @@ impl Audio {
     pub fn sync(&mut self, project: &Project, solo: Option<usize>, solos: &[Option<CoreSolo>], waves: &[Arc<Wave>]) {
         self.link.flush();
         self.link.open();
-        let written = project;
+        let loose = project.loosened(&self.grips);
+        let written = &*loose;
         while self.tracks.len() > written.tracks.len() {
             self.remove(self.tracks.len() - 1);
         }

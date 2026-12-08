@@ -15,7 +15,6 @@ const HELD: usize = 32;
 const POOL: usize = 128;
 const PENDING: usize = POOL;
 const MIN_GATE_FRAMES: f64 = 48.0;
-const LOW_NOTE: u8 = 36;
 const STEP_SALT: u32 = 0x9e37_79b9;
 const LINE_EPSILON: f64 = 1e-9;
 const CUES: usize = 128;
@@ -1179,27 +1178,13 @@ impl Runner {
 
     fn repool(&mut self) {
         self.snapper.lean(self.held[..self.held_len].iter().map(|held| held.0).min());
-        let mut base = [0u8; HELD];
-        let mut base_len = 0;
-        let mut seen = [false; 128];
-        for floor in [LOW_NOTE, 0] {
-            for &(midi, _) in &self.held[..self.held_len] {
-                if midi >= floor && !seen[usize::from(midi)] {
-                    seen[usize::from(midi)] = true;
-                    base[base_len] = midi;
-                    base_len += 1;
-                }
-            }
-            if base_len > 0 {
-                break;
-            }
-        }
+        let (held, held_len) = (self.held, self.held_len);
         let copies = self.arp.steps.clamp(1, Arp::MAX_STEPS);
         let mut stacked = [false; 128];
         self.pool_len = 0;
         for copy in 0..copies {
             let offset = self.arp.offset_of(copy);
-            for &midi in &base[..base_len] {
+            for &(midi, _) in &held[..held_len] {
                 let Some(Shifted { midi: pitch, cents }) = shifted(midi, offset) else {
                     continue;
                 };

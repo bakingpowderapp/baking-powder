@@ -219,7 +219,7 @@ impl App {
                 self.agent.landing.push(Landing { call, path, reply: mcp::Reply::ok(reply.text) });
                 continue;
             }
-            if (call.tool == mcp::SWELL || call.tool == mcp::PRINT) && !reply.failed {
+            if call.tool == mcp::SWELL && !reply.failed {
                 call.release();
                 self.agent.rendering = Some(call);
                 continue;
@@ -938,38 +938,27 @@ impl Host for App {
         Ok(format!("Rendered beats {} to {} into {path}", beats(start), beats(end)))
     }
 
-    fn swell(&mut self, span: Option<(f64, f64)>) -> Result<String, String> {
-        let (start, end) = match span {
-            Some((from, until)) => (ticks(from.max(0.0)), ticks(until).min(LONGEST_TICKS)),
-            None => self.bounce_span().ok_or("There is no selection or loop to swell; pass fromBeat and untilBeat")?,
+    fn swell(&mut self, clip: Option<(usize, usize)>) -> Result<String, String> {
+        let (track, index) = match clip {
+            Some((track, index)) => {
+                let owner = self.project.tracks.get(track).ok_or_else(|| format!("There is no tracks/{track}: the song has {}", mcp::counted(self.project.tracks.len(), "track")))?;
+                if index >= owner.clips.len() {
+                    return Err(format!("There is no tracks/{track}/clips/{index}: it holds {}", mcp::counted(owner.clips.len(), "clip")));
+                }
+                (track, index)
+            }
+            None => match *self.selection.clips.as_slice() {
+                [(track, start)] => self.project.tracks.get(track).and_then(|owner| owner.clips.iter().position(|clip| clip.start == start)).map(|index| (track, index)).ok_or("The selected clip is gone; pass clip")?,
+                _ => return Err(String::from("Swell takes one selected clip; select one or pass clip as tracks/T/clips/C")),
+            },
         };
-        if end <= start {
-            return Err(format!("untilBeat {} is not after fromBeat {}", beats(end), beats(start)));
+        if let Some(refusal) = self.swell_refusal(track, index) {
+            return Err(refusal);
         }
-        if !self.track_room() {
-            return Err(format!("The song holds {} tracks, the most it can, so a swell has no track to land on; remove one first", crate::project::TRACKS));
-        }
-        if !self.swell_between((start, end)) {
+        if !self.swell_at(track, index) {
             return Err(String::from("The render would not start"));
         }
-        Ok(format!("Swelling beats {} to {}", beats(start), beats(end)))
-    }
-
-    fn print(&mut self, track: usize) -> Result<String, String> {
-        let owner = self.project.tracks.get(track).ok_or_else(|| format!("There is no tracks/{track}: the song has {}", mcp::counted(self.project.tracks.len(), "track")))?;
-        if !owner.swell {
-            return Err(format!("tracks/{track} {} is not a swell track; swell makes one", owner.name));
-        }
-        if owner.clips.is_empty() {
-            return Err(format!("tracks/{track} {} holds no clip to print", owner.name));
-        }
-        if owner.clips.iter().any(|clip| clip.start <= 0) {
-            return Err(format!("tracks/{track} {} has a clip at beat 0, leaving the swell no room before it; move its clips later", owner.name));
-        }
-        if !self.start_print(track) {
-            return Err(String::from("The render would not start"));
-        }
-        Ok(format!("Printing tracks/{track}"))
+        Ok(format!("Swelling tracks/{track}/clips/{index}"))
     }
 
     fn export_midi(&mut self, parts: &[(String, Vec<Json>)], bpm: Option<f64>, span: Option<(f64, f64)>, path: String) -> Result<String, String> {

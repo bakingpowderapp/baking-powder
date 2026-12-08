@@ -14,6 +14,7 @@ const MEMO_FRAMES: usize = 32 << 20;
 #[derive(Clone)]
 pub struct Vision {
     frames_per_beat: f64,
+    from: f64,
     offset: usize,
     l: Vec<f32>,
     r: Vec<f32>,
@@ -37,7 +38,7 @@ impl Vision {
             *held = 0.0;
             return;
         }
-        let start = (beat * self.frames_per_beat).round() as i64 - self.offset as i64;
+        let start = ((beat - self.from) * self.frames_per_beat).round() as i64 - self.offset as i64;
         for (i, (a, b)) in l.iter_mut().zip(r.iter_mut()).enumerate() {
             let at = usize::try_from(start + i as i64).ok();
             let (fl, fr) = at.and_then(|at| self.l.get(at).zip(self.r.get(at))).map_or((0.0, 0.0), |(fl, fr)| (*fl, *fr));
@@ -77,7 +78,7 @@ impl Capture {
         }
     }
 
-    fn into_vision(mut self, frames_per_beat: f64, sample_rate: f64, upstream: usize) -> Vision {
+    fn into_vision(mut self, frames_per_beat: f64, from: f64, sample_rate: f64, upstream: usize) -> Vision {
         for channel in [&mut self.l, &mut self.r] {
             channel.drain(..upstream.min(channel.len()));
         }
@@ -89,7 +90,7 @@ impl Capture {
             channel.drain(..first.min(end));
             channel.shrink_to_fit();
         }
-        Vision { frames_per_beat, offset: first, l: self.l, r: self.r, level: 0.0, smoothing: sdk::dsp::smoothing(LEVEL_SECONDS, sample_rate) as f32 }
+        Vision { frames_per_beat, from, offset: first, l: self.l, r: self.r, level: 0.0, smoothing: sdk::dsp::smoothing(LEVEL_SECONDS, sample_rate) as f32 }
     }
 }
 
@@ -367,6 +368,7 @@ fn rounds(project: &Project, rows: &[(Host, usize)]) -> Vec<Vec<(Host, usize)>> 
 
 struct Memo {
     sample_rate: f64,
+    seen: (f64, f64),
     solo: Option<usize>,
     waves: Vec<Arc<Wave>>,
     rounds: Vec<Vec<(Host, usize)>>,
@@ -375,8 +377,8 @@ struct Memo {
 }
 
 impl Memo {
-    fn recalls(&self, sample_rate: f64, recipe: &Recipe, rounds: &[Vec<(Host, usize)>], key: &Project, round: usize) -> bool {
-        self.sample_rate == sample_rate && self.solo == recipe.solo && same_waves(&self.waves, &recipe.waves) && self.rounds == rounds && self.keys[round] == *key
+    fn recalls(&self, sample_rate: f64, seen: (f64, f64), recipe: &Recipe, rounds: &[Vec<(Host, usize)>], key: &Project, round: usize) -> bool {
+        self.sample_rate == sample_rate && self.seen == seen && self.solo == recipe.solo && same_waves(&self.waves, &recipe.waves) && self.rounds == rounds && self.keys[round] == *key
     }
 }
 
@@ -395,16 +397,18 @@ fn helpers() -> usize {
     std::thread::available_parallelism().map_or(0, |cores| (cores.get() / 2).saturating_sub(1))
 }
 
-fn render(recipe: &Recipe, sample_rate: f64, progress: &Progress, memo: &mut Option<Memo>, mut preempted: impl FnMut() -> bool) -> Option<Vec<Rendered>> {
+fn render(recipe: &Recipe, sample_rate: f64, seen: (f64, f64), progress: &Progress, memo: &mut Option<Memo>, mut preempted: impl FnMut() -> bool) -> Option<Vec<Rendered>> {
     let project = &recipe.project;
+    let (from, until) = seen;
     let frames_per_beat = frames_per_beat(sample_rate, project.bpm);
-    let song = (frames_per_beat * beats(project.end())).round() as usize;
-    let total = song + (sample_rate * TAIL_SECONDS).round() as usize;
+    let song = (frames_per_beat * beats(project.end()).max(until)).round() as usize;
+    let skipped = (frames_per_beat * from).round() as usize;
+    let total = (song + (sample_rate * TAIL_SECONDS).round() as usize).saturating_sub(skipped);
     let clock = Clock { sample_rate, bpm: project.bpm, beat: None };
     let rounds = rounds(project, &recipe.rows);
     let timing = Timing::of(project, sample_rate);
     let keys: Vec<Project> = (0..rounds.len()).map(|round| keyed(project, &rounds[round..])).collect();
-    let recalled: Vec<bool> = (0..rounds.len()).map(|round| memo.as_ref().is_some_and(|memo| memo.recalls(sample_rate, recipe, &rounds, &keys[round], round))).collect();
+    let recalled: Vec<bool> = (0..rounds.len()).map(|round| memo.as_ref().is_some_and(|memo| memo.recalls(sample_rate, seen, recipe, &rounds, &keys[round], round))).collect();
     let work = total.div_ceil(BLOCK) * recalled.iter().filter(|&&hit| !hit).count();
     let mut worked = 0;
     progress.report(worked, work);
@@ -418,7 +422,7 @@ fn render(recipe: &Recipe, sample_rate: f64, progress: &Progress, memo: &mut Opt
                 renderer.patient();
                 renderer.start_workers(helpers(), || None);
                 audio.sync(project, recipe.solo, &[], &recipe.waves);
-                audio.play(0.0);
+                audio.play(from);
                 renderer.drain();
                 for Rendered { host, index, vision } in &rendered {
                     audio.link.send(Message::Vision { host: *host, index: *index, vision: vision.clone(), twin: false });
@@ -457,15 +461,15 @@ fn render(recipe: &Recipe, sample_rate: f64, progress: &Progress, memo: &mut Opt
             };
             let upstream = upstream.and_then(|rack| rack.rows.get(index)).map_or(0, |row| row.upstream);
             let lanes = shaping_lanes(project.automation(host), index, slot.reverse_band());
-            if !reverse(&mut pass, slot, &lanes, upstream, frames_per_beat, &clock, &mut preempted) {
+            if !reverse(&mut pass, slot, &lanes, upstream, frames_per_beat, from, &clock, &mut preempted) {
                 return None;
             }
-            rendered.push(Rendered { host, index, vision: Box::new(pass.into_vision(frames_per_beat, sample_rate, upstream)) });
+            rendered.push(Rendered { host, index, vision: Box::new(pass.into_vision(frames_per_beat, from, sample_rate, upstream)) });
         }
         captures.push(fresh);
     }
     let frames: usize = captures.iter().flatten().map(|capture| capture.frames()).sum();
-    *memo = (frames <= MEMO_FRAMES).then(|| Memo { sample_rate, solo: recipe.solo, waves: recipe.waves.clone(), rounds, keys, captures });
+    *memo = (frames <= MEMO_FRAMES).then(|| Memo { sample_rate, seen, solo: recipe.solo, waves: recipe.waves.clone(), rounds, keys, captures });
     Some(rendered)
 }
 
@@ -484,7 +488,7 @@ fn shaped(forward: &fx::Slot, lanes: &[&Curve], beat: f64) -> fx::Slot {
     fx::Slot { params, ..*forward }
 }
 
-fn reverse(capture: &mut Capture, slot: &fx::Slot, lanes: &[&Curve], upstream: usize, frames_per_beat: f64, clock: &Clock, preempted: &mut impl FnMut() -> bool) -> bool {
+fn reverse(capture: &mut Capture, slot: &fx::Slot, lanes: &[&Curve], upstream: usize, frames_per_beat: f64, from: f64, clock: &Clock, preempted: &mut impl FnMut() -> bool) -> bool {
     let forward = slot.forward();
     let mut unit = Effect::new(slot.kind(), clock.sample_rate, PASS_BLOCK);
     let (mut silent_l, mut silent_r) = (vec![0.0; PASS_BLOCK], vec![0.0; PASS_BLOCK]);
@@ -502,7 +506,7 @@ fn reverse(capture: &mut Capture, slot: &fx::Slot, lanes: &[&Curve], upstream: u
             return false;
         }
         let end = (start + step).min(frames);
-        let played = (!lanes.is_empty()).then(|| shaped(&forward, lanes, (frames - 1 - start).saturating_sub(upstream) as f64 / frames_per_beat));
+        let played = (!lanes.is_empty()).then(|| shaped(&forward, lanes, from + (frames - 1 - start).saturating_sub(upstream) as f64 / frames_per_beat));
         unit.process(&mut capture.l[start..end], &mut capture.r[start..end], played.as_ref().unwrap_or(&forward), clock);
     }
     capture.l.reverse();
@@ -537,7 +541,7 @@ pub struct Job {
 
 pub enum Seer {
     Blind,
-    Inline,
+    Inline { seen: (f64, f64) },
     Thread { jobs: Sender<Job>, results: Receiver<(u64, Vec<Rendered>)>, generation: u64, progress: Arc<Progress> },
 }
 
@@ -558,7 +562,7 @@ impl Seer {
     pub(super) fn sibling(&self) -> Seer {
         match self {
             Seer::Blind => Seer::Blind,
-            Seer::Inline => Seer::Inline,
+            Seer::Inline { seen } => Seer::Inline { seen: *seen },
             Seer::Thread { .. } => Seer::spawn(),
         }
     }
@@ -566,7 +570,7 @@ impl Seer {
     pub fn dispatch(&mut self, recipe: Option<Recipe>, sample_rate: f64) -> Vec<Rendered> {
         match self {
             Seer::Blind => Vec::new(),
-            Seer::Inline => recipe.and_then(|recipe| render(&recipe, sample_rate, &Progress::default(), &mut None, || false)).unwrap_or_default(),
+            Seer::Inline { seen } => recipe.and_then(|recipe| render(&recipe, sample_rate, *seen, &Progress::default(), &mut None, || false)).unwrap_or_default(),
             Seer::Thread { jobs, generation, .. } => {
                 *generation += 1;
                 let _ = jobs.send(Job { generation: *generation, sample_rate, recipe });
@@ -605,7 +609,7 @@ fn serve(queue: &Receiver<Job>, results: &Sender<(u64, Vec<Rendered>)>, progress
         }
         let mut preempting = None;
         let rendered = job.recipe.as_ref().and_then(|recipe| {
-            render(recipe, job.sample_rate, progress, &mut memo, || match queue.try_recv() {
+            render(recipe, job.sample_rate, (0.0, 0.0), progress, &mut memo, || match queue.try_recv() {
                 Ok(newer) => {
                     preempting = Some(newer);
                     true

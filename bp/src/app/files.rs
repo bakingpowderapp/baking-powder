@@ -133,8 +133,7 @@ pub(super) enum Bound {
     File(String),
     Track { at: usize, joins: bool, start: i32, length: i32 },
     Flatten { flattening: Flattening, rest: Vec<Flattening>, total: usize, unflattened: Box<Project> },
-    Swell { at: usize, joins: bool, start: i32, length: i32 },
-    Print { track: usize, start: i32, end: i32 },
+    Swell { track: usize, start: i32, end: i32 },
 }
 
 fn mix_lane(aim: &Aim) -> bool {
@@ -1118,7 +1117,7 @@ impl App {
         exporting.rendering.cancel();
         match &exporting.rendering {
             Rendering::Sound(Bound::File(path), _) => self.agent.unland(path),
-            Rendering::Sound(Bound::Swell { .. } | Bound::Print { .. }, _) => self.agent.rendered(Err(String::from("The render was cancelled in the app"))),
+            Rendering::Sound(Bound::Swell { .. }, _) => self.agent.rendered(Err(String::from("The render was cancelled in the app"))),
             _ => {}
         }
         true
@@ -1142,8 +1141,7 @@ impl App {
                         },
                         Bound::Track { at, joins, start, length } => self.land_bounce(exporting.name, at, joins, start, length, bytes),
                         Bound::Flatten { flattening, rest, total, unflattened } => self.land_flatten(flattening, rest, total, unflattened, bytes),
-                        Bound::Swell { at, joins, start, length } => self.land_swell(exporting.name, at, joins, start, length, bytes),
-                        Bound::Print { track, start, end } => self.land_print(track, start, end, bytes),
+                        Bound::Swell { track, start, end } => self.land_swell(track, start, end, bytes),
                     }
                 }
                 Rendering::Signal(host, row, mut tracing) => {

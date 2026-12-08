@@ -1,4 +1,4 @@
-use super::{EXPORT, LIBRARY, LISTEN, MOST_REPLY_BYTES, PRINT, SWELL, Reply, Shelf, catalogue, counted, harmony, library, notes, object, path, write};
+use super::{EXPORT, LIBRARY, LISTEN, MOST_REPLY_BYTES, SWELL, Reply, Shelf, catalogue, counted, harmony, library, notes, object, path, write};
 use crate::browser::{self, Kind};
 use crate::flatten::Sent;
 use sdk::json::{self, Json};
@@ -27,8 +27,7 @@ pub trait Host {
     fn save(&mut self, path: String) -> String;
     fn save_copy(&mut self, path: String) -> String;
     fn render(&mut self, path: String, span: Option<(f64, f64)>) -> Result<String, String>;
-    fn swell(&mut self, span: Option<(f64, f64)>) -> Result<String, String>;
-    fn print(&mut self, track: usize) -> Result<String, String>;
+    fn swell(&mut self, clip: Option<(usize, usize)>) -> Result<String, String>;
     fn export_midi(&mut self, parts: &[(String, Vec<Json>)], bpm: Option<f64>, span: Option<(f64, f64)>, path: String) -> Result<String, String>;
     fn ask_folder(&mut self, at: Option<String>);
     fn sampled(&self, steps: &[String], beats: &[f64]) -> Result<Vec<f64>, String>;
@@ -93,7 +92,6 @@ pub fn serve(host: &mut dyn Host, tool: &str, args: &Json) -> Reply {
         "save" => saved(host, args),
         EXPORT => exported(host, args),
         SWELL => swelled(host, args),
-        PRINT => printed(host, args),
         LISTEN => Err(String::from("listen is answered by the app once its render ends")),
         _ => Err(format!("No tool named {tool}")),
     };
@@ -555,11 +553,11 @@ fn exported(host: &mut dyn Host, args: &Json) -> Result<String, String> {
 }
 
 fn swelled(host: &mut dyn Host, args: &Json) -> Result<String, String> {
-    host.swell(beats_arg(args, "fromBeat and untilBeat go together, untilBeat after fromBeat; or leave both out for the selection or loop")?)
-}
-
-fn printed(host: &mut dyn Host, args: &Json) -> Result<String, String> {
-    host.print(index_arg(args, "track", usize::MAX, "track is a whole number from 0")?.ok_or("track is needed: a swell track's index")?)
+    let clip = match args.get("clip").filter(|clip| !matches!(clip, Json::Null)) {
+        Some(at) => Some(at.as_str().and_then(clip_at).ok_or("clip is a clip path like tracks/0/clips/2")?),
+        None => None,
+    };
+    host.swell(clip)
 }
 
 fn clip_at(at: &str) -> Option<(usize, usize)> {

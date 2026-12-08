@@ -32,7 +32,6 @@ pub const LISTEN: &str = "listen";
 pub const LIBRARY: &str = "library";
 pub const EXPORT: &str = "export";
 pub const SWELL: &str = "swell";
-pub const PRINT: &str = "print";
 const PATIENCE: Duration = Duration::from_secs(10);
 const RENDER_PATIENCE: Duration = Duration::from_secs(600);
 const CLAIM_PATIENCE: Duration = Duration::from_millis(50);
@@ -220,7 +219,7 @@ fn forward(calls: &Sender<Call>, tool: &str, args: &Json) -> Reply {
     if calls.send(call).is_err() {
         return Reply::refused(CLOSED);
     }
-    waiting.reply(if [LISTEN, EXPORT, SWELL, PRINT].contains(&tool) { RENDER_PATIENCE } else { PATIENCE })
+    waiting.reply(if [LISTEN, EXPORT, SWELL].contains(&tool) { RENDER_PATIENCE } else { PATIENCE })
 }
 
 pub fn object(fields: Vec<(&str, Json)>) -> Json {

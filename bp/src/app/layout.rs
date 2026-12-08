@@ -135,7 +135,7 @@ pub(super) const HEADER: [Head; 22] = [
     head(Hover::Button(Button::Big), "BIG", "BIG", |app| app.view.big, |_| Wears::Word(String::from("BIG"))),
     Head { shown: |app| app.group_label().is_some(), ..head(Hover::Button(Button::Group), "UNGROUP", "", |_| false, |app| Wears::Fold(String::from(app.group_label().unwrap_or_default()), Mark::Group)) },
     Head { shown: |app| app.bounce_offered(), ..head(Hover::Button(Button::Bounce), "BOUNCE", "", |_| false, |_| Wears::Fold(String::from("BOUNCE"), Mark::Bounce)) },
-    Head { shown: |app| app.bounce_offered(), ..head(Hover::Button(Button::Swell), "SWELL", "", |_| false, |_| Wears::Fold(String::from("SWELL"), Mark::Swell)) },
+    Head { shown: |app| app.swell_offered(), ..head(Hover::Button(Button::Swell), "SWELL", "", |_| false, |_| Wears::Fold(String::from("SWELL"), Mark::Swell)) },
     Head { shown: |app| !app.flatten_targets().is_empty(), ..head(Hover::Button(Button::Flatten), "FLATTEN", "", |_| false, |_| Wears::Fold(String::from("FLATTEN"), Mark::Flatten)) },
 ];
 
@@ -279,11 +279,6 @@ pub(super) fn tile_clear(tile: Rect) -> Rect {
 pub(super) fn tile_send(tile: Rect, slot: usize) -> Rect {
     let button = tile_button(tile, slot);
     Rect::new(button.x, button.y - CELL_H + CONTROL_BORDER, button.w, CELL_H)
-}
-
-pub(super) fn tile_print(tile: Rect) -> Rect {
-    let (first, last) = (tile_send(tile, 0), tile_send(tile, SENDS_PER_BANK - 1));
-    Rect::new(first.x, first.y - CELL_H + CONTROL_BORDER, last.x + last.w - first.x, CELL_H)
 }
 
 pub(super) fn append_button(tile: Rect, slot: usize) -> Rect {

@@ -5,7 +5,6 @@ use crate::project::LfoShape;
 use super::view::return_name;
 use super::tracks::{TRACK_BUTTONS, TrackButton, TrackDrag};
 use super::files::ADD_ITEMS;
-use super::swell::PRINT;
 
 pub(super) const AUTO_NODE: i32 = 9;
 pub(super) const AUTO_HALO: i32 = 13;
@@ -244,7 +243,6 @@ impl App {
         };
         let top = title.y + title.h;
         let band = Rect::new(inner.x, top, inner.w, tile_send(tile, 0).y - top);
-        let printing = readout.is_none() && self.print_offered(track);
         if let Some(readout) = readout {
             self.list.text_centered(band, &readout, Tone::Ink100, TEXT_SCALE);
         } else if let Some(from) = self.project.tracks[track].follows.and_then(|source| self.project.tracks.get(source)) {
@@ -259,7 +257,7 @@ impl App {
                 TrackButton::Solo => state.solo,
                 TrackButton::Mute => state.mute,
                 TrackButton::Add => self.menu.map(Menu::root) == Some(Menu::Add(track)),
-                TrackButton::Delete | TrackButton::Print => false,
+                TrackButton::Delete => false,
             };
             let hover = self.hover == Hover::Track(track, *button);
             self.draw_control(tile_button(tile, slot), CONTROL_BORDER, label, false, hover, on);
@@ -269,9 +267,6 @@ impl App {
             if lit[slot - 1] && lit[slot] {
                 self.list.divide(tile_button(tile, slot - 1), tile_button(tile, slot), CONTROL_BORDER);
             }
-        }
-        if printing {
-            self.draw_control(tile_print(tile), CONTROL_BORDER, PRINT, false, self.hover == Hover::Track(track, TrackButton::Print), false);
         }
         for slot in 0..SENDS_PER_BANK {
             let send = self.send_ordinal(slot);

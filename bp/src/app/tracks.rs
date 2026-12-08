@@ -8,7 +8,6 @@ pub(super) enum TrackButton {
     Solo,
     Mute,
     Add,
-    Print,
 }
 
 pub(super) const TRACK_BUTTONS: [(TrackButton, &str); 4] = [
@@ -693,7 +692,6 @@ impl App {
                 self.menu = Some(Menu::Add(index));
                 true
             }
-            TrackButton::Print => self.start_print(index),
         }
     }
 
@@ -733,9 +731,6 @@ impl App {
                 if tile_send(tile, slot).intersect(viewport).contains(x, y) {
                     return Some(Hover::TrackSend(index, slot));
                 }
-            }
-            if self.print_offered(index) && tile_print(tile).intersect(viewport).contains(x, y) {
-                return Some(Hover::Track(index, TrackButton::Print));
             }
             if volume_inner(tile).intersect(viewport).contains(x, y) {
                 return Some(Hover::Volume(index));

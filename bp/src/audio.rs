@@ -45,6 +45,7 @@ pub(crate) const EXPORT_SAMPLE_RATE: f64 = wav::SAMPLE_RATE as f64;
 const EXPORT_BLOCK: usize = 4096;
 const EXPORT_TAIL_SECONDS: f64 = 2.0;
 const EXPORT_LONGEST_TAIL_SECONDS: f64 = 60.0;
+pub(crate) const EXPORT_SWELL_TAIL_SECONDS: f64 = 30.0;
 const EXPORT_SILENCE: f32 = 1e-3;
 const EXPORT_SPARED_CORES: usize = 2;
 const PRINT_TAIL_SECONDS: f64 = 600.0;
@@ -545,6 +546,7 @@ pub(crate) fn pours(project: &Project, heard: &[bool], track: usize) -> bool {
 pub enum Tail {
     Cut,
     Rings,
+    Swell,
 }
 
 #[derive(Clone, Copy)]
@@ -565,6 +567,7 @@ impl Reach {
         let (hold, longest) = match tail {
             Tail::Cut => (0, 0),
             Tail::Rings => (seconds(EXPORT_TAIL_SECONDS), seconds(EXPORT_LONGEST_TAIL_SECONDS)),
+            Tail::Swell => (seconds(EXPORT_SWELL_TAIL_SECONDS), seconds(EXPORT_SWELL_TAIL_SECONDS)),
         };
         let most = song.saturating_add(longest).min(wav::MAX_FRAMES);
         Some(Reach { song: song.min(most), hold, most })
@@ -624,7 +627,11 @@ impl<T: Send + 'static> Job<T> {
 
 pub(crate) fn render_span(project: &Project, waves: &[Arc<Wave>], span: (i32, i32), tail: Tail, solo: Option<usize>, solos: &[Option<CoreSolo>], counted: &AtomicUsize, stopped: &AtomicBool, measuring: Option<usize>, mut heard: impl FnMut(&[f32], &[f32]), mut gauged: impl FnMut(&Audio, usize), finished: impl FnOnce(&Audio)) -> Option<()> {
     let Reach { song, hold, most } = Reach::of(project.bpm, span, tail)?;
-    let (mut audio, mut renderer) = Audio::open(EXPORT_SAMPLE_RATE, EXPORT_BLOCK, Seer::Inline);
+    let seen = match tail {
+        Tail::Swell => (beats(span.0), beats(span.1) + EXPORT_SWELL_TAIL_SECONDS * project.bpm / 60.0),
+        Tail::Cut | Tail::Rings => (0.0, 0.0),
+    };
+    let (mut audio, mut renderer) = Audio::open(EXPORT_SAMPLE_RATE, EXPORT_BLOCK, Seer::Inline { seen });
     renderer.patient();
     renderer.start_workers(std::thread::available_parallelism().map_or(0, |cores| cores.get().saturating_sub(EXPORT_SPARED_CORES)), || None);
     audio.sync(project, solo, solos, waves);

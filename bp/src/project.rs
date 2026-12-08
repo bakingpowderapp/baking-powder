@@ -86,7 +86,6 @@ pub struct Track {
     pub inside: bool,
     pub folded: bool,
     pub follows: Option<usize>,
-    pub swell: bool,
 }
 
 impl Track {
@@ -100,7 +99,7 @@ impl Track {
     }
 
     pub fn blank() -> Track {
-        Track { name: String::new(), brief: String::new(), sound: String::new(), sound_desc: String::new(), solo: false, mute: false, gain: 1.0, delay_ms: 0.0, sends: [0.0; SEND_COUNT], rack: vec![Row::Midi(MidiRow::DEFAULT), Row::Core(Layer::DEFAULT)], clips: Vec::new(), automation: Automation::NONE, audio: false, group: false, inside: false, folded: false, follows: None, swell: false }
+        Track { name: String::new(), brief: String::new(), sound: String::new(), sound_desc: String::new(), solo: false, mute: false, gain: 1.0, delay_ms: 0.0, sends: [0.0; SEND_COUNT], rack: vec![Row::Midi(MidiRow::DEFAULT), Row::Core(Layer::DEFAULT)], clips: Vec::new(), automation: Automation::NONE, audio: false, group: false, inside: false, folded: false, follows: None }
     }
 
     pub fn audio() -> Track {

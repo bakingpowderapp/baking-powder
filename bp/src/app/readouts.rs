@@ -5,6 +5,7 @@ use super::presets::{STOCK_DESC, Site, stocked};
 use super::tracks::TRIM_DESC;
 use super::files::spanned;
 use super::swell::SWELL_DESC;
+use super::purge::{PURGE_DESC, purged};
 
 const WAVE_HINT: &str = "Press to hear, double-press for a new audio track";
 const WAVE_LOADING_HINT: &str = "Press again to stop it; double-press for a new audio track";
@@ -255,6 +256,7 @@ impl App {
             }
             Hover::Trim => Some(("MASTER", String::from("MIX"), String::new(), TRIM_DESC)),
             Hover::Button(Button::Swell) => self.swell_target().map(|(track, index)| ("SWELL", spanned(self.project.tracks[track].clips[index].length).to_uppercase(), String::new(), SWELL_DESC)),
+            Hover::Button(Button::Purge) => Some(purged(&self.project).len()).filter(|&doomed| doomed > 0).map(|doomed| ("PURGE", counted(doomed as i32, TRACK), String::new(), PURGE_DESC)),
             Hover::Item(index) => self.menu.and_then(|menu| self.delay_bar(menu, index)).map(|track| (TRACK, String::from(DELAY), milliseconds(self.project.tracks[track].delay_ms), "Drag up for later, down for earlier, 100 ms at most; SHIFT-drag for tenths, double-press for 0")),
             Hover::Rack => self.rack.handled().and_then(|row| self.project.rack(self.host()).get(row).map(|entry| (row, entry))).map(|(row, entry)| (entry.label(), String::from("TIMES"), format!("{}\u{d7}", entry.times()), if row == 0 && entry.is_midi() { TIMES_FIXED_HINT } else { TIMES_HINT })),
             _ => None,

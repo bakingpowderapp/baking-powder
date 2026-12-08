@@ -452,6 +452,9 @@ impl App {
             Button::Flatten => {
                 self.start_flatten();
             }
+            Button::Purge => {
+                self.purge_empty();
+            }
             Button::Play => self.play(),
             Button::Stop => {
                 if self.playing {

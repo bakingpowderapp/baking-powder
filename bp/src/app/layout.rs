@@ -106,7 +106,7 @@ const fn mark(button: Button, on: fn(&App) -> bool, wears: fn(&App) -> Wears) ->
     head(Hover::Button(button), "", "", on, wears)
 }
 
-pub(super) const HEADER: [Head; 22] = [
+pub(super) const HEADER: [Head; 23] = [
     mark(Button::Play, |app| app.playing, |_| Wears::Mark(Mark::Play)),
     mark(Button::Stop, |_| false, |_| Wears::Mark(Mark::Stop)),
     mark(Button::Record, |app| app.live.take.is_some(), |_| Wears::Mark(Mark::Record)),
@@ -137,6 +137,7 @@ pub(super) const HEADER: [Head; 22] = [
     Head { shown: |app| app.bounce_offered(), ..head(Hover::Button(Button::Bounce), "BOUNCE", "", |_| false, |_| Wears::Fold(String::from("BOUNCE"), Mark::Bounce)) },
     Head { shown: |app| app.swell_offered(), ..head(Hover::Button(Button::Swell), "SWELL", "", |_| false, |_| Wears::Fold(String::from("SWELL"), Mark::Swell)) },
     Head { shown: |app| !app.flatten_targets().is_empty(), ..head(Hover::Button(Button::Flatten), "FLATTEN", "", |_| false, |_| Wears::Fold(String::from("FLATTEN"), Mark::Flatten)) },
+    Head { shown: |app| app.purge_offered(), ..head(Hover::Button(Button::Purge), "PURGE", "", |_| false, |_| Wears::Fold(String::from("PURGE"), Mark::Purge)) },
 ];
 
 const FOLD_W: i32 = 1280;

@@ -1,4 +1,4 @@
-use super::{EXPORT, LIBRARY, LISTEN, MOST_REPLY_BYTES, SWELL, Reply, Shelf, catalogue, counted, harmony, library, notes, object, path, write};
+use super::{EXPORT, LIBRARY, LISTEN, MOST_REPLY_BYTES, PURGE, SWELL, Reply, Shelf, catalogue, counted, harmony, library, notes, object, path, write};
 use crate::browser::{self, Kind};
 use crate::flatten::Sent;
 use sdk::json::{self, Json};
@@ -28,6 +28,7 @@ pub trait Host {
     fn save_copy(&mut self, path: String) -> String;
     fn render(&mut self, path: String, span: Option<(f64, f64)>) -> Result<String, String>;
     fn swell(&mut self, clip: Option<(usize, usize)>) -> Result<String, String>;
+    fn purge(&mut self) -> Result<String, String>;
     fn export_midi(&mut self, parts: &[(String, Vec<Json>)], bpm: Option<f64>, span: Option<(f64, f64)>, path: String) -> Result<String, String>;
     fn ask_folder(&mut self, at: Option<String>);
     fn sampled(&self, steps: &[String], beats: &[f64]) -> Result<Vec<f64>, String>;
@@ -92,6 +93,7 @@ pub fn serve(host: &mut dyn Host, tool: &str, args: &Json) -> Reply {
         "save" => saved(host, args),
         EXPORT => exported(host, args),
         SWELL => swelled(host, args),
+        PURGE => host.purge(),
         LISTEN => Err(String::from("listen is answered by the app once its render ends")),
         _ => Err(format!("No tool named {tool}")),
     };

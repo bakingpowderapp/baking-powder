@@ -1,4 +1,4 @@
-use super::{EXPORT, LIBRARY, LISTEN, SWELL, object, text};
+use super::{EXPORT, LIBRARY, LISTEN, PURGE, SWELL, object, text};
 use sdk::json::Json;
 
 pub const INSTRUCTIONS: &str = include_str!("instructions.md");
@@ -141,6 +141,7 @@ const TOOLS: &[Tool] = &[
     Tool { name: "save", about: "Save project, waves and versions; copy true leaves the project on its own file. New paths make missing folders, never overwrite files or touch Factory. preset saves a rack row or a rack as a preset instead, with a description.", args: &[SAVE_TO, COPY_SAVE, PRESET, EFFECTS, DESCRIPTION, OVERWRITE], effect: Effect::Edits },
     Tool { name: EXPORT, about: "Export WAV, of the song or one audio clip, or MIDI from clips, tracks or the whole song, one MIDI track each; returns once written. A WAV of the song stops playback. Makes missing folders; cannot overwrite files or target Factory.", args: &[EXPORT_TO, CLIP, BPM, RENDER_FROM, RENDER_UNTIL], effect: Effect::Edits },
     Tool { name: SWELL, about: "As SWELL in the app: render one clip alone through its track's instrument and rack from its start until 30 s after its end, drop the clip's body, keep the tail that rang after it, trailing silence under -60 dB dropped, reversed, as one audio clip ending exactly where the clip started. The clip is gone; the track turns audio with its rack cleared, keeping its name, mix and other clips. The swell opens with a 5 ms fade-in, starting no earlier than beat 0 or the end of the clip before it. Needs room before the clip, and on a MIDI track the clip alone. One undo step; returns once it lands.", args: &[SWELL_CLIP], effect: Effect::Edits },
+    Tool { name: PURGE, about: "As PURGE in the app's header: remove every audio and MIDI track with no clips that follows none with clips, then every group left without members; a track stays while a staying track, return or master takes its signal. See manual path guide. One undo step.", args: &[], effect: Effect::Edits },
     Tool { name: LISTEN, about: "Render and measure loudness, peaks, stereo, bands, dynamics and flags, per track, return and bar or span; spans add peakBeat and hits, each where its attack starts, its peak and its brightness; against nulls the render with a revision's; path or difference keeps a .wav; preview returns up to 30 s of the render as audio. Track and return meters precede master. Playback keeps running. See manual path guide.", args: &[LISTEN_FROM, LISTEN_UNTIL, ALONE, CORE, CORE_EFFECTS, RETURN, SPANS, AGAINST, LISTEN_DETAILS, LISTEN_TO, DIFFERENCE, LISTEN_PREVIEW], effect: Effect::Keeps },
 ];
 

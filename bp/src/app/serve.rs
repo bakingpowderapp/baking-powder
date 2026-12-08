@@ -961,6 +961,15 @@ impl Host for App {
         Ok(format!("Swelling tracks/{track}/clips/{index}"))
     }
 
+    fn purge(&mut self) -> Result<String, String> {
+        let doomed = self.purge_empty();
+        if doomed.is_empty() {
+            return Err(String::from("Nothing to purge: every track holds clips, follows a track that does, holds a staying member or gives a staying row its signal"));
+        }
+        let named: Vec<String> = doomed.iter().map(|(track, name, kind)| format!("tracks/{track} {name} ({})", kind.to_lowercase())).collect();
+        Ok(format!("Purged {}, numbered as before: {}; the tracks left are renumbered, follows and sourceTrack with them", mcp::counted(doomed.len(), "track"), named.join(", ")))
+    }
+
     fn export_midi(&mut self, parts: &[(String, Vec<Json>)], bpm: Option<f64>, span: Option<(f64, f64)>, path: String) -> Result<String, String> {
         let bpm = match bpm {
             Some(bpm) if (LEAST_BPM..=MOST_BPM).contains(&bpm) => bpm,

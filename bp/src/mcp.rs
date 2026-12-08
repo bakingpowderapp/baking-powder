@@ -32,6 +32,7 @@ pub const LISTEN: &str = "listen";
 pub const LIBRARY: &str = "library";
 pub const EXPORT: &str = "export";
 pub const SWELL: &str = "swell";
+pub const PURGE: &str = "purge";
 const PATIENCE: Duration = Duration::from_secs(10);
 const RENDER_PATIENCE: Duration = Duration::from_secs(600);
 const CLAIM_PATIENCE: Duration = Duration::from_millis(50);

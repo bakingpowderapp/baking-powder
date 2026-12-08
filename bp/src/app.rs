@@ -84,6 +84,7 @@ mod keys;
 mod layout;
 mod pool;
 mod presets;
+mod purge;
 mod readouts;
 mod region;
 mod rows;
@@ -228,6 +229,7 @@ enum Button {
     Bounce,
     Swell,
     Flatten,
+    Purge,
     Close,
     CopyMcp,
     Save,
@@ -312,6 +314,7 @@ enum Mark {
     Swell,
     Bounce,
     Flatten,
+    Purge,
 }
 
 impl Mark {
@@ -326,7 +329,7 @@ impl Mark {
             Mark::Chord => (11, 7),
             Mark::Hold => (13, 8),
             Mark::Automation | Mark::Group | Mark::Swell => (13, 9),
-            Mark::Lock => (11, 12),
+            Mark::Lock | Mark::Purge => (11, 12),
             Mark::Robot | Mark::Bounce | Mark::Flatten => (13, 11),
         }
     }

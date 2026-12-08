@@ -354,6 +354,7 @@ enum Drag {
     Tempo(transport::TempoDrag),
     Zoom(drags::ZoomDrag),
     ZoomAt(drags::ZoomAt),
+    Pan(drags::PanDrag),
     Track(tracks::TrackDrag),
     Clip(clips::ClipDrag),
     Chord(clips::ChordDrag),

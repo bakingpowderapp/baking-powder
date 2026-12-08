@@ -8,6 +8,7 @@ const TEMPO_PX_PER_STEP: i32 = 2;
 const SEND_THROW: f32 = 100.0;
 const DELAY_PX_PER_STEP: i32 = 2;
 const DELAY_FINE_STEPS_PER_MS: f32 = 10.0;
+const PAN_GLIDE: f64 = 0.25;
 
 #[derive(Clone, Copy)]
 pub(super) struct ZoomDrag {
@@ -22,6 +23,12 @@ pub(super) struct ZoomAt {
     pub(super) origin: (i32, i32),
     pub(super) beat_w: f64,
     pub(super) beat: f64,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct PanDrag {
+    x: i32,
+    scroll: f64,
 }
 
 impl App {
@@ -56,6 +63,14 @@ impl App {
                 let beat_w = (drag.beat_w * (f64::from(y - drag.origin.1) / grid::ZOOM_PX_PER_DOUBLE).exp2()).clamp(grid::BEAT_W_MIN, grid::BEAT_W_MAX);
                 let (beat, x) = (drag.beat, drag.origin.0);
                 self.set_view_under(beat_w, beat, x)
+            }
+            Some(Drag::Pan(drag)) => {
+                drag.scroll = (drag.scroll - f64::from(x - drag.x) * PAN_GLIDE).max(0.0);
+                drag.x = x;
+                let scroll = drag.scroll.round() as i32;
+                let changed = scroll != self.timeline.grid_scroll;
+                self.timeline.grid_scroll = scroll;
+                changed
             }
             Some(Drag::Track(drag)) => {
                 drag.y = y;
@@ -251,7 +266,7 @@ impl App {
             return false;
         };
         match drag {
-            Drag::Contrast(_) | Drag::ScreenZoom(_) | Drag::Preview(_) | Drag::Tempo(_) | Drag::Zoom(_) | Drag::ZoomAt(_) | Drag::Volume(_) | Drag::Delay(_) | Drag::Master(_) | Drag::Trim(_) | Drag::Auto { .. } | Drag::Head | Drag::WaveZoom(_) | Drag::WaveZoomAt(_) | Drag::Fade(_) => {}
+            Drag::Contrast(_) | Drag::ScreenZoom(_) | Drag::Preview(_) | Drag::Tempo(_) | Drag::Zoom(_) | Drag::ZoomAt(_) | Drag::Pan(_) | Drag::Volume(_) | Drag::Delay(_) | Drag::Master(_) | Drag::Trim(_) | Drag::Auto { .. } | Drag::Head | Drag::WaveZoom(_) | Drag::WaveZoomAt(_) | Drag::Fade(_) => {}
             Drag::Region(drag) => {
                 if !drag.armed {
                     self.mark_start(self.ruler_lane().floored(drag.origin.0).max(0));
@@ -325,6 +340,11 @@ impl App {
 
     pub(super) fn zoom_at(&mut self, x: i32, y: i32) -> bool {
         self.drag = Some(Drag::ZoomAt(ZoomAt { origin: (x, y), beat_w: self.timeline.beat_w, beat: self.timeline.beat_under(x) }));
+        true
+    }
+
+    pub(super) fn pan_at(&mut self, x: i32) -> bool {
+        self.drag = Some(Drag::Pan(PanDrag { x, scroll: f64::from(self.timeline.grid_scroll) }));
         true
     }
 }

@@ -522,6 +522,7 @@ impl App {
             Hover::TrackSend(track, slot) => self.arm_send(track, slot),
             Hover::Master => self.arm_return(),
             Hover::Lfo(lane) => self.arm_lfo(lane, x, y),
+            Hover::Lane(_) | Hover::Clip(..) | Hover::Curve(_) if self.shift => self.pan_at(x),
             Hover::Lane(_) | Hover::Clip(..) | Hover::Curve(_) => self.zoom_at(x, y),
             Hover::Roll => self.roll_zoom_at(x, y),
             Hover::WaveBody(_) | Hover::WaveFade(..) | Hover::WaveCeiling(..) => self.wave_zoom_at(x, y),

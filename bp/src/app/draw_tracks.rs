@@ -16,6 +16,8 @@ const PASTE_HALO: i32 = 1;
 const STRIP_GAP: i32 = 2;
 const STRIP_LEAST: i32 = 6;
 const OPEN_GROUP_EDGE: bool = true;
+const EMPTY_WORD: &str = "EMPTY";
+const EMPTY_LEAST_H: i32 = font::GLYPH_H * TEXT_SCALE + 2 * HEADER_PAD;
 
 fn region_rect(lane: Lane, region: &Region) -> Rect {
     let (left, right) = (lane.x_of(region.start), lane.x_of(region.end));
@@ -248,6 +250,8 @@ impl App {
         } else if let Some(from) = self.project.tracks[track].follows.and_then(|source| self.project.tracks.get(source)) {
             let glyphs = font::glyphs_in(inner.x + inner.w - x, face::LABEL_SCALE);
             self.list.text(x, band.y + (band.h - font::GLYPH_H * face::LABEL_SCALE) / 2, &font::shortened(&from.name, glyphs), Tone::Ink50, face::LABEL_SCALE);
+        } else if self.shows_empty(track) && band.h >= EMPTY_LEAST_H && x + font::width(EMPTY_WORD, TEXT_SCALE) <= inner.x + inner.w - HEADER_PAD {
+            self.list.text(x, band.y + (band.h - font::GLYPH_H * TEXT_SCALE) / 2, EMPTY_WORD, Tone::Ink50, TEXT_SCALE);
         }
         self.list.clip(Some(viewport));
         let mut lit = Vec::with_capacity(TRACK_BUTTONS.len());
@@ -278,6 +282,12 @@ impl App {
             }
         }
         self.draw_volume(track, tile);
+    }
+
+    fn shows_empty(&self, track: usize) -> bool {
+        let state = &self.project.tracks[track];
+        let taking = self.live.take.is_some() && track == self.selection.track;
+        !state.group && state.clips.is_empty() && !taking
     }
 
     pub(super) fn draw_lane(&mut self, track: usize, tile: Rect, viewport: Rect) {

@@ -8,7 +8,7 @@ const TEMPO_PX_PER_STEP: i32 = 2;
 const SEND_THROW: f32 = 100.0;
 const DELAY_PX_PER_STEP: i32 = 2;
 const DELAY_FINE_STEPS_PER_MS: f32 = 10.0;
-const PAN_GLIDE: f64 = 0.25;
+const PAN_GLIDE: f64 = 0.5;
 
 #[derive(Clone, Copy)]
 pub(super) struct ZoomDrag {

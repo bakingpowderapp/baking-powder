@@ -2,7 +2,7 @@ use sdk::draw::{DrawList, Rect, Tone};
 use sdk::face::{self, CELL, FRAME, PITCH};
 use sdk::font;
 use super::tree::{Body, Line, Node};
-use super::{Bar, Browser, Cells, Ghost, Hit, ASIDE_SCALE, BIG, NAME_SCALE, PAD, PENDING, SEARCH};
+use super::{Bar, Browser, Cells, Ghost, Hit, ASIDE_SCALE, BIG, NAME_SCALE, PAD};
 
 const FOLD_W: i32 = 4;
 const FOLD_H: i32 = 7;
@@ -101,17 +101,12 @@ impl Browser {
         draw_mark(list, inner, &GLASS_MARK, GLASS_SIZE, if filtering { Tone::Ground } else { Tone::Ink100 });
         let search = self.search.as_ref();
         let text = search.map_or("", |search| search.text.as_str());
-        let aside = match self.found() {
-            _ if !filtering => String::new(),
-            Some(found) => found.to_string(),
-            None => String::from(PENDING),
-        };
         if search.is_some_and(|search| search.focused) {
-            draw_name(list, name, "", &aside, Some(text), false, true, hovered);
+            draw_name(list, name, "", &self.aside(name), Some(text), false, true, hovered);
         } else if text.is_empty() {
-            draw_name(list, name, SEARCH, "", None, true, false, hovered);
+            draw_name(list, name, &self.placeholder(), "", None, true, false, hovered);
         } else {
-            draw_name(list, name, text, &aside, None, false, false, hovered);
+            draw_name(list, name, text, &self.aside(name), None, false, false, hovered);
         }
     }
 

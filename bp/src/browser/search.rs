@@ -1,8 +1,9 @@
+use sdk::draw::Rect;
 use sdk::face::FRAME;
 use sdk::font;
 use sdk::keyboard::Key;
-use super::tree::{Found, Node, parent_of};
-use super::{Action, Browser, COUNT_ROOM, NAME_SCALE, PAD, Search, Shelf};
+use super::tree::{Found, Node, inside, parent_of};
+use super::{Action, Browser, ASIDE_SCALE, COUNT_ROOM, NAME_SCALE, PAD, PENDING, SEARCH, Scope, Search, Shelf};
 
 impl Browser {
     pub(super) fn focus(&mut self) -> Option<Action> {
@@ -27,9 +28,51 @@ impl Browser {
         };
         if !search.text.is_empty() {
             self.scroll = search.scroll;
+            self.reselect(search.scope);
         }
         self.settle();
         true
+    }
+
+    fn reselect(&mut self, scope: Option<Scope>) {
+        if let Some(scope) = scope {
+            self.selected = Some(scope.path);
+            self.rename = None;
+        }
+    }
+
+    fn picked_folder(&self) -> Option<&Node> {
+        self.selected.as_deref().and_then(|selected| self.node(selected)).filter(|node| node.is_folder())
+    }
+
+    pub(super) fn scope(&self) -> Option<&str> {
+        match self.hits() {
+            Some(search) => search.scope.as_ref().map(|scope| scope.name.as_str()),
+            None => self.picked_folder().map(|node| node.name.as_str()),
+        }
+    }
+
+    pub(super) fn placeholder(&self) -> String {
+        self.scope().map_or_else(|| String::from(SEARCH), |scope| format!("{SEARCH} {scope}"))
+    }
+
+    fn aside_room(&self, name: Rect) -> i32 {
+        let half = (name.w - 2 * FRAME) / 2;
+        self.scope().map_or(COUNT_ROOM, |scope| (COUNT_ROOM + font::width(&format!(" in {scope}"), ASIDE_SCALE)).min(half).max(COUNT_ROOM))
+    }
+
+    pub(super) fn aside(&self, name: Rect) -> String {
+        let count = match self.found() {
+            _ if !self.filtering() => None,
+            Some(found) => Some(found.to_string()),
+            None => Some(String::from(PENDING)),
+        };
+        let Some(scope) = self.scope() else {
+            return count.unwrap_or_default();
+        };
+        let lead = count.map_or_else(|| String::from("in "), |count| format!("{count} in "));
+        let fit = font::glyphs_in(self.aside_room(name), ASIDE_SCALE).saturating_sub(lead.chars().count()).max(1);
+        format!("{lead}{}", font::shortened(scope, fit))
     }
 
     pub fn scans(&mut self) -> Vec<String> {
@@ -85,7 +128,9 @@ impl Browser {
         if let Some(search) = &mut self.search {
             let words: Vec<&str> = search.text.split_whitespace().collect();
             let (hearts, hearting) = (&self.hearts, self.parked.is_some());
-            let fits = |node: &Node| words.iter().all(|word| has(&node.name, word)) && (!hearting || hearts.contains(&node.path));
+            let scope = search.scope.as_ref().map(|scope| scope.path.as_str());
+            let within = |path: &str| scope.is_none_or(|scope| inside(path, scope).is_some_and(|rest| !rest.is_empty()));
+            let fits = |node: &Node| within(&node.path) && words.iter().all(|word| has(&node.name, word)) && (!hearting || hearts.contains(&node.path));
             search.hits = if words.is_empty() {
                 Vec::new()
             } else {
@@ -96,12 +141,14 @@ impl Browser {
     }
 
     fn search_limit(&self) -> usize {
-        font::glyphs_in(self.bar_when(true).name.w - 2 * FRAME - 3 * PAD - COUNT_ROOM, NAME_SCALE)
+        let name = self.bar_when(true).name;
+        font::glyphs_in(name.w - 2 * FRAME - 3 * PAD - self.aside_room(name), NAME_SCALE)
     }
 
     fn typed(&mut self, c: char, command: bool) -> (bool, Option<Action>) {
         let limit = self.search_limit();
         let scroll = self.scroll;
+        let scope = self.picked_folder().map(|node| Scope { path: node.path.clone(), name: node.name.clone() });
         let Some(search) = &mut self.search else {
             return (false, None);
         };
@@ -110,6 +157,7 @@ impl Browser {
         }
         if search.text.is_empty() {
             search.scroll = scroll;
+            search.scope = scope;
         }
         search.text.push(c);
         self.scroll = 0;
@@ -125,6 +173,8 @@ impl Browser {
             return (false, None);
         }
         self.scroll = if search.text.is_empty() { search.scroll } else { 0 };
+        let scope = if search.text.is_empty() { search.scope.take() } else { None };
+        self.reselect(scope);
         self.refilter();
         (true, None)
     }

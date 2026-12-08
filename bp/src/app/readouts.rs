@@ -189,13 +189,19 @@ impl App {
                 }),
             Hover::Browser => self.browser.under().and_then(|under| Some(match under {
                 Under::Add => ("BROWSER", String::from("ADD FOLDER"), String::new(), "Press to choose a folder, or drop one in"),
-                Under::Search { text, found } => {
+                Under::Search { text, found, scope } => {
                     let value = match found {
                         Some(found) => counted(found as i32, "FILE"),
                         None if text.is_empty() => String::new(),
                         None => String::from("SCANNING"),
                     };
-                    ("BROWSER", String::from(if text.is_empty() { "SEARCH" } else { text }), value, "Search filenames in these folders. Up and Down select, Escape leaves")
+                    let name = match scope {
+                        _ if !text.is_empty() => String::from(text),
+                        Some(scope) => format!("SEARCH {scope}"),
+                        None => String::from("SEARCH"),
+                    };
+                    let help = if scope.is_some() { "Search filenames in the selected folder; press the folder again for all. Up and Down select, Escape leaves" } else { "Search filenames in these folders. Up and Down select, Escape leaves" };
+                    ("BROWSER", name, value, help)
                 }
                 Under::Clear => ("BROWSER", String::from("SEARCH"), String::from("CLEAR"), "Clears the search and shows the folders"),
                 Under::Refresh => ("BROWSER", String::from("FOLDERS"), String::from("REFRESH"), "Reads every folder again from disk"),

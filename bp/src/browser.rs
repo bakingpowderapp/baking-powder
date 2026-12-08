@@ -106,11 +106,17 @@ struct Shelf {
     entries: Vec<Node>,
 }
 
+struct Scope {
+    path: String,
+    name: String,
+}
+
 #[derive(Default)]
 struct Search {
     text: String,
     focused: bool,
     scroll: usize,
+    scope: Option<Scope>,
     shelves: Vec<Shelf>,
     hits: Vec<(usize, usize)>,
 }
@@ -145,7 +151,7 @@ pub enum Action {
 
 pub enum Under<'a> {
     Add,
-    Search { text: &'a str, found: Option<usize> },
+    Search { text: &'a str, found: Option<usize>, scope: Option<&'a str> },
     Clear,
     Refresh,
     Big,
@@ -570,7 +576,7 @@ impl Browser {
     pub fn under(&self) -> Option<Under<'_>> {
         let index = match self.hover {
             Hit::Add => return Some(Under::Add),
-            Hit::Search => return Some(Under::Search { text: self.search.as_ref().map_or("", |search| search.text.as_str()), found: self.found() }),
+            Hit::Search => return Some(Under::Search { text: self.search.as_ref().map_or("", |search| search.text.as_str()), found: self.found(), scope: self.scope() }),
             Hit::Clear => return Some(Under::Clear),
             Hit::Refresh => return Some(Under::Refresh),
             Hit::Big => return Some(Under::Big),
@@ -726,7 +732,12 @@ impl Browser {
         let index = match hit {
             Hit::Add => return (false, Some(Action::Add)),
             Hit::Nothing => return (self.unpick(), None),
-            Hit::Mark(index) => return (true, self.toggle(index)),
+            Hit::Mark(index) => {
+                if self.path_at(index) == self.selected {
+                    self.unpick();
+                }
+                return (true, self.toggle(index));
+            }
             Hit::Grip(index) => {
                 self.lift_folder(index, y);
                 return (true, None);
@@ -762,7 +773,7 @@ impl Browser {
         self.rename = None;
         match pressed {
             Pressed::Folder(path) => {
-                self.selected = Some(path);
+                self.selected = (self.selected.as_ref() != Some(&path)).then_some(path);
                 if clicks >= 2 {
                     return (true, self.toggle(index));
                 }

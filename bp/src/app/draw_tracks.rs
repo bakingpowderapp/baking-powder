@@ -328,7 +328,7 @@ impl App {
                 let picked = self.selection.clips.contains(&(*member, clip.start));
                 let moved = if picked { shift } else { 0 };
                 let whole = lane.clip_rect(clip.start + moved, clip.length);
-                list.fill(Rect::new(whole.x, y, whole.w, h), if picked { Tone::Ink50 } else { Tone::Ink25 });
+                list.fill(Rect::new(whole.x, y, whole.w, h), if picked { Tone::Ink75 } else { Tone::Ink50 });
             }
         }
         for (index, clip) in self.project.tracks[track].clips.iter().enumerate() {

@@ -183,12 +183,13 @@ pub(crate) struct Stream {
     opened: usize,
     primed: usize,
     scanned: usize,
+    spared: (i64, u128),
     onsets: Onsets,
 }
 
 impl Stream {
     pub(crate) fn new(max_frames: usize) -> Stream {
-        Stream { now: 0, clocked: 0, events: Vec::with_capacity(max_frames.max(EVENTS) + KEYS), sounding: 0, opened: 0, primed: 0, scanned: 0, onsets: Onsets::new() }
+        Stream { now: 0, clocked: 0, events: Vec::with_capacity(max_frames.max(EVENTS) + KEYS), sounding: 0, opened: 0, primed: 0, scanned: 0, spared: (0, 0), onsets: Onsets::new() }
     }
 
     pub(in crate::audio) fn onsets(&self) -> &Onsets {
@@ -224,13 +225,26 @@ impl Stream {
     }
 
     pub(super) fn copy_from(&mut self, other: &Stream) {
+        let (frame, mut spared) = other.spared;
         self.events.clear();
-        self.events.extend_from_slice(&other.events[..other.events.len().min(self.events.capacity())]);
         self.clocked = other.clocked;
+        for (index, &(at, event)) in other.events.iter().enumerate().take(self.events.capacity()) {
+            if let Event::Off { midi } = event
+                && index >= other.primed
+                && at == frame
+                && spared & note(midi) != 0
+            {
+                spared &= !note(midi);
+                self.clocked -= usize::from(index < other.clocked);
+                continue;
+            }
+            self.events.push((at, event));
+        }
     }
 
     pub(super) fn clear(&mut self) {
         self.events.clear();
+        self.spared = (0, 0);
         self.clocked = 0;
         self.opened = 0;
         self.primed = 0;
@@ -325,6 +339,7 @@ impl Stream {
         if released == 0 {
             return;
         }
+        self.spared = (now, released);
         let mut kept = opened;
         let (clocked, scanned) = (self.clocked, self.scanned);
         for index in opened..self.events.len() {

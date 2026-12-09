@@ -292,9 +292,12 @@ impl Slot {
         }
     }
 
-    pub fn draw_plain(&self, face: &Face, list: &mut DrawList) {
+    pub fn draw_plain(&self, face: &Face, list: &mut DrawList, picture: &Picture) {
         let rows = self.readout_rows();
-        each!(&self.params, |cells, p| face.draw(list, rows, cells, p, |_, _| {}))
+        each!(&self.params, |cells, p| face.draw(list, rows, cells, p, |_, _| {}));
+        if let Params::Eq(p) = &self.params {
+            eq::draw_held(face, list, rows, p, picture);
+        }
     }
 
     pub fn draw(&self, face: &Face, list: &mut DrawList, picture: &Picture, readings: Readings) {
@@ -309,7 +312,10 @@ impl Slot {
             _ => {}
         }
         match &self.params {
-            Params::Eq(p) => face.draw(list, rows, &eq::CELLS, p, |list, inner| draw_curve(list, inner, p, picture.band, spectrum)),
+            Params::Eq(p) => {
+                face.draw(list, rows, &eq::CELLS, p, |list, inner| draw_curve(list, inner, p, picture.band, spectrum));
+                eq::draw_held(face, list, rows, p, picture);
+            }
             Params::VolumeLfo(p) => face.draw(list, rows, &volume_lfo::CELLS, p, |list, inner| draw_shape(list, inner, p, picture.sketch.node, gauge)),
             Params::Compressor(p) => face.draw(list, rows, &compressor::CELLS, p, |list, inner| draw_reduction(list, inner, gauge)),
             Params::Suppressor(p) => face.draw(list, rows, &suppressor::CELLS, p, |list, inner| draw_suppress(list, inner, p, strips, spectrum, picture.marks(p), &cuts)),
@@ -338,7 +344,7 @@ impl Slot {
                 let caption = shown.as_ref().map(|(index, value)| (&time::CELLS[*index], value.as_str()));
                 face.draw_pictured(list, rows, &time::CELLS, p, |list, inner| draw_ramp(list, inner, caption, p, gauge, signal));
             }
-            _ => self.draw_plain(face, list),
+            _ => self.draw_plain(face, list, picture),
         }
     }
 }

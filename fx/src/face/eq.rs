@@ -1,4 +1,50 @@
 use super::*;
+use sdk::draw::Tone;
+use sdk::face::LABEL_SCALE;
+use sdk::font;
+
+const FRQ: usize = 2;
+const GAI: usize = 3;
+const SOL: usize = 6;
+const HELD_PAD: i32 = 2 * face::FRAME;
+
+fn holding(face: &Face, eq: &Eq, picture: &Picture) -> Option<(usize, Vec<(String, &'static str)>)> {
+    let (index, hertz, gain) = match (picture.held_band(), face.dragged_cell()) {
+        (Some(index), _) => (index, true, eq.bands.get(index)?.shape.has_gain()),
+        (None, Some(cell)) if cell < EQ_BANDS * BAND_CELLS => (cell / BAND_CELLS, cell % BAND_CELLS == FRQ, cell % BAND_CELLS == GAI),
+        _ => return None,
+    };
+    let band = eq.bands.get(index)?;
+    let parts: Vec<(String, &'static str)> = [hertz.then(|| ((band.hz.round() as i64).to_string(), " HZ")), gain.then(|| (format!("{:+.1}", band.gain_db), " DB"))].into_iter().flatten().collect();
+    (!parts.is_empty()).then_some((index, parts))
+}
+
+fn fitted(parts: &[(String, &'static str)], glyphs: usize) -> Option<String> {
+    let spelled = |units: bool, gap: &str| parts.iter().map(|(number, unit)| if units { format!("{number}{unit}") } else { number.clone() }).collect::<Vec<_>>().join(gap);
+    let bare = spelled(false, " ");
+    [spelled(true, "  "), spelled(false, "  "), bare.clone()].into_iter().find(|text| text.chars().count() <= glyphs).or_else(|| (glyphs > 1).then(|| font::shortened(&bare, glyphs)))
+}
+
+pub(crate) fn draw_held(face: &Face, list: &mut DrawList, rows: i32, eq: &Eq, picture: &Picture) {
+    if face.panel_open() {
+        return;
+    }
+    let Some((index, parts)) = holding(face, eq, picture) else {
+        return;
+    };
+    let view = face.view();
+    let sol = &CELLS[index * BAND_CELLS + SOL];
+    if !face::seen(sol, view) {
+        return;
+    }
+    let cell = face::cell_rect(sol, rows);
+    let left = cell.x + cell.w + HELD_PAD;
+    let right = CELLS.iter().filter(|other| face::seen(other, view) && other.row == sol.row && other.column > sol.column).map(|other| face::cell_rect(other, rows).x).min().unwrap_or(face::W - face::FRAME) - HELD_PAD;
+    let Some(text) = fitted(&parts, font::glyphs_in(right - left, LABEL_SCALE)) else {
+        return;
+    };
+    list.text(left, cell.y + (cell.h - font::GLYPH_H * LABEL_SCALE) / 2, &text, Tone::Ink100, LABEL_SCALE);
+}
 
 fn set_shape(p: &mut Eq, band: usize, v: f64) {
     let shape = choice(Shape::ALL, v);

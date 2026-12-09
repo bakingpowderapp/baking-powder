@@ -155,6 +155,13 @@ pub(crate) fn draw_curve(list: &mut DrawList, inner: Rect, eq: &Eq, selected: Op
 }
 
 impl Picture {
+    pub(crate) fn held_band(&self) -> Option<usize> {
+        match self.drag {
+            Some(Drag::Handle { band, .. }) => Some(band),
+            _ => None,
+        }
+    }
+
     pub(super) fn down_eq(&mut self, x: i32, y: i32, inner: Rect, eq: &Eq) -> bool {
         let hit = eq.bands.iter().enumerate().filter(|(_, band)| band.on).map(|(index, band)| (index, handle_rect(inner, band, eq.scale))).filter(|(_, rect)| Rect::new(rect.x - GRAB / 2, rect.y - GRAB / 2, rect.w + GRAB, rect.h + GRAB).contains(x, y)).min_by_key(|(_, rect)| (rect.x + HANDLE / 2 - x).abs() + (rect.y + HANDLE / 2 - y).abs());
         match hit {

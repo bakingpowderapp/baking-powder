@@ -125,7 +125,7 @@ impl App {
                 match &display {
                     Row::Midi(midi) => midi.draw(&self.face, &mut self.list, idle),
                     Row::Core(layer) => layer.patch.draw(&self.face, &mut self.list, tv.map(|shown| (&self.tv, shown)), idle),
-                    Row::Effect(slot) if big => slot.draw_plain(&self.face, &mut self.list),
+                    Row::Effect(slot) if big => slot.draw_plain(&self.face, &mut self.list, &self.picture),
                     Row::Effect(slot) => slot.draw(&self.face, &mut self.list, &self.picture, readings(self.audio.as_ref(), host, row, self.ducks.deepest())),
                     Row::Bus(_) => {}
                 }

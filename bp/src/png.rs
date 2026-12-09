@@ -35,7 +35,8 @@ impl Png {
         for fill in fills {
             let level = (theme.rgba(*fill)[0] * 255.0).round() as u8;
             let rect = fill.rect;
-            let (left, right) = (self.edge(rect.x, self.width), self.edge(rect.x + rect.w, self.width));
+            let left = self.edge(rect.x, self.width);
+            let right = fill.right(left as i64, self.edge(rect.x + rect.w, self.width) as i64) as usize;
             let (top, bottom) = (self.edge(rect.y, self.height), self.edge(rect.y + rect.h, self.height));
             for row in top..bottom {
                 self.grey[row * self.width + left..row * self.width + right].fill(level);

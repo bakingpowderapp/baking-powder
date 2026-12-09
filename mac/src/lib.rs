@@ -160,8 +160,8 @@ pub(crate) fn lens(view: id) -> Lens {
 
 pub(crate) fn paint(context: CGContextRef, fill: &Fill, theme: Theme, lens: Lens) {
     let [red, green, blue, alpha] = theme.rgba(*fill);
-    let (x, y) = (lens.point(fill.rect.x), lens.point(fill.rect.y));
-    let rect = NSRect { x, y, width: lens.point(fill.rect.x + fill.rect.w) - x, height: lens.point(fill.rect.y + fill.rect.h) - y };
+    let [x, y, width, height] = lens.bounds(*fill);
+    let rect = NSRect { x, y, width, height };
     unsafe {
         CGContextSetRGBFillColor(context, red, green, blue, alpha);
         CGContextFillRect(context, rect);

@@ -66,6 +66,7 @@ impl Theme {
 }
 
 const PERCENT: i64 = 100;
+const SLIM_SHAVE: i64 = 1;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Lens {
@@ -74,9 +75,19 @@ pub struct Lens {
 }
 
 impl Lens {
+    fn pixel(self, unit: i32) -> i64 {
+        (i64::from(unit) * i64::from(self.percent * self.pixels) + PERCENT / 2).div_euclid(PERCENT)
+    }
+
     pub fn point(self, unit: i32) -> f64 {
-        let pixel = (i64::from(unit) * i64::from(self.percent * self.pixels) + PERCENT / 2).div_euclid(PERCENT);
-        pixel as f64 / f64::from(self.pixels)
+        self.pixel(unit) as f64 / f64::from(self.pixels)
+    }
+
+    pub fn bounds(self, fill: Fill) -> [f64; 4] {
+        let (left, top) = (self.pixel(fill.rect.x), self.pixel(fill.rect.y));
+        let right = fill.right(left, self.pixel(fill.rect.x + fill.rect.w));
+        let bottom = self.pixel(fill.rect.y + fill.rect.h);
+        [left, top, right - left, bottom - top].map(|pixels| pixels as f64 / f64::from(self.pixels))
     }
 
     pub fn units(self, points: f64) -> f64 {
@@ -90,9 +101,14 @@ pub struct Fill {
     pub tone: Tone,
     pub toward: Tone,
     pub mix: u8,
+    pub slim: bool,
 }
 
 impl Fill {
+    pub fn right(self, left: i64, right: i64) -> i64 {
+        if self.slim && right - left > SLIM_SHAVE { right - SLIM_SHAVE } else { right }
+    }
+
     fn ink(self) -> f64 {
         let (from, to) = (self.tone.ink(), self.toward.ink());
         from + (to - from) * f64::from(self.mix) / f64::from(u8::MAX)
@@ -148,14 +164,22 @@ impl DrawList {
         self.fade(rect, tone, tone, 0.0);
     }
 
+    pub fn slim(&mut self, rect: Rect, tone: Tone) {
+        self.push(rect, tone, tone, 0.0, true);
+    }
+
     pub fn fade(&mut self, rect: Rect, from: Tone, to: Tone, travel: f32) {
+        self.push(rect, from, to, travel, false);
+    }
+
+    fn push(&mut self, rect: Rect, from: Tone, to: Tone, travel: f32, slim: bool) {
         let rect = self.map(rect);
         let rect = match self.clip {
             Some(clip) => rect.intersect(clip),
             None => rect,
         };
         if rect.w > 0 && rect.h > 0 {
-            self.fills.push(Fill { rect, tone: from, toward: to, mix: (travel.clamp(0.0, 1.0) * f32::from(u8::MAX)).round() as u8 });
+            self.fills.push(Fill { rect, tone: from, toward: to, mix: (travel.clamp(0.0, 1.0) * f32::from(u8::MAX)).round() as u8, slim });
         }
     }
 

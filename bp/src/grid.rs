@@ -245,13 +245,11 @@ impl Lane {
         for (tick, line) in self.lines() {
             let x = self.x_of(tick);
             match line {
-                Line::Phrase | Line::Bar => {
-                    let w = if line == Line::Phrase { PHRASE_W } else { LINE_W };
-                    list.fill(Rect::new(x - (w - LINE_W) / 2, self.rect.y, w, self.rect.h), Tone::Ink100);
-                }
+                Line::Phrase => list.fill(Rect::new(x - (PHRASE_W - LINE_W) / 2, self.rect.y, PHRASE_W, self.rect.h), Tone::Ink100),
+                Line::Bar => list.slim(Rect::new(x, self.rect.y, LINE_W, self.rect.h), Tone::Ink100),
                 Line::Step => {
-                    list.fill(Rect::new(x, self.rect.y, LINE_W, TICK_H), Tone::Ink100);
-                    list.fill(Rect::new(x, self.rect.y + self.rect.h - TICK_H, LINE_W, TICK_H), Tone::Ink100);
+                    list.slim(Rect::new(x, self.rect.y, LINE_W, TICK_H), Tone::Ink100);
+                    list.slim(Rect::new(x, self.rect.y + self.rect.h - TICK_H, LINE_W, TICK_H), Tone::Ink100);
                 }
             }
         }

@@ -1148,7 +1148,7 @@ fn start_listen(project: &Project, against: Option<Project>, waves: &[Arc<Wave>]
                     left.extend_from_slice(l);
                     right.extend_from_slice(r);
                 };
-                render_span(reference, &waves, &known, span, Tail::Cut, alone, &solos, &AtomicUsize::new(0), watch, None, held, |_, _| {}, |_| {})?;
+                render_span(reference, &waves, &known, span, Tail::Cut, (alone, &solos), &AtomicUsize::new(0), watch, None, held, |_, _| {}, |_| {})?;
                 Some(Nulled { ear: Ear::sparse(EXPORT_SAMPLE_RATE, bar), left, right, at: 0 })
             }
             None => None,
@@ -1175,7 +1175,7 @@ fn start_listen(project: &Project, against: Option<Project>, waves: &[Arc<Wave>]
                 current.iter_mut().for_each(|rows| *rows = [0.0; RACK_ROWS]);
             }
         };
-        render_span(&project, &waves, &known, span, Tail::Cut, alone, &solos, counted, watch, Some(bar), hear, gauged, |audio| {
+        render_span(&project, &waves, &known, span, Tail::Cut, (alone, &solos), counted, watch, Some(bar), hear, gauged, |audio| {
             over = audio.master_peak();
             tracks = audio.heard_tracks();
             returns = audio.heard_returns();

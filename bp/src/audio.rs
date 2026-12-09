@@ -611,7 +611,7 @@ impl Export {
         let (project, waves) = (project.clone(), waves.to_vec());
         Job::spawn("bp-export", expected, move |counted, watch| {
             let mut file = Wav::new(expected);
-            render_span(&project, &waves, &known, span, tail, None, &[], counted, watch, None, |left, right| file.append(left, right), |_, _| {}, |_| {})?;
+            render_span(&project, &waves, &known, span, tail, (None, &[]), counted, watch, None, |left, right| file.append(left, right), |_, _| {}, |_| {})?;
             Some(file.finish())
         })
     }
@@ -644,7 +644,7 @@ impl<T: Send + 'static> Job<T> {
     }
 }
 
-pub(crate) fn render_span(project: &Project, waves: &[Arc<Wave>], known: &Analyses, span: (i32, i32), tail: Tail, solo: Option<usize>, solos: &[Option<CoreSolo>], counted: &AtomicUsize, watch: &Watch, measuring: Option<usize>, mut heard: impl FnMut(&[f32], &[f32]), mut gauged: impl FnMut(&Audio, usize), finished: impl FnOnce(&Audio)) -> Option<()> {
+pub(crate) fn render_span(project: &Project, waves: &[Arc<Wave>], known: &Analyses, span: (i32, i32), tail: Tail, (solo, solos): (Option<usize>, &[Option<CoreSolo>]), counted: &AtomicUsize, watch: &Watch, measuring: Option<usize>, mut heard: impl FnMut(&[f32], &[f32]), mut gauged: impl FnMut(&Audio, usize), finished: impl FnOnce(&Audio)) -> Option<()> {
     let Reach { song, hold, most } = Reach::of(project.bpm, span, tail)?;
     let until = match tail {
         Tail::Swell => beats(span.1) + EXPORT_SWELL_TAIL_SECONDS * project.bpm / 60.0,

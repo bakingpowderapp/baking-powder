@@ -38,7 +38,7 @@ impl Trace {
                     }
                 }
             };
-            render_span(&project, &waves, &known, span, Tail::Cut, None, &[], counted, watch, None, hear, |_, _| {}, |_| {})?;
+            render_span(&project, &waves, &known, span, Tail::Cut, (None, &[]), counted, watch, None, hear, |_, _| {}, |_| {})?;
             Some(Trace { heard: blocks })
         })
     }

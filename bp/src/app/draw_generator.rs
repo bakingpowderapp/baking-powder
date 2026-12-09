@@ -11,6 +11,7 @@ const HEAD_DESC: &str = "Where the clip starts in its file; STRT nudges it";
 const FADE_STEPS: i32 = 4;
 const FADE_SEAM: i32 = 1;
 const CURVE_BAR: i32 = 2;
+const MASTER_DOT_INSET: i32 = face::DOT_INSET + 1;
 
 fn readings(audio: Option<&Audio>, host: Host, row: usize, deepest: f32) -> fx::Readings<'_> {
     fx::Readings {
@@ -520,7 +521,7 @@ impl App {
         }
         self.draw_handle(inner, self.automated_gain(host));
         if self.automated(host) {
-            face::draw_dot(&mut self.list, inner.x + inner.w - face::DOT_INSET - face::DOT, inner.y + face::DOT_INSET);
+            face::draw_dot(&mut self.list, inner.x + inner.w - MASTER_DOT_INSET - face::DOT, inner.y + MASTER_DOT_INSET);
         }
         if let Some(Drag::Trim(drag)) = &self.drag {
             let zone = self.trim_zone();

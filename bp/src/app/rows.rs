@@ -224,7 +224,7 @@ impl App {
 
     fn carry_lanes(&mut self, host: Host, at: usize, copied: &Copied) {
         let (owner, (curves, lfos)) = (self.project.automation_mut(host), lanes_at(copied, at));
-        owner.curves.extend(curves);
+        owner.curves = one_per_lane(std::mem::take(&mut owner.curves).into_iter().chain(curves));
         owner.lfos.extend(lfos);
     }
 

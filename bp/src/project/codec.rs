@@ -754,7 +754,7 @@ pub(crate) fn curve_to_json(curve: &Curve, rows: Rows) -> Option<Json> {
 }
 
 fn curves_from_json(json: Option<&Json>, rows: Landing) -> Vec<Curve> {
-    json.and_then(Json::as_array).unwrap_or(&[]).iter().filter_map(|curve| curve_from_json(curve, rows)).collect()
+    one_per_lane(json.and_then(Json::as_array).unwrap_or(&[]).iter().filter_map(|curve| curve_from_json(curve, rows)))
 }
 
 fn curve_from_json(json: &Json, rows: Landing) -> Option<Curve> {

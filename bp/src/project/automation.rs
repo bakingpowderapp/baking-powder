@@ -377,6 +377,16 @@ fn same_lane(curve: &Curve, other: &Curve) -> bool {
     curve.aim == other.aim && curve.lfo == other.lfo
 }
 
+pub fn one_per_lane(curves: impl IntoIterator<Item = Curve>) -> Vec<Curve> {
+    let mut lanes: Vec<Curve> = Vec::new();
+    for curve in curves {
+        if !lanes.iter().any(|held| same_lane(held, &curve)) {
+            lanes.push(curve);
+        }
+    }
+    lanes
+}
+
 fn redundant(nodes: &[Node], steps: usize, index: usize) -> bool {
     let node = nodes[index];
     let before = index.checked_sub(1).map(|at| nodes[at]);

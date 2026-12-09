@@ -205,10 +205,6 @@ impl Sweep {
         let grown = if self.fade > 0.0 { (seconds / self.fade).clamp(0.0, 1.0) } else { 1.0 };
         Sweep { grown, ..self }
     }
-
-    pub fn centre(&self) -> f64 {
-        self.centre
-    }
 }
 
 fn sway(shape: LfoShape, seed: u64, turns: f64, drawn: &Drawn) -> f64 {
@@ -284,11 +280,6 @@ impl LaneLfo {
     pub fn travel(&self, curves: &[Curve], notes: &[SongNote], at: f64, bpm: f64) -> f64 {
         let (cycles, seconds) = self.elapsed(notes, at, bpm);
         self.travel_cycles(curves, at, cycles, seconds)
-    }
-
-    pub fn swing(&self, curves: &[Curve], notes: &[SongNote], at: f64, bpm: f64) -> f64 {
-        let (cycles, seconds) = self.elapsed(notes, at, bpm);
-        self.sweep(curves, at).faded(seconds).swing(cycles)
     }
 
     pub fn restarting(&self) -> bool {

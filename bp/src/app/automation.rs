@@ -537,6 +537,27 @@ impl App {
         self.scroll_to_selected();
     }
 
+    pub(super) fn cycle_auto(&mut self) {
+        let auto = self.view.auto.next();
+        if auto == Auto::All {
+            self.unfold_automated();
+        }
+        self.show_auto(auto);
+    }
+
+    fn unfold_automated(&mut self) {
+        let mut folded: Vec<usize> = (0..self.project.tracks.len())
+            .filter(|&track| self.automated(Host::Track(track)))
+            .flat_map(|track| std::iter::successors(Some(track), |&at| self.project.group_of(at)))
+            .filter(|&group| self.project.tracks[group].folded)
+            .collect();
+        folded.sort_unstable();
+        folded.dedup();
+        for group in folded {
+            self.toggle_fold(group);
+        }
+    }
+
     pub(super) fn scroll_to_selected(&mut self) {
         self.timeline.track_scroll = 0;
         let top = self.track_tile(self.track_slot(self.selection.track)).y - RAIL_H;

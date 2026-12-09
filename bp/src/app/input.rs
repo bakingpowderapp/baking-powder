@@ -431,7 +431,7 @@ impl App {
         match button {
             Button::Menu(menu) => self.menu = Some(menu),
             Button::Chord => self.view.palette_shown = !self.view.palette_shown,
-            Button::Automation => self.show_auto(self.view.auto.next()),
+            Button::Automation => self.cycle_auto(),
             Button::Lock => self.project.lock = !self.project.lock,
             Button::Higher => {
                 self.project.transposed(1);

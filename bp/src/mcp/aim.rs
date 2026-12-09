@@ -1,6 +1,6 @@
 use crate::project::codec::{TRACK_GAIN, Units, curve_to_json, fader_position, inside_of, lfo_to_json};
 use crate::flatten::Sent;
-use crate::project::{Aim, Curve, Host, LaneLfo, Project, RACK_ROWS, Row, SEND_COUNT, beats};
+use crate::project::{Aim, Curve, Host, Project, RACK_ROWS, Row, SEND_COUNT, beats};
 use sdk::json::{Json, tidy};
 
 const SAMPLED: &str = "path is a knob, gain or send: tracks/T/rack/R/key, returns/N/rack/R/key or master/rack/R/key, a gain, or sendLevels/S";
@@ -42,25 +42,10 @@ pub(crate) fn sampled(project: &Project, sent: &Sent, steps: &[String], beats: &
     let automation = project.automation(host);
     let curves = &automation.curves;
     let direct = automation.curve(&aim);
-    let mut lfos: Vec<LaneLfo> = automation.lfos.iter().filter(|lfo| lfo.amount > 0.0 && lfo.aim == aim).cloned().collect();
-    if lfos.is_empty() && curves.iter().any(|curve| curve.lfo.is_some() && curve.aim == aim) {
-        lfos.push(automation.lfos.iter().find(|lfo| lfo.aim == aim).cloned().unwrap_or_else(|| LaneLfo::blank(aim.clone())));
-    }
-    let target = project.rack(host).get(aim.row_or_top());
-    let lives = match &aim {
-        Aim::Knob { band, name, .. } => target.is_some_and(|target| target.automatable(band, name)),
-        Aim::Level(_) | Aim::Wet(_) => target.is_some(),
-        Aim::Gain | Aim::Send(_) => true,
-    };
-    lfos.retain(|lfo| lfo.audio_rate().is_none() && lives);
+    let lives = aim.fits(project.rack(host));
+    let lfo = automation.wave(&aim).filter(|lfo| lfo.audio_rate().is_none() && lives);
     let notes = host.track().map_or_else(Vec::new, |track| sent.heard(project, track, &aim));
-    let summed = host.track().is_some();
-    let waved = |beat: f64| {
-        let (first, last) = (lfos.first()?, lfos.last()?);
-        let swing: f64 = if summed { lfos.iter().map(|lfo| lfo.swing(curves, &notes, beat, project.bpm)).sum() } else { last.swing(curves, &notes, beat, project.bpm) };
-        let centre = if summed { first } else { last }.sweep(curves, beat).centre();
-        Some((centre + swing).clamp(0.0, 1.0))
-    };
+    let waved = |beat: f64| lfo.as_ref().map(|lfo| lfo.travel(curves, &notes, beat, project.bpm));
     Ok(beats.iter().map(|&beat| units.value(waved(beat).unwrap_or_else(|| direct.map_or(base, |curve| curve.at(beat))))).collect())
 }
 

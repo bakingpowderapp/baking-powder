@@ -108,7 +108,7 @@ impl App {
                 }
                 let removed_core = rack[index].is_core();
                 self.project.remove_row(host, index);
-                tidy(self.project.rack_mut(host));
+                self.project.tidy_rack(host);
                 if removed_core && let Some(track) = host.track() {
                     self.project.tracks[track].forget_sound();
                 }
@@ -135,9 +135,11 @@ impl App {
                 let copied = self.copied_row(host, slot).filter(|_| !self.project.lock);
                 self.rack_action(Action::Remove(slot));
                 let landed = Host::Send(send);
+                let at = self.project.rack(landed).len();
+                self.project.automation_mut(landed).keep_rows(at);
                 self.project.rack_mut(landed).push(row);
                 if let Some(copied) = copied {
-                    self.carry_lanes(landed, self.project.rack(landed).len() - 1, &copied);
+                    self.carry_lanes(landed, at, &copied);
                 }
             }
             Action::Mix(row) => {
@@ -224,8 +226,10 @@ impl App {
 
     fn carry_lanes(&mut self, host: Host, at: usize, copied: &Copied) {
         let (owner, (curves, lfos)) = (self.project.automation_mut(host), lanes_at(copied, at));
-        owner.curves = one_per_lane(std::mem::take(&mut owner.curves).into_iter().chain(curves));
+        owner.clear_row(at);
+        owner.curves.extend(curves);
         owner.lfos.extend(lfos);
+        owner.settle();
     }
 
     pub(super) fn pick_all_rows(&mut self) -> bool {
@@ -241,6 +245,8 @@ impl App {
         if self.crowds(taken(&rows) + usize::from(lone), 0) {
             return Vec::new();
         }
+        let rows_before = self.project.rack(host).len();
+        self.project.automation_mut(host).keep_rows(rows_before);
         let rack = self.project.rack_mut(host);
         if lone {
             rack.push(Row::Bus(Bus::DEFAULT));
@@ -320,10 +326,8 @@ impl App {
 
     fn overwrite(&mut self, host: Host, copied: &Copied, carry: bool) -> usize {
         self.project.rack_mut(host)[0] = copied.row;
+        self.project.automation_mut(host).clear_row(0);
         if carry {
-            let lanes = self.project.automation_mut(host);
-            lanes.curves.retain(|curve| curve.aim.row() != Some(0));
-            lanes.lfos.retain(|lfo| lfo.aim.row() != Some(0));
             self.carry_lanes(host, 0, copied);
         }
         0

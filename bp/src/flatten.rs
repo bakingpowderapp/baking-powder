@@ -295,6 +295,6 @@ pub fn row(project: &mut Project, index: usize, row: usize, sent: &Sent) -> Flat
     for &at in removed.iter().rev() {
         project.remove_row(Host::Track(index), at);
     }
-    project::tidy(&mut project.tracks[index].rack);
+    project.tidy_rack(Host::Track(index));
     Flattened::Split { removed: removed.iter().fold(0, |bits, &at| bits | 1 << at), copied, muted: !cored }
 }

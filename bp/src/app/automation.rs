@@ -101,18 +101,11 @@ impl App {
         lanes.lfos.iter().find(|lfo| lfo.aim == armed.aim).cloned().unwrap_or_else(|| LaneLfo::blank(armed.aim.clone()))
     }
 
-    fn lfo_curves_exist(&self, host: Host, armed: &Armed) -> bool {
-        self.project.automation(host).curves.iter().any(|curve| curve.lfo.is_some() && curve.aim == armed.aim)
-    }
-
     pub(super) fn lane_wave(&self, host: Host, armed: &Armed) -> Option<LaneLfo> {
         if armed.lfo.is_some() {
             return None;
         }
-        if let Some(lfo) = self.project.automation(host).lfo(&armed.aim) {
-            return Some(lfo.clone());
-        }
-        self.lfo_curves_exist(host, armed).then(|| self.lane_lfo(host, armed))
+        self.project.automation(host).wave(&armed.aim)
     }
 
     pub(super) fn automatable(&self, host: Host, aim: &Aim) -> bool {
@@ -316,14 +309,7 @@ impl App {
                 shown.set_travel(band, name, curve.at(self.playhead));
             }
         }
-        let mut lfos: Vec<LaneLfo> = lanes.lfos.iter().filter(|lfo| lfo.aim.row() == Some(row) && lfo.amount > 0.0).cloned().collect();
-        for curve in lanes.curves.iter().filter(|curve| curve.aim.row() == Some(row) && curve.lfo.is_some()) {
-            if !lfos.iter().any(|lfo| lfo.aim == curve.aim) {
-                let stored = lanes.lfos.iter().find(|lfo| lfo.aim == curve.aim).cloned();
-                lfos.push(stored.unwrap_or_else(|| LaneLfo::blank(curve.aim.clone())));
-            }
-        }
-        for lfo in &lfos {
+        for lfo in lanes.waves().iter().filter(|lfo| lfo.aim.row() == Some(row)) {
             if let Aim::Knob { band, name, .. } = &lfo.aim {
                 let travel = self.lane_travel(host, lfo, &lanes.curves);
                 shown.set_travel(band, name, travel);

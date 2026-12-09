@@ -448,7 +448,7 @@ fn unracked(document: &Json, steps: &[String]) -> Result<Option<Vec<Edit>>, Stri
     let below = rack.len() - 1 - index;
     let (gone, later) = (aimed(project.automation(host), |row| row == index), aimed(project.automation(host), |row| row > index));
     project.remove_row(host, index);
-    crate::project::tidy(project.rack_mut(host));
+    project.tidy_rack(host);
     if let (true, Host::Track(track)) = (core, host) {
         project.tracks[track].forget_sound();
     }

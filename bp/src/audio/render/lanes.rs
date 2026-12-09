@@ -198,21 +198,7 @@ impl Renderer {
                     self.bend_lane(cell, lfo, sweep, seconds, cycles, restarts.landings(), knob, frames, segment.frames_per_beat);
                 }
                 None => {
-                    let shares = |other: &LaneLfo| other.audio_rate().is_none() && other.aim == lfo.aim;
-                    if lfos[..own].iter().any(&shares) {
-                        continue;
-                    }
-                    let swing = sweep.faded(seconds).swing(cycles)
-                        + lfos[own + 1..]
-                            .iter()
-                            .filter(|other| shares(other))
-                            .map(|other| {
-                                let noted = self.noted(index, cell, other, notes, back, frames, segment).and_then(|(since, _)| since);
-                                let (sweep, seconds, cycles) = self.swept(other, lane, curves, at, segment, noted);
-                                sweep.faded(seconds).swing(cycles)
-                            })
-                            .sum::<f64>();
-                    let travel = (sweep.centre() + swing).clamp(0.0, 1.0);
+                    let travel = sweep.faded(seconds).travel(cycles);
                     let alpha = lfo.lag_alpha(frames as f64 / self.sample_rate);
                     let travel = self.lagged.get_mut(index).and_then(|lagged| lagged.get_mut(own)).map_or(travel, |held| eased(held, travel, alpha));
                     self.set_lane(cell, &lfo.aim, travel);

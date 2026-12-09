@@ -518,7 +518,7 @@ impl Track {
         let offset = usize::from(kept);
         let landed: Vec<Option<usize>> = (offset..rack.len()).map(|row| settled_index(cores, &rack, row)).collect();
         self.rack = settled_rack(cores, rack);
-        self.automation.lfos.retain(|lfo| lfo.aim.row().is_none_or(|row| kept && row == 0));
+        self.automation.keep_rows(usize::from(kept));
         self.automation.lfos.extend(moved_lfos(lfos, |row| landed.get(row).copied().flatten()));
         landed
     }
@@ -565,6 +565,12 @@ impl Project {
     pub fn remove_row(&mut self, host: Host, index: usize) {
         self.rack_mut(host).remove(index);
         self.automation_mut(host).move_rows(|row| removed_index(row, index));
+    }
+
+    pub fn tidy_rack(&mut self, host: Host) {
+        tidy(self.rack_mut(host));
+        let rows = self.rack(host).len();
+        self.automation_mut(host).keep_rows(rows);
     }
 
     pub fn cores(&self, host: Host) -> Cores {

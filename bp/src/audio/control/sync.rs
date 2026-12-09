@@ -7,14 +7,6 @@ enum Reshape {
     Move(usize, usize),
 }
 
-fn lane_lives(rack: &[Row], lfo: &LaneLfo) -> bool {
-    match &lfo.aim {
-        Aim::Gain | Aim::Send(_) => true,
-        Aim::Level(row) | Aim::Wet(row) => rack.get(*row).is_some_and(|entry| entry.mix_aim(*row).as_ref() == Some(&lfo.aim)),
-        Aim::Knob { row, band, name } => rack.get(*row).is_some_and(|row| row.automatable(band, name)),
-    }
-}
-
 pub(in crate::audio) fn beats_of(cache: &mut Vec<(Arc<Wave>, Arc<Beats>)>, wave: &Arc<Wave>) -> Arc<Beats> {
     if let Some((_, beats)) = cache.iter().find(|(known, _)| Arc::ptr_eq(known, wave)) {
         return Arc::clone(beats);
@@ -55,15 +47,7 @@ fn unlagged(lfos: &Lfos) -> Lagged {
 }
 
 fn song_lfos(automation: &Automation, rack: &[Row]) -> Vec<LaneLfo> {
-    let mut lfos: Vec<LaneLfo> = automation.lfos.iter().filter(|lfo| lfo.amount > 0.0).cloned().collect();
-    for curve in automation.curves.iter().filter(|curve| curve.lfo.is_some()) {
-        if !lfos.iter().any(|lfo| lfo.aim == curve.aim) {
-            let stored = automation.lfos.iter().find(|lfo| lfo.aim == curve.aim).cloned();
-            lfos.push(stored.unwrap_or_else(|| LaneLfo::blank(curve.aim.clone())));
-        }
-    }
-    lfos.retain(|lfo| lane_lives(rack, lfo));
-    lfos
+    automation.waves().into_iter().filter(|lfo| lfo.aim.fits(rack)).collect()
 }
 
 fn without(rows: &[Row], at: usize) -> impl Iterator<Item = &Row> {

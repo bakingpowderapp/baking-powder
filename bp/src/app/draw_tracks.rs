@@ -432,11 +432,7 @@ impl App {
 
     pub(super) fn strip_travel(&self, host: Host, aim: &Aim) -> Option<f64> {
         let lanes = self.heard_lanes(host);
-        let waved = lanes.lfo(aim).cloned().or_else(|| {
-            let referenced = lanes.curves.iter().any(|curve| curve.lfo.is_some() && curve.aim == *aim);
-            referenced.then(|| lanes.lfos.iter().find(|lfo| lfo.aim == *aim).cloned().unwrap_or_else(|| LaneLfo::blank(aim.clone())))
-        });
-        if let Some(lfo) = waved {
+        if let Some(lfo) = lanes.wave(aim) {
             return Some(self.lane_travel(host, &lfo, &lanes.curves));
         }
         lanes.curve(aim).map(|curve| curve.at(self.playhead))

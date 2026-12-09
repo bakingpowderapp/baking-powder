@@ -88,7 +88,7 @@ impl Return {
     fn from_json(json: &Json) -> Return {
         let (rack, landed) = settled_rows_from_json(Cores::Refused, json.get("rack"));
         let rows = |row: usize| landing(&landed, &rack, row);
-        let automation = Automation { curves: curves_from_json(json.get("curves"), &rows), lfos: lfos_from_json(json.get("lfos"), &rows) };
+        let automation = Automation::settled(curves_from_json(json.get("curves"), &rows), lfos_from_json(json.get("lfos"), &rows));
         let mut ret = Return { rack, automation, ..Return::DEFAULT };
         ret.read(Some(json));
         ret
@@ -331,7 +331,7 @@ impl Project {
             let rows = |row: usize| landing(&landed, &built.rack, row);
             let curves = curves_from_json(track.get("curves"), &rows);
             let lfos = lfos_from_json(track.get("lfos"), &rows);
-            built.automation = Automation { curves, lfos };
+            built.automation = Automation::settled(curves, lfos);
             project.tracks.push(built);
         }
         if project.tracks.is_empty() {
@@ -547,7 +547,7 @@ fn rowed_lfos(json: Option<&Json>, rows: Landing) -> Vec<LaneLfo> {
 }
 
 fn lfos_from_json(json: Option<&Json>, rows: Landing) -> Vec<LaneLfo> {
-    json.and_then(Json::as_array).unwrap_or(&[]).iter().filter_map(|lfo| lfo_from_json(lfo, rows)).collect()
+    one_per_aim(json.and_then(Json::as_array).unwrap_or(&[]).iter().filter_map(|lfo| lfo_from_json(lfo, rows)))
 }
 
 fn lfo_from_json(json: &Json, rows: Landing) -> Option<LaneLfo> {

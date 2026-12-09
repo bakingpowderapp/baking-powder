@@ -1,5 +1,5 @@
 use super::{arrange, counted, path};
-use crate::project::{Denial, Host, LaneLfo, Landed, Plan, Preset, Project, RACK_ROWS, Row, SEND_COUNT, settled_index};
+use crate::project::{Denial, Host, LaneLfo, Landed, Plan, Preset, Project, RACK_ROWS, Row, SEND_COUNT, one_per_aim, settled_index};
 use sdk::json::Json;
 
 type Fields = Vec<(String, Json)>;
@@ -449,12 +449,13 @@ fn row(project: &mut Project, scratch: &Json, site: &Site, appended: bool, neste
     if let Some(turned) = by_key {
         project.automation_mut(host).curves = turned.automation(host).curves.clone();
     }
-    let stayed = aimed.len();
+    let aims: Vec<_> = aimed.iter().map(|lfo| lfo.aim.clone()).collect();
     if !aimed.is_empty() {
         let lanes = &mut project.automation_mut(host).lfos;
-        lanes.retain(|lfo| !aimed.iter().any(|own| own.aim == lfo.aim));
-        lanes.extend(aimed);
+        *lanes = one_per_aim(aimed.into_iter().chain(std::mem::take(lanes)));
     }
+    project.settle_lanes(host);
+    let stayed = project.automation(host).lfos.iter().filter(|lfo| aims.contains(&lfo.aim)).count();
     let mut line = format!("{}: {}, a {kind} row", path::joined(&site.at), site.file);
     if !site.beside.is_empty() {
         line.push_str(&format!(", its {} as written beside preset", site.beside.iter().map(|(key, _)| key.as_str()).collect::<Vec<_>>().join(", ")));

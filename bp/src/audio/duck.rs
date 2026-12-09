@@ -103,12 +103,7 @@ impl Automated {
         let lanes = project.automation(host);
         let aimed = |aim: &Aim| matches!(aim, Aim::Wet(at) | Aim::Knob { row: at, .. } if *at == row);
         let curves: Vec<Curve> = lanes.curves.iter().filter(|curve| aimed(&curve.aim)).cloned().collect();
-        let mut lfos: Vec<LaneLfo> = lanes.lfos.iter().filter(|lfo| lfo.amount > 0.0 && aimed(&lfo.aim)).cloned().collect();
-        for curve in curves.iter().filter(|curve| curve.lfo.is_some()) {
-            if !lfos.iter().any(|lfo| lfo.aim == curve.aim) {
-                lfos.push(lanes.lfos.iter().find(|lfo| lfo.aim == curve.aim).cloned().unwrap_or_else(|| LaneLfo::blank(curve.aim.clone())));
-            }
-        }
+        let lfos: Vec<LaneLfo> = lanes.waves().into_iter().filter(|lfo| aimed(&lfo.aim)).collect();
         let notes = if lfos.iter().any(LaneLfo::restarting) { notes } else { Vec::new() };
         Some(Automated { slot, curves, lfos, notes, bpm: project.bpm })
     }
@@ -124,11 +119,7 @@ impl Automated {
                 turn(&mut slot, &curve.aim, curve.at(beat));
             }
             for (own, lfo) in self.lfos.iter().enumerate() {
-                if self.lfos[..own].iter().any(|other| other.aim == lfo.aim) {
-                    continue;
-                }
-                let swing: f64 = self.lfos[own..].iter().filter(|other| other.aim == lfo.aim).map(|other| other.swing(&self.curves, &self.notes, beat, self.bpm)).sum();
-                let travel = (lfo.sweep(&self.curves, beat).centre() + swing).clamp(0.0, 1.0);
+                let travel = lfo.travel(&self.curves, &self.notes, beat, self.bpm);
                 let eased = lagged[own].map_or(travel, |held| held + (travel - held) * lfo.lag_alpha(seconds));
                 lagged[own] = Some(eased);
                 turn(&mut slot, &lfo.aim, eased);

@@ -159,6 +159,8 @@ impl Project {
             }
             _ => {
                 let strip_cores = self.cores(host) == Cores::Refused;
+                let rows_before = self.rack(host).len();
+                self.automation_mut(host).keep_rows(rows_before);
                 let landed = pour(self.rack_mut(host), strip_cores, rows);
                 self.automation_mut(host).lfos.extend(moved_lfos(lfos, |at| landed.get(at).copied().flatten()));
                 Landed::Joined(landed)
@@ -167,7 +169,15 @@ impl Project {
         if names_sound && let Some(track) = host.track() {
             self.tracks[track].name_sound(named.0, named.1);
         }
+        self.settle_lanes(host);
         landed
+    }
+
+    pub fn settle_lanes(&mut self, host: Host) {
+        let rack = self.rack(host).clone();
+        let lanes = self.automation_mut(host);
+        lanes.fit(&rack);
+        lanes.settle();
     }
 
     fn replace_row(&mut self, host: Host, index: usize, mut row: Row, lfos: Vec<LaneLfo>) {

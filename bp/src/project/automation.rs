@@ -73,6 +73,24 @@ impl Aim {
         let (band, name) = self.words();
         param::seed(band, name)
     }
+
+    pub fn fits(&self, rack: &[Row]) -> bool {
+        match self {
+            Aim::Gain | Aim::Send(_) => true,
+            Aim::Level(row) | Aim::Wet(row) => rack.get(*row).is_some_and(|entry| entry.mix_aim(*row).as_ref() == Some(self)),
+            Aim::Knob { row, band, name } => rack.get(*row).is_some_and(|entry| entry.automatable(band, name)),
+        }
+    }
+}
+
+pub fn one_per_aim(lfos: impl IntoIterator<Item = LaneLfo>) -> Vec<LaneLfo> {
+    let mut aims: Vec<LaneLfo> = Vec::new();
+    for lfo in lfos {
+        if !aims.iter().any(|held| held.aim == lfo.aim) {
+            aims.push(lfo);
+        }
+    }
+    aims
 }
 
 pub fn moved_lfos(mut lfos: Vec<LaneLfo>, to: impl Fn(usize) -> Option<usize>) -> Vec<LaneLfo> {
@@ -513,6 +531,48 @@ pub struct Automation {
 impl Automation {
     pub const NONE: Automation = Automation { curves: Vec::new(), lfos: Vec::new() };
 
+    pub fn settled(curves: impl IntoIterator<Item = Curve>, lfos: impl IntoIterator<Item = LaneLfo>) -> Automation {
+        let mut automation = Automation { curves: one_per_lane(curves), lfos: one_per_aim(lfos) };
+        let waved: Vec<Aim> = automation.waves().into_iter().map(|lfo| lfo.aim).collect();
+        automation.curves.retain(|curve| curve.lfo.is_some() || !waved.contains(&curve.aim));
+        automation
+    }
+
+    pub fn settle(&mut self) {
+        *self = Automation::settled(std::mem::take(&mut self.curves), std::mem::take(&mut self.lfos));
+    }
+
+    pub fn wave(&self, aim: &Aim) -> Option<LaneLfo> {
+        let swayed = self.curves.iter().any(|curve| curve.lfo.is_some() && curve.aim == *aim);
+        match self.lfos.iter().find(|lfo| lfo.aim == *aim) {
+            Some(lfo) => (swayed || lfo.amount > 0.0).then(|| lfo.clone()),
+            None => swayed.then(|| LaneLfo::blank(aim.clone())),
+        }
+    }
+
+    pub fn waves(&self) -> Vec<LaneLfo> {
+        let mut aims: Vec<&Aim> = Vec::new();
+        for aim in self.lfos.iter().map(|lfo| &lfo.aim).chain(self.curves.iter().filter(|curve| curve.lfo.is_some()).map(|curve| &curve.aim)) {
+            if !aims.contains(&aim) {
+                aims.push(aim);
+            }
+        }
+        aims.into_iter().filter_map(|aim| self.wave(aim)).collect()
+    }
+
+    pub fn clear_row(&mut self, row: usize) {
+        self.move_rows(|at| (at != row).then_some(at));
+    }
+
+    pub fn keep_rows(&mut self, rows: usize) {
+        self.move_rows(|at| (at < rows).then_some(at));
+    }
+
+    pub fn fit(&mut self, rack: &[Row]) {
+        self.curves.retain(|curve| curve.aim.fits(rack));
+        self.lfos.retain(|lfo| lfo.aim.fits(rack));
+    }
+
     pub fn lfo(&self, aim: &Aim) -> Option<&LaneLfo> {
         self.lfos.iter().find(|lfo| lfo.aim == *aim).filter(|lfo| lfo.amount > 0.0)
     }
@@ -559,8 +619,9 @@ impl Automation {
     }
 
     pub fn set_node(&mut self, aim: &Aim, lfo: Option<LfoField>, steps: usize, node: Node) {
-        if lfo.is_none() {
-            self.remove_lfo(aim);
+        match lfo {
+            None => self.remove_lfo(aim),
+            Some(_) => self.curves.retain(|curve| curve.lfo.is_some() || curve.aim != *aim),
         }
         self.lay_node(aim, lfo, steps, stepped(steps, node));
     }
@@ -675,6 +736,7 @@ impl Automation {
                 self.curves[index].unpin(tick);
             }
         }
+        self.settle();
     }
 
     pub fn open(&mut self, at: i32, by: i32) {

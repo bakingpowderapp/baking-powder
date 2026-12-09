@@ -289,39 +289,6 @@
       "lagMs": 3
     },
     {
-      "row": 0,
-      "param": "motion.lfo1.amount",
-      "amount": 1,
-      "center": -1,
-      "tempoSync": true,
-      "division": "1/1",
-      "retrigger": true,
-      "shape": "square",
-      "lagMs": 3
-    },
-    {
-      "row": 0,
-      "param": "motion.lfo1.amount",
-      "amount": 1,
-      "center": -1,
-      "tempoSync": true,
-      "division": "1/2",
-      "retrigger": true,
-      "shape": "square",
-      "lagMs": 3
-    },
-    {
-      "row": 0,
-      "param": "motion.lfo1.amount",
-      "amount": 1,
-      "center": -1,
-      "tempoSync": true,
-      "division": "1/4",
-      "retrigger": true,
-      "shape": "square",
-      "lagMs": 3
-    },
-    {
       "row": 1,
       "param": "motion.lfo1.amount",
       "amount": 1,
@@ -331,39 +298,6 @@
       "retrigger": true,
       "once": true,
       "shape": "saw",
-      "lagMs": 3
-    },
-    {
-      "row": 1,
-      "param": "motion.lfo1.amount",
-      "amount": 1,
-      "center": -1,
-      "tempoSync": true,
-      "division": "1/1",
-      "retrigger": true,
-      "shape": "square",
-      "lagMs": 3
-    },
-    {
-      "row": 1,
-      "param": "motion.lfo1.amount",
-      "amount": 1,
-      "center": -1,
-      "tempoSync": true,
-      "division": "1/2",
-      "retrigger": true,
-      "shape": "square",
-      "lagMs": 3
-    },
-    {
-      "row": 1,
-      "param": "motion.lfo1.amount",
-      "amount": 1,
-      "center": -1,
-      "tempoSync": true,
-      "division": "1/4",
-      "retrigger": true,
-      "shape": "square",
       "lagMs": 3
     },
     {

@@ -234,39 +234,6 @@
     },
     {
       "row": 0,
-      "param": "osc2.level",
-      "amount": 0.051003,
-      "center": 0.330426,
-      "tempoSync": false,
-      "rateHz": 0.182869,
-      "retrigger": true,
-      "once": true,
-      "shape": "ramp"
-    },
-    {
-      "row": 0,
-      "param": "osc2.level",
-      "amount": 0.071846,
-      "center": 0.330426,
-      "tempoSync": false,
-      "rateHz": 0.102864,
-      "retrigger": true,
-      "once": true,
-      "shape": "ramp"
-    },
-    {
-      "row": 0,
-      "param": "osc2.level",
-      "amount": 0.123095,
-      "center": 0.330426,
-      "tempoSync": false,
-      "rateHz": 0.065833,
-      "retrigger": true,
-      "once": true,
-      "shape": "ramp"
-    },
-    {
-      "row": 0,
       "param": "osc3.level",
       "amount": 0.028907,
       "center": 0.330426,
@@ -278,66 +245,11 @@
     },
     {
       "row": 0,
-      "param": "osc3.level",
-      "amount": 0.051003,
-      "center": 0.330426,
-      "tempoSync": false,
-      "rateHz": 0.182869,
-      "retrigger": true,
-      "once": true,
-      "shape": "ramp"
-    },
-    {
-      "row": 0,
-      "param": "osc3.level",
-      "amount": 0.071846,
-      "center": 0.330426,
-      "tempoSync": false,
-      "rateHz": 0.102864,
-      "retrigger": true,
-      "once": true,
-      "shape": "ramp"
-    },
-    {
-      "row": 0,
-      "param": "osc3.level",
-      "amount": 0.123095,
-      "center": 0.330426,
-      "tempoSync": false,
-      "rateHz": 0.065833,
-      "retrigger": true,
-      "once": true,
-      "shape": "ramp"
-    },
-    {
-      "row": 0,
       "param": "filter.resonance",
       "amount": 0.039792,
       "center": 0.47,
       "tempoSync": false,
       "rateHz": 0.29924,
-      "retrigger": true,
-      "once": true,
-      "shape": "ramp"
-    },
-    {
-      "row": 0,
-      "param": "filter.resonance",
-      "amount": 0.06668,
-      "center": 0.47,
-      "tempoSync": false,
-      "rateHz": 0.126602,
-      "retrigger": true,
-      "once": true,
-      "shape": "ramp"
-    },
-    {
-      "row": 0,
-      "param": "filter.resonance",
-      "amount": 0.113528,
-      "center": 0.47,
-      "tempoSync": false,
-      "rateHz": 0.065833,
       "retrigger": true,
       "once": true,
       "shape": "ramp"

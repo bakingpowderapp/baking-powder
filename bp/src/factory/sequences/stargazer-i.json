@@ -154,19 +154,6 @@
       "startPhase": 0.5,
       "once": true,
       "shape": "square"
-    },
-    {
-      "row": 3,
-      "param": "driveDb",
-      "amount": 0.0277777777778,
-      "center": 0,
-      "tempoSync": false,
-      "rateHz": 0.807,
-      "startPhase": 0.01614,
-      "retrigger": true,
-      "legato": true,
-      "shape": "saw",
-      "fadeMs": 1239.2
     }
   ]
 }

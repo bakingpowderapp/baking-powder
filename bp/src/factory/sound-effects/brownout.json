@@ -187,28 +187,6 @@
     },
     {
       "row": 0,
-      "param": "motion.lfo1.rateHz",
-      "amount": 0.031079,
-      "center": 4.73574258638,
-      "tempoSync": false,
-      "rateHz": 0.5,
-      "retrigger": true,
-      "once": true,
-      "shape": "saw"
-    },
-    {
-      "row": 0,
-      "param": "motion.lfo1.rateHz",
-      "amount": 0.062409,
-      "center": 4.73574258638,
-      "tempoSync": false,
-      "rateHz": 0.2,
-      "retrigger": true,
-      "once": true,
-      "shape": "saw"
-    },
-    {
-      "row": 0,
       "param": "motion.lfo2.rateHz",
       "amount": 0.118766,
       "center": 9.47148517276,
@@ -220,28 +198,6 @@
     },
     {
       "row": 0,
-      "param": "motion.lfo2.rateHz",
-      "amount": 0.031079,
-      "center": 9.47148517276,
-      "tempoSync": false,
-      "rateHz": 0.5,
-      "retrigger": true,
-      "once": true,
-      "shape": "saw"
-    },
-    {
-      "row": 0,
-      "param": "motion.lfo2.rateHz",
-      "amount": 0.062409,
-      "center": 9.47148517276,
-      "tempoSync": false,
-      "rateHz": 0.2,
-      "retrigger": true,
-      "once": true,
-      "shape": "saw"
-    },
-    {
-      "row": 0,
       "param": "motion.lfo1.amount",
       "amount": 0.060896,
       "center": 0.118750755926,
@@ -253,55 +209,11 @@
     },
     {
       "row": 0,
-      "param": "motion.lfo1.amount",
-      "amount": 0.014843,
-      "center": 0.118750755926,
-      "tempoSync": false,
-      "rateHz": 0.5,
-      "retrigger": true,
-      "once": true,
-      "shape": "saw"
-    },
-    {
-      "row": 0,
-      "param": "motion.lfo1.amount",
-      "amount": 0.030441,
-      "center": 0.118750755926,
-      "tempoSync": false,
-      "rateHz": 0.2,
-      "retrigger": true,
-      "once": true,
-      "shape": "saw"
-    },
-    {
-      "row": 0,
       "param": "motion.lfo2.amount",
       "amount": 0.060896,
       "center": 0.118750755926,
       "tempoSync": false,
       "rateHz": 0.111111,
-      "retrigger": true,
-      "once": true,
-      "shape": "saw"
-    },
-    {
-      "row": 0,
-      "param": "motion.lfo2.amount",
-      "amount": 0.014843,
-      "center": 0.118750755926,
-      "tempoSync": false,
-      "rateHz": 0.5,
-      "retrigger": true,
-      "once": true,
-      "shape": "saw"
-    },
-    {
-      "row": 0,
-      "param": "motion.lfo2.amount",
-      "amount": 0.030441,
-      "center": 0.118750755926,
-      "tempoSync": false,
-      "rateHz": 0.2,
       "retrigger": true,
       "once": true,
       "shape": "saw"
@@ -313,28 +225,6 @@
       "center": 97.0090823225,
       "tempoSync": false,
       "rateHz": 0.111111,
-      "retrigger": true,
-      "once": true,
-      "shape": "ramp"
-    },
-    {
-      "row": 0,
-      "param": "filter.cutoffHz",
-      "amount": 0.013404,
-      "center": 97.0090823225,
-      "tempoSync": false,
-      "rateHz": 0.5,
-      "retrigger": true,
-      "once": true,
-      "shape": "ramp"
-    },
-    {
-      "row": 0,
-      "param": "filter.cutoffHz",
-      "amount": 0.027491,
-      "center": 97.0090823225,
-      "tempoSync": false,
-      "rateHz": 0.2,
       "retrigger": true,
       "once": true,
       "shape": "ramp"

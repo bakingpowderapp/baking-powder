@@ -167,17 +167,6 @@
     },
     {
       "row": 0,
-      "param": "osc1.fineCents",
-      "amount": 0.25,
-      "center": 0,
-      "tempoSync": true,
-      "division": "1/16",
-      "startPhase": 0.75,
-      "shape": "triangle",
-      "audioRate": true
-    },
-    {
-      "row": 0,
       "param": "osc1.tuneSemitones",
       "amount": 0.0208,
       "center": 0,

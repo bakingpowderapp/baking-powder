@@ -175,28 +175,6 @@
       "shape": "saw"
     },
     {
-      "row": 1,
-      "param": "bands[0].phaser.centerHz",
-      "amount": 0.17902,
-      "center": 249.599999999,
-      "tempoSync": false,
-      "rateHz": 0.33098,
-      "retrigger": true,
-      "once": true,
-      "shape": "saw"
-    },
-    {
-      "row": 1,
-      "param": "bands[0].phaser.centerHz",
-      "amount": 0.47199,
-      "center": 249.599999999,
-      "tempoSync": false,
-      "rateHz": 0.19976,
-      "retrigger": true,
-      "once": true,
-      "shape": "saw"
-    },
-    {
       "row": 2,
       "param": "bands[5].gainDb",
       "amount": 0.21875,
@@ -206,17 +184,6 @@
       "retrigger": true,
       "once": true,
       "shape": "saw"
-    },
-    {
-      "row": 2,
-      "param": "bands[5].gainDb",
-      "amount": 0.315972,
-      "center": 1.75,
-      "tempoSync": false,
-      "rateHz": 0.153846,
-      "retrigger": true,
-      "once": true,
-      "shape": "ramp"
     },
     {
       "row": 2,

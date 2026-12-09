@@ -529,6 +529,10 @@ impl Automation {
         self.curves.iter().find(|curve| curve.lfo.is_none() && curve.aim == *aim)
     }
 
+    pub fn automates(&self) -> bool {
+        !self.curves.is_empty() || self.lfos.iter().any(|lfo| lfo.amount > 0.0)
+    }
+
     pub fn move_rows(&mut self, to: impl Fn(usize) -> Option<usize>) {
         self.curves.retain_mut(|curve| curve.aim.remap(&to));
         self.lfos.retain_mut(|lfo| lfo.aim.remap(&to));

@@ -59,6 +59,10 @@ impl App {
         self.project.automation(host).curve(aim).is_some()
     }
 
+    pub(super) fn automated(&self, host: Host) -> bool {
+        self.project.automation(host).automates()
+    }
+
     pub(super) fn delete_curve(&mut self, host: Host, aim: &Aim) {
         self.project.automation_mut(host).curves.retain(|curve| !(curve.lfo.is_none() && curve.aim == *aim));
     }

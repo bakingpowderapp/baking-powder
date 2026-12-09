@@ -519,7 +519,7 @@ impl App {
             self.draw_send_levels(inner);
         }
         self.draw_handle(inner, self.automated_gain(host));
-        if self.curve_exists(host, &Aim::Gain) {
+        if self.automated(host) {
             face::draw_dot(&mut self.list, inner.x + inner.w - face::DOT_INSET - face::DOT, inner.y + face::DOT_INSET);
         }
         if let Some(Drag::Trim(drag)) = &self.drag {

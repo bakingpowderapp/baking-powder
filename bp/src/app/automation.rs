@@ -1,7 +1,9 @@
 use super::*;
 use crate::project::{LfoClock, LfoShape};
+use super::draw_tracks::AUTO_NODE;
 
 pub(super) const AUTO_GRAB: i32 = 8;
+const NODE_REACH: i32 = 3;
 const LFO_CELLS_W: i32 = 4 * face::PITCH + face::FRAME;
 const SKETCH_INSET: i32 = 6;
 
@@ -30,6 +32,17 @@ pub(super) fn neighbors(nodes: &[Node], tick: i32) -> (i32, i32) {
     let lo = nodes.iter().map(|node| node.tick).filter(|node| *node < tick).max().map_or(0, |node| node + 1);
     let hi = nodes.iter().map(|node| node.tick).filter(|node| *node > tick).min().map_or(i32::MAX, |node| node - 1);
     (lo, hi)
+}
+
+fn node_reach(lane: Lane, node: Node) -> Rect {
+    let side = AUTO_NODE + 2 * NODE_REACH;
+    let centre = auto_y(lane, node.travel) + AUTO_LINE / 2;
+    Rect::new(lane.x_of(node.tick) - side / 2, centre - side / 2, side, side)
+}
+
+fn node_at(lane: Lane, nodes: &[Node], x: i32, y: i32) -> Option<Node> {
+    let distance = |node: &Node| (lane.x_of(node.tick) - x).pow(2) + (auto_y(lane, node.travel) + AUTO_LINE / 2 - y).pow(2);
+    nodes.iter().copied().filter(|node| node_reach(lane, *node).contains(x, y)).min_by_key(|node| (distance(node), node.tick))
 }
 
 pub(super) fn segment_around(nodes: &[Node], beat: f64) -> Option<(Node, Node)> {
@@ -192,7 +205,7 @@ impl App {
         let lane = self.lane(self.track_tile(slot));
         let nodes = self.armed_nodes(host, &armed);
         let steps = self.lane_steps(host, &armed).len();
-        if let Some(held) = nodes.iter().copied().filter(|node| (lane.x_of(node.tick) - x).abs() <= AUTO_GRAB).min_by_key(|node| (auto_y(lane, node.travel) - y).abs()) {
+        if let Some(held) = node_at(lane, &nodes, x, y) {
             if clicks >= 2 {
                 self.project.automation_mut(host).remove_node(&armed.aim, armed.lfo, held.tick);
                 return true;
@@ -644,7 +657,7 @@ impl App {
             return false;
         }
         let nodes = self.armed_nodes(host, armed);
-        if nodes.iter().any(|node| (lane.x_of(node.tick) - x).abs() <= AUTO_GRAB) {
+        if node_at(lane, &nodes, x, y).is_some() {
             return false;
         }
         let base = self.base_travel(host, armed).unwrap_or(0.0) as f32;

@@ -215,21 +215,27 @@ impl Pool {
     }
 
     pub(super) fn import_wave(&mut self, path: &str) -> Result<Json, String> {
-        let bytes = std::fs::read(path).map_err(|error| format!("{path} would not read: {error}"))?;
-        let wave = Wave::parse(self.name_for(path), String::from(path), &bytes).map_err(|refusal| unread(path, refusal))?;
+        read_wave(path).map(|wave| self.keep_file(wave, path))
+    }
+
+    pub(super) fn keep_file(&mut self, mut wave: Wave, path: &str) -> Json {
+        wave.name = self.name_for(path);
         let summary = self.wave(&wave.name).filter(|kept| kept.frames() > 0).map_or_else(|| wave.summary(), |kept| kept.summary());
         self.previewed.take_if(|previewed| *previewed == wave.name);
         self.absorb(wave, path);
-        Ok(summary)
+        summary
     }
 
     pub(super) fn import_upload(&mut self, file: &str, bytes: &[u8]) -> Result<Json, String> {
-        let mut wave = Wave::parse(self.claimable_name(&stem_of(file)), String::new(), bytes).map_err(|refusal| unread(file, refusal))?;
-        wave.path = None;
+        read_upload(file, bytes).map(|wave| self.keep_upload(wave, file))
+    }
+
+    pub(super) fn keep_upload(&mut self, mut wave: Wave, file: &str) -> Json {
+        wave.name = self.claimable_name(&stem_of(file));
         let summary = wave.summary();
         self.previewed.take_if(|previewed| *previewed == wave.name);
         self.keep(wave, None);
-        Ok(summary)
+        summary
     }
 
     pub(super) fn waves_json(&self, names: &[String]) -> Vec<Json> {
@@ -838,6 +844,17 @@ pub(super) fn numbered(stem: &str, taken: impl Fn(&str) -> bool) -> String {
         }
         count += 1;
     }
+}
+
+pub(super) fn read_wave(path: &str) -> Result<Wave, String> {
+    let bytes = std::fs::read(path).map_err(|error| format!("{path} would not read: {error}"))?;
+    Wave::parse(String::new(), String::from(path), &bytes).map_err(|refusal| unread(path, refusal))
+}
+
+pub(super) fn read_upload(file: &str, bytes: &[u8]) -> Result<Wave, String> {
+    let mut wave = Wave::parse(String::new(), String::new(), bytes).map_err(|refusal| unread(file, refusal))?;
+    wave.path = None;
+    Ok(wave)
 }
 
 fn unread(file: &str, refusal: Refusal) -> String {

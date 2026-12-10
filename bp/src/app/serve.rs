@@ -1174,6 +1174,21 @@ impl Host for App {
         self.pool.import_upload(&file, &bytes).map(|wave| (file, wave))
     }
 
+    fn import_all(&mut self, paths: &[String], uploads: &[String]) -> Result<Vec<(String, Json)>, String> {
+        let files = paths.iter().map(|path| pool::read_wave(path)).collect::<Result<Vec<_>, _>>()?;
+        let sent = uploads.iter().map(|handle| {
+            let (file, bytes) = self.agent.held.sent(handle)?;
+            pool::read_upload(&file, &bytes).map(|wave| (file, wave))
+        }).collect::<Result<Vec<_>, _>>()?;
+        let mut found: Vec<(String, Json)> = paths.iter().zip(files).map(|(path, wave)| (path.clone(), self.pool.keep_file(wave, path))).collect();
+        for (handle, (file, wave)) in uploads.iter().zip(sent) {
+            self.agent.held.release(handle);
+            let summary = self.pool.keep_upload(wave, &file);
+            found.push((file, summary));
+        }
+        Ok(found)
+    }
+
     fn upload_waiting(&self, handle: &str) -> Result<(), String> {
         self.agent.held.waiting(handle)
     }

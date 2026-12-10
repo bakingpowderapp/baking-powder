@@ -14,6 +14,7 @@ pub trait Host {
     fn connected(&mut self, client: String);
     fn import(&mut self, path: &str) -> Result<Json, String>;
     fn import_upload(&mut self, handle: &str) -> Result<(String, Json), String>;
+    fn import_all(&mut self, paths: &[String], uploads: &[String]) -> Result<Vec<(String, Json)>, String>;
     fn upload_waiting(&self, handle: &str) -> Result<(), String>;
     fn base(&self) -> String;
     fn play_from(&mut self, beat: Option<f64>, until: Option<f64>) -> Result<String, String>;
@@ -255,7 +256,7 @@ fn since(host: &mut dyn Host, revision: u64, steps: &[String]) -> Result<String,
     Ok(if whole.len() <= MOST_REPLY_BYTES { whole } else { reply(true) })
 }
 
-pub(super) fn import(host: &mut dyn Host, path: &str) -> Result<Json, String> {
+fn import(host: &mut dyn Host, path: &str) -> Result<Json, String> {
     let path = library::whole(&host.shelves(), path)?;
     library::wave_in(&host.shelves(), &path, &host.base(), library::BY_IMPORT)?;
     host.import(&path)

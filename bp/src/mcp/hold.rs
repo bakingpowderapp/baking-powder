@@ -85,6 +85,19 @@ impl Held {
         found.map(|kept| (kept.name, kept.bytes)).ok_or_else(|| gone(handle))
     }
 
+    pub fn sent(&self, handle: &str) -> Result<(String, Arc<Vec<u8>>), String> {
+        let uploads = open(&self.uploads);
+        let found = uploads.find(handle).map(|at| (uploads.kept[at].name.clone(), Arc::clone(&uploads.kept[at].bytes)));
+        found.ok_or_else(|| gone(handle))
+    }
+
+    pub fn release(&self, handle: &str) {
+        let mut uploads = open(&self.uploads);
+        if let Some(at) = uploads.find(handle) {
+            uploads.kept.remove(at);
+        }
+    }
+
     pub fn export(&self, base: &str, name: &str, bytes: Vec<u8>) -> Fetch {
         let size = bytes.len();
         let (id, dropped) = open(&self.exports).push(String::from(name), bytes);

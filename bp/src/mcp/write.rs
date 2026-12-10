@@ -1,4 +1,4 @@
-use super::tools::{Host, flag_arg, import, text_arg};
+use super::tools::{Host, flag_arg, text_arg};
 use super::{arrange, counted, harmony, library, notes, path, presets};
 use crate::arp::Arp;
 use sdk::json::{Json, tidy};
@@ -341,17 +341,19 @@ pub(super) fn written(host: &mut dyn Host, args: &Json) -> Result<String, String
         }
         None => None,
     };
+    let mut stopped = match parted(&next, &edits)? {
+        Cow::Owned(stopped) => Some(stopped),
+        Cow::Borrowed(_) => None,
+    };
     if preview {
         let revision = host.revisions().mark(&current);
-        let parted = parted(&next, &edits)?;
-        return Ok(previewed(revision, elsewhere, &edits, &current, &settled(&current, &parted), &strayed));
+        return Ok(previewed(revision, elsewhere, &edits, &current, &settled(&current, stopped.as_ref().unwrap_or(&next)), &strayed));
     }
-    let imports = imported(host, &mut next, &waves)?;
+    let imports = imported(host, &mut next, stopped.as_mut(), &waves)?;
     if let Some(shifts) = shifts.filter(|shifts| !shifts.is_empty()) {
         host.follow(&shifts);
     }
-    let parted = parted(&next, &edits)?;
-    host.adopt(&parted)?;
+    host.adopt(stopped.as_ref().unwrap_or(&next))?;
     let kept = host.document();
     let details = flag_arg(args, "details");
     let mut out = if details || (count == 1 && edits[0].did.is_none()) { told(&edits, &next, &kept) } else { format!("Applied {}", counted(count, "edit")) };
@@ -584,13 +586,15 @@ fn pending(host: &dyn Host, reach: (&[library::Shelf], &str), json: &mut Json, w
             if preview {
                 return Err(String::from(if upload { "preview does not import waves, and the upload stays held; import it first or write without preview" } else { "preview does not import waves; import first or write without preview" }));
             }
-            let held = if upload {
+            let (asked, held) = if upload {
                 host.upload_waiting(&asked)?;
-                format!("{UPLOADED}{asked}")
+                let held = format!("{UPLOADED}{asked}");
+                (asked, held)
             } else {
                 let path = library::whole(reach.0, &asked)?;
                 library::wave_in(reach.0, &path, reach.1, library::BY_WRITE)?;
-                format!("{IMPORTING}{path}")
+                let held = format!("{IMPORTING}{path}");
+                (path, held)
             };
             fields.retain(|(key, _)| key != "path" && key != "upload" && key != "name");
             fields.insert(0, (String::from("name"), Json::String(held.clone())));
@@ -613,18 +617,22 @@ fn pending(host: &dyn Host, reach: (&[library::Shelf], &str), json: &mut Json, w
     Ok(())
 }
 
-fn imported(host: &mut dyn Host, next: &mut Json, sounds: &[Sound]) -> Result<Vec<String>, String> {
-    let (mut lines, mut released) = (Vec::new(), Vec::new());
-    for sound in sounds.iter().filter(|sound| !sound.upload).chain(sounds.iter().filter(|sound| sound.upload)) {
-        let read = if sound.upload { host.import_upload(&sound.asked).map(|(file, found)| (format!("upload {} of {file}", sound.asked), found)) } else { import(host, &sound.asked).map(|found| (sound.asked.clone(), found)) };
-        let (from, found) = read.map_err(|refusal| if released.is_empty() { refusal } else { format!("{refusal}. Nothing written; already imported and released, for a write by wave.name: {}", released.join("; ")) })?;
+fn imported(host: &mut dyn Host, next: &mut Json, mut stopped: Option<&mut Json>, sounds: &[Sound]) -> Result<Vec<String>, String> {
+    if sounds.is_empty() {
+        return Ok(Vec::new());
+    }
+    let (files, uploads): (Vec<&Sound>, Vec<&Sound>) = sounds.iter().partition(|sound| !sound.upload);
+    let asked = |sounds: &[&Sound]| -> Vec<String> { sounds.iter().map(|sound| sound.asked.clone()).collect() };
+    let held = if uploads.is_empty() { "" } else { ", and every upload the write names stays held" };
+    let found = host.import_all(&asked(&files), &asked(&uploads)).map_err(|refusal| format!("Nothing written or imported{held}: {refusal}"))?;
+    let mut lines = Vec::new();
+    for (sound, (file, found)) in files.iter().chain(&uploads).zip(found) {
+        let from = if sound.upload { format!("upload {} of {file}", sound.asked) } else { file };
         let name = found.get("name").cloned().unwrap_or(Json::Null);
-        let line = format!("{from} as wave {}, {:.3} s", name.as_str().unwrap_or(""), found.get("seconds").and_then(Json::as_f64).unwrap_or(0.0));
-        if sound.upload {
-            released.push(line.clone());
+        lines.push(format!("{from} as wave {}, {:.3} s", name.as_str().unwrap_or(""), found.get("seconds").and_then(Json::as_f64).unwrap_or(0.0)));
+        for document in std::iter::once(&mut *next).chain(stopped.as_deref_mut()) {
+            pooled(document, &sound.held, &name, false);
         }
-        lines.push(line);
-        pooled(next, &sound.held, &name, false);
     }
     Ok(lines)
 }

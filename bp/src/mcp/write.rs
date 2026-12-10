@@ -3,7 +3,7 @@ use super::{arrange, counted, harmony, library, notes, path, presets};
 use crate::arp::Arp;
 use sdk::json::{Json, tidy};
 use crate::project::codec::{clip_from_json, fade_to_json, fades_from_json};
-use crate::project::{Clip, Note, Project, Slope, SongNote, beats, moved_index, removed_index, ticks};
+use crate::project::{Clip, DEFAULT_BPM, LEAST_BPM, LONGEST_TICKS, MOST_BPM, Note, Project, Slope, SongNote, beats, moved_index, removed_index, ticks, warp};
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -625,16 +625,59 @@ fn imported(host: &mut dyn Host, next: &mut Json, mut stopped: Option<&mut Json>
     let asked = |sounds: &[&Sound]| -> Vec<String> { sounds.iter().map(|sound| sound.asked.clone()).collect() };
     let held = if uploads.is_empty() { "" } else { ", and every upload the write names stays held" };
     let found = host.import_all(&asked(&files), &asked(&uploads)).map_err(|refusal| format!("Nothing written or imported{held}: {refusal}"))?;
+    let bpm = sdk::schema::number(Some(next), "bpm", DEFAULT_BPM).clamp(LEAST_BPM, MOST_BPM);
     let mut lines = Vec::new();
     for (sound, (file, found)) in files.iter().chain(&uploads).zip(found) {
-        let from = if sound.upload { format!("upload {} of {file}", sound.asked) } else { file };
+        let seconds = found.get("seconds").and_then(Json::as_f64).unwrap_or(0.0);
+        let stem = std::path::Path::new(&file).file_stem().and_then(|stem| stem.to_str()).unwrap_or_default();
+        let played = Played { seconds, tempo: warp::tempo_of(stem, seconds, bpm), bpm };
+        let from = if sound.upload { format!("upload {} of {file}", sound.asked) } else { file.clone() };
         let name = found.get("name").cloned().unwrap_or(Json::Null);
-        lines.push(format!("{from} as wave {}, {:.3} s", name.as_str().unwrap_or(""), found.get("seconds").and_then(Json::as_f64).unwrap_or(0.0)));
+        lines.push(format!("{from} as wave {}, {seconds:.3} s", name.as_str().unwrap_or("")));
         for document in std::iter::once(&mut *next).chain(stopped.as_deref_mut()) {
+            spanned(document, &sound.held, &played);
             pooled(document, &sound.held, &name, false);
         }
     }
     Ok(lines)
+}
+
+struct Played {
+    seconds: f64,
+    tempo: Option<f64>,
+    bpm: f64,
+}
+
+fn spanned(json: &mut Json, held: &str, sound: &Played) {
+    match json {
+        Json::Object(fields) => {
+            let ours = fields.iter().any(|(key, value)| key == "wave" && value.get("name").and_then(Json::as_str) == Some(held));
+            if ours && !fields.iter().any(|(key, _)| key == "lengthBeats") {
+                spanning(fields, sound);
+            }
+            fields.iter_mut().for_each(|(_, value)| spanned(value, held, sound));
+        }
+        Json::Array(items) => items.iter_mut().for_each(|item| spanned(item, held, sound)),
+        _ => {}
+    }
+}
+
+fn spanning(clip: &mut Vec<(String, Json)>, sound: &Played) {
+    if let Some(tempo) = sound.tempo
+        && let Some((_, Json::Object(wave))) = clip.iter_mut().find(|(key, _)| key == "wave")
+        && !wave.iter().any(|(key, _)| key == "warp" || key == "warpBpm")
+    {
+        wave.extend([(String::from("warp"), Json::Bool(true)), (String::from("warpBpm"), Json::Number(tempo))]);
+    }
+    let Some(played) = clip_from_json(&Json::Object(clip.clone())) else {
+        return;
+    };
+    let Some(file) = &played.file else {
+        return;
+    };
+    let heard = (sound.seconds - file.tail - file.entry()).max(0.0) / file.stretch(sound.bpm) * sound.bpm / 60.0;
+    let length = ticks(heard).clamp(1, (LONGEST_TICKS - played.start).max(1));
+    clip.push((String::from("lengthBeats"), Json::Number(beats(length))));
 }
 
 fn pooled(json: &mut Json, held: &str, name: &Json, wave: bool) {

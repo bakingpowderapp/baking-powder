@@ -111,7 +111,7 @@ fn effect_row(kind: Kind) -> Json {
 fn clip() -> Json {
     let mut fields = Fields::new();
     fields.push("startBeat", Json::from("number 0 or more: song-relative start beat"));
-    fields.push("lengthBeats", Json::from(format!("number above 0, default {BEATS_PER_BAR}: clip length")));
+    fields.push("lengthBeats", Json::from(format!("number above 0, default {BEATS_PER_BAR}: clip length; a clip written with wave.path or wave.upload and no lengthBeats spans the whole sound as it will play, warped as import's ready clip is unless warp or warpBpm is written")));
     fields.push("name", Json::from("the clip's name, default empty"));
     fields.push("notes", listed("MIDI notes, or a pattern object on write (see guide); not with wave", note()));
     fields.push("chords", Json::from("read only: the notes' key, the song's root and scale when the notes fit it nearly as well, any outside it counted, then chords by clip beat; with the track's arp, transposeSemitones or forceKey on, what it plays over the clip follows the same way; left out when nothing sounds"));

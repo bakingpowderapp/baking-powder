@@ -84,6 +84,7 @@ pub(super) const EXPORT_ITEMS: [(Export, &str); 4] = [
 const VERSIONS_MANUAL: &str = "a save file's snapshots of the document, each with savedAt; an export may drop them";
 const WAVES_MANUAL: &str = "wave pool: name, sampleRateHz, channels, sourcePath, pcm16Base64. Unloaded waves keep name/sourcePath; reads and audio-free exports give seconds in place of samples. Missing samples load from sourcePath or a matching WAV in browser folders; resaving embeds them.";
 const FOLDERS_MANUAL: &str = "absolute paths of the browser's folders, in order; left out for none";
+const FOLDER_PROMPT_MANUAL: &str = "read only: the app's last folder prompt, opened by library with add true or the user's own add. state is open while it waits for the user, picked once they chose a folder, cancelled once they closed it; asked is the folder it named, left out when it named none; folder is the one picked, which joins folders and may differ from asked. Left out until a prompt has opened";
 pub(super) type Fresh = fn() -> Track;
 pub(super) const ADD_ITEMS: [(Fresh, &str); 2] = [(Track::blank, MIDI), (Track::audio, AUDIO)];
 pub(super) const FOLLOW: &str = "FOLLOW";
@@ -561,7 +562,7 @@ impl App {
         }
     }
 
-    pub fn add_folder(&mut self, path: String) {
+    pub(super) fn add_folder(&mut self, path: String) {
         self.browser.add(path.clone());
         self.set_aside(Aside::Browser);
         self.requests.push(Request::List { path });
@@ -642,7 +643,9 @@ impl App {
 
     pub(super) fn browser_act(&mut self, action: browser::Action) {
         match action {
-            browser::Action::Add => self.requests.push(Request::Folder { at: None }),
+            browser::Action::Add => {
+                self.prompt_folder(None);
+            }
             browser::Action::Search => self.scan_browser(),
             browser::Action::List(path) => self.requests.push(Request::List { path }),
             browser::Action::Lists(paths) => self.requests.extend(paths.into_iter().map(|path| Request::List { path })),
@@ -1307,6 +1310,7 @@ pub(super) fn manual() -> Json {
     App::transport_manual(&mut state);
     App::session_manual(&mut state);
     state.push("folders", Json::from(FOLDERS_MANUAL));
+    state.push("folderPrompt", Json::from(FOLDER_PROMPT_MANUAL));
     let mut document = before_tracks(crate::project::manual::document(), state);
     if let Json::Object(fields) = &mut document {
         fields.push((String::from("versions"), Json::from(VERSIONS_MANUAL)));

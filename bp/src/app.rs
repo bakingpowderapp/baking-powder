@@ -172,6 +172,37 @@ pub enum Request {
     Drag { path: String, ghost: Ghost },
 }
 
+impl Request {
+    pub fn prompt(&self) -> Option<Prompt> {
+        match self {
+            Request::Folder { .. } => Some(Prompt::Folder),
+            Request::Open { path: None } => Some(Prompt::Open),
+            Request::SaveAs { .. } | Request::Midi { .. } | Request::Wave { .. } | Request::Preset { .. } => Some(Prompt::Save),
+            Request::Export { .. } => Some(Prompt::Export),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Prompt {
+    Folder,
+    Open,
+    Save,
+    Export,
+}
+
+impl Prompt {
+    fn name(self) -> &'static str {
+        match self {
+            Prompt::Folder => "a folder prompt",
+            Prompt::Open => "an open panel",
+            Prompt::Save => "a save panel",
+            Prompt::Export => "an export panel",
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Opened {
     Project,

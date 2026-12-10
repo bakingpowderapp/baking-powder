@@ -12,7 +12,7 @@ use std::cell::{Cell, RefCell};
 use std::ffi::{CString, c_void};
 use drag::{drag_out, dragging_entered, perform_drag_operation, source_operation_mask};
 use files::{Told, default_path, finish_writes, hold_folders, keep_access, list, listing, open, own_path, read_file, rename, reveal, scan, session_path, settle_lists, settle_scans, settle_writes, stow, sweep, trash, write_later, write_own};
-use panels::{export_panel, folder_panel, panel, save_file, string_of};
+use panels::{ask_later, export_panel, folder_panel, panel, save_file, string_of};
 
 pub(crate) type CGContextRef = *mut c_void;
 
@@ -222,7 +222,11 @@ fn serve() -> bool {
         }
         served = true;
         for request in requests {
-            handle(request);
+            if request.prompt().is_some() {
+                ask_later(request);
+            } else {
+                handle(request);
+            }
         }
     }
     served
@@ -289,7 +293,7 @@ fn factory() {
     });
 }
 
-fn handle(request: Request) {
+pub(crate) fn handle(request: Request) {
     match request {
         Request::Open { path } => {
             if let Some(path) = path.or_else(|| panel(c"NSOpenPanel", c"openPanel", c"json", c"Untitled.json")) {
@@ -355,10 +359,11 @@ fn handle(request: Request) {
             let _: Bool = msg!(pasteboard, c"setString:forType:", nsstring(&text), nsstring(c"public.utf8-plain-text"));
         }
         Request::Folder { at } => {
-            if let Some(path) = folder_panel(at.as_deref()) {
-                keep_access(&path);
-                with_app(|app| app.add_folder(path));
+            let picked = folder_panel(at.as_deref());
+            if let Some(path) = &picked {
+                keep_access(path);
             }
+            with_app(|app| app.folder_picked(picked));
         }
         Request::List { path } => list(path),
         Request::Scan { path } => scan(path),

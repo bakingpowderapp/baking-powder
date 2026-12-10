@@ -1,6 +1,10 @@
+use bp::app::Request;
 use crate::files::{Told, write_later};
-use crate::objc::{NO, YES, class, id, msg, nsstring};
-use std::ffi::{CStr, CString, c_char};
+use crate::objc::{NO, Sel, YES, class, id, msg, nil, nsstring, sel, subclass};
+use crate::{VIEW, handle, settle, with_app};
+use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
+use std::ffi::{CStr, CString, c_char, c_void};
 
 #[link(name = "UniformTypeIdentifiers", kind = "framework")]
 unsafe extern "C" {}
@@ -17,6 +21,42 @@ pub(crate) fn string_of(string: id) -> Option<String> {
 }
 
 const MODAL_OK: i64 = 1;
+const NOW: f64 = 0.0;
+
+thread_local! {
+    static ASKED: RefCell<VecDeque<Request>> = const { RefCell::new(VecDeque::new()) };
+    static ASKING: Cell<bool> = const { Cell::new(false) };
+    static ASKER: id = asker();
+}
+
+fn asker() -> id {
+    let cls = subclass(c"NSObject", c"BakingPowderAsker", &[(c"ask:", ask as *const c_void, c"v@:@")]);
+    let asker: id = msg!(cls, c"alloc");
+    let asker: id = msg!(asker, c"init");
+    asker
+}
+
+pub(crate) fn ask_later(request: Request) {
+    ASKED.with(|asked| asked.borrow_mut().push_back(request));
+    let modes: id = msg!(class(c"NSArray"), c"arrayWithObject:", nsstring(c"kCFRunLoopCommonModes"));
+    let _: () = msg!(ASKER.with(|asker| *asker), c"performSelector:withObject:afterDelay:inModes:", sel(c"ask:"), nil, NOW, modes);
+}
+
+extern "C" fn ask(_: id, _: Sel, _: id) {
+    if ASKING.with(|asking| asking.replace(true)) {
+        return;
+    }
+    while let Some(request) = ASKED.with(|asked| asked.borrow_mut().pop_front()) {
+        with_app(|app| app.waits_on(request.prompt()));
+        handle(request);
+        with_app(|app| app.waits_on(None));
+        let view = VIEW.with(Cell::get);
+        if !view.is_null() {
+            settle(view, true);
+        }
+    }
+    ASKING.with(|asking| asking.set(false));
+}
 
 pub(crate) fn save_file(name: String, extension: &CStr, bytes: Vec<u8>, told: Told) {
     let Ok(name) = CString::new(name) else {

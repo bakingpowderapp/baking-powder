@@ -85,6 +85,36 @@ struct Browsing {
     walk: audio::Job<mcp::Reply>,
 }
 
+struct Prompted {
+    asked: Option<String>,
+    outcome: Outcome,
+}
+
+enum Outcome {
+    Open,
+    Picked(String),
+    Cancelled,
+}
+
+impl Prompted {
+    fn to_json(&self) -> Json {
+        let mut fields = Fields::new();
+        let state = match self.outcome {
+            Outcome::Open => "open",
+            Outcome::Picked(_) => "picked",
+            Outcome::Cancelled => "cancelled",
+        };
+        fields.push("state", Json::from(state));
+        if let Some(asked) = &self.asked {
+            fields.push("asked", Json::String(asked.clone()));
+        }
+        if let Outcome::Picked(folder) = &self.outcome {
+            fields.push("folder", Json::String(folder.clone()));
+        }
+        fields.into_json()
+    }
+}
+
 pub(super) struct Agent {
     calls: Option<std::sync::mpsc::Receiver<mcp::Call>>,
     arrived: std::collections::VecDeque<mcp::Call>,
@@ -96,12 +126,15 @@ pub(super) struct Agent {
     server: Option<mcp::Server>,
     revisions: mcp::Revisions,
     shifts: Vec<mcp::Shift>,
+    prompted: Option<Prompted>,
+    waits_on: Option<Prompt>,
+    pulse: Arc<mcp::Pulse>,
     pub(super) status: mcp::Status,
 }
 
 impl Agent {
     pub(super) fn new() -> Agent {
-        Agent { calls: None, arrived: std::collections::VecDeque::new(), browsing: Vec::new(), hearing: None, heard_before: Vec::new(), landing: Vec::new(), rendering: None, server: None, revisions: mcp::Revisions::default(), shifts: Vec::new(), status: mcp::Status::default() }
+        Agent { calls: None, arrived: std::collections::VecDeque::new(), browsing: Vec::new(), hearing: None, heard_before: Vec::new(), landing: Vec::new(), rendering: None, server: None, revisions: mcp::Revisions::default(), shifts: Vec::new(), prompted: None, waits_on: None, pulse: Arc::default(), status: mcp::Status::default() }
     }
 
     pub(super) fn replace(&mut self) {
@@ -157,6 +190,15 @@ impl Agent {
         self.server.is_some()
     }
 
+    fn prompting(&self) -> bool {
+        self.prompted.as_ref().is_some_and(|prompted| matches!(prompted.outcome, Outcome::Open))
+    }
+
+    fn tell(&self) {
+        let prompt = self.waits_on.or(self.prompting().then_some(Prompt::Folder));
+        self.pulse.show(prompt.map(Prompt::name));
+    }
+
     pub(super) fn label(&self, glyphs: usize) -> String {
         let Some(client) = self.status.client() else {
             return String::from(settings::NONE);
@@ -179,7 +221,32 @@ fn ago(seconds: u64) -> String {
 }
 
 impl App {
+    pub fn waits_on(&mut self, prompt: Option<Prompt>) {
+        self.agent.waits_on = prompt;
+        self.agent.tell();
+    }
+
+    pub(super) fn prompt_folder(&mut self, at: Option<String>) -> bool {
+        if self.agent.prompting() {
+            return false;
+        }
+        self.agent.prompted = Some(Prompted { asked: at.clone(), outcome: Outcome::Open });
+        self.agent.tell();
+        self.requests.push(Request::Folder { at });
+        true
+    }
+
+    pub fn folder_picked(&mut self, picked: Option<String>) {
+        let asked = self.agent.prompted.take().and_then(|prompted| prompted.asked);
+        self.agent.prompted = Some(Prompted { asked, outcome: picked.clone().map_or(Outcome::Cancelled, Outcome::Picked) });
+        self.agent.tell();
+        if let Some(path) = picked {
+            self.add_folder(path);
+        }
+    }
+
     pub(super) fn serve_calls(&mut self) -> bool {
+        self.agent.pulse.tick();
         let before = self.agent.status.calls();
         self.tick_browse();
         self.serve_arrived();
@@ -392,7 +459,7 @@ impl App {
         }
         self.agent.stop();
         if let Some(port) = wanted
-            && let Some((server, calls)) = mcp::listen(port, self.settings.feedback)
+            && let Some((server, calls)) = mcp::listen(port, self.settings.feedback, self.agent.pulse.clone())
         {
             self.agent.server = Some(server);
             self.agent.calls = Some(calls);
@@ -801,6 +868,9 @@ impl Host for App {
         session.push("projectPath", Json::from(file.unwrap_or(NEVER_SAVED)));
         session.push("projectName", Json::String(file.map_or_else(|| String::from(NEVER_SAVED), stem_of)));
         session.list("folders", self.browser.folders().into_iter().map(Json::String).collect());
+        if let Some(prompted) = &self.agent.prompted {
+            session.push("folderPrompt", prompted.to_json());
+        }
         self.session_fields(&mut session);
         let mut document = files::before_tracks(self.with_state(self.project.to_json()), session);
         let mut names = Vec::new();
@@ -1011,8 +1081,8 @@ impl Host for App {
         Ok(format!("Wrote {}{spread} from beat {} at {bpm} bpm into {path}", mcp::counted(notes, "note"), beats(from)))
     }
 
-    fn ask_folder(&mut self, at: Option<String>) {
-        self.requests.push(Request::Folder { at });
+    fn ask_folder(&mut self, at: Option<String>) -> bool {
+        self.prompt_folder(at)
     }
 
     fn sampled(&self, steps: &[String], beats: &[f64]) -> Result<Vec<f64>, String> {

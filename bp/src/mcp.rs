@@ -1,6 +1,6 @@
 use sdk::json::Json;
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
@@ -39,6 +39,7 @@ const CLAIM_PATIENCE: Duration = Duration::from_millis(50);
 const POKE: Duration = Duration::from_secs(1);
 const MOST_REPLY_BYTES: usize = 40_000;
 const CLOSED: &str = "Baking Powder has closed its server";
+const LATE: &str = "Baking Powder did not answer in time: an edit waits while the user drags or an export renders in the app, and the calls behind it wait too, so try again";
 const WAITING: u8 = 0;
 const CLAIMED: u8 = 1;
 const ABANDONED: u8 = 2;
@@ -87,6 +88,34 @@ impl Status {
     }
 }
 
+#[derive(Default)]
+pub struct Pulse {
+    ticks: AtomicU64,
+    prompt: Mutex<Option<&'static str>>,
+}
+
+impl Pulse {
+    pub fn tick(&self) {
+        self.ticks.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub fn show(&self, prompt: Option<&'static str>) {
+        *self.prompt.lock().unwrap_or_else(PoisonError::into_inner) = prompt;
+    }
+
+    fn ticks(&self) -> u64 {
+        self.ticks.load(Ordering::Relaxed)
+    }
+
+    fn late(&self, since: u64) -> String {
+        let prompt = *self.prompt.lock().unwrap_or_else(PoisonError::into_inner);
+        match prompt.filter(|_| self.ticks() == since) {
+            Some(prompt) => format!("Baking Powder did not answer in time: {prompt} is open in the app and waits for the user, and every call waits behind it; ask the user to answer it in the app, then try again"),
+            None => String::from(LATE),
+        }
+    }
+}
+
 pub struct Call {
     pub tool: String,
     pub args: Json,
@@ -124,14 +153,15 @@ pub struct Waiting {
 }
 
 impl Waiting {
-    pub fn reply(self, patience: Duration) -> Reply {
+    pub fn reply(self, patience: Duration, pulse: &Pulse) -> Reply {
+        let since = pulse.ticks();
         let mut wait = patience;
         loop {
             match self.replied.recv_timeout(wait) {
                 Ok(reply) => return reply,
                 Err(RecvTimeoutError::Disconnected) => return Reply::refused(CLOSED),
                 Err(RecvTimeoutError::Timeout) if self.state.compare_exchange(WAITING, ABANDONED, Ordering::SeqCst, Ordering::SeqCst).is_ok() => {
-                    return Reply::refused("Baking Powder did not answer in time: an edit waits while the user drags or an export renders in the app, and the calls behind it wait too, so try again");
+                    return Reply::refused(pulse.late(since));
                 }
                 Err(RecvTimeoutError::Timeout) => wait = CLAIM_PATIENCE,
             }
@@ -189,7 +219,7 @@ impl Drop for Server {
     }
 }
 
-pub fn listen(port: u16, asking: bool) -> Option<(Server, Receiver<Call>)> {
+pub fn listen(port: u16, asking: bool, pulse: Arc<Pulse>) -> Option<(Server, Receiver<Call>)> {
     let listener = TcpListener::bind(("127.0.0.1", port)).ok()?;
     let (calls, received) = mpsc::channel();
     let (stop, active, asking) = (Arc::new(AtomicBool::new(false)), Arc::new(Mutex::new(None)), Arc::new(AtomicBool::new(asking)));
@@ -207,7 +237,7 @@ pub fn listen(port: u16, asking: bool) -> Option<(Server, Receiver<Call>)> {
                 };
                 *watched = stream.try_clone().ok();
                 drop(watched);
-                http::answer(stream, asked.load(Ordering::Relaxed), &|tool, args| forward(&calls, tool, args));
+                http::answer(stream, asked.load(Ordering::Relaxed), &|tool, args| forward(&calls, &pulse, tool, args));
                 *held.lock().unwrap_or_else(PoisonError::into_inner) = None;
             }
         })
@@ -215,12 +245,12 @@ pub fn listen(port: u16, asking: bool) -> Option<(Server, Receiver<Call>)> {
     Some((Server { port, stop, asking, active, thread: Some(thread) }, received))
 }
 
-fn forward(calls: &Sender<Call>, tool: &str, args: &Json) -> Reply {
+fn forward(calls: &Sender<Call>, pulse: &Pulse, tool: &str, args: &Json) -> Reply {
     let (call, waiting) = Call::new(tool, args.clone());
     if calls.send(call).is_err() {
         return Reply::refused(CLOSED);
     }
-    waiting.reply(if [LISTEN, EXPORT, SWELL].contains(&tool) { RENDER_PATIENCE } else { PATIENCE })
+    waiting.reply(if [LISTEN, EXPORT, SWELL].contains(&tool) { RENDER_PATIENCE } else { PATIENCE }, pulse)
 }
 
 pub fn object(fields: Vec<(&str, Json)>) -> Json {

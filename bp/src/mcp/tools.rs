@@ -1,4 +1,4 @@
-use super::{EXPORT, LIBRARY, LISTEN, MOST_REPLY_BYTES, PURGE, SWELL, Reply, Shelf, catalogue, counted, harmony, library, notes, object, path, write};
+use super::{EXPORT, HEADROOM, LIBRARY, LISTEN, MOST_REPLY_BYTES, PURGE, SWELL, Reply, Shelf, catalogue, counted, harmony, library, notes, object, path, write};
 use crate::browser::{self, Kind};
 use crate::flatten::Sent;
 use sdk::json::{self, Json};
@@ -95,6 +95,7 @@ pub fn serve(host: &mut dyn Host, tool: &str, args: &Json) -> Reply {
         SWELL => swelled(host, args),
         PURGE => host.purge(),
         LISTEN => Err(String::from("listen is answered by the app once its render ends")),
+        HEADROOM => Err(String::from("headroom is answered by the app once its renders end")),
         _ => Err(format!("No tool named {tool}")),
     };
     match answered {
@@ -777,7 +778,7 @@ fn spans_arg(args: &Json) -> Result<Vec<(f64, f64)>, String> {
         .collect()
 }
 
-fn beats_arg(args: &Json, unpaired: &str) -> Result<Option<(f64, f64)>, String> {
+pub(super) fn beats_arg(args: &Json, unpaired: &str) -> Result<Option<(f64, f64)>, String> {
     match (args.get("fromBeat").and_then(Json::as_f64), args.get("untilBeat").and_then(Json::as_f64)) {
         (Some(from), Some(until)) if until > from => Ok(Some((from, until))),
         (None, None) => Ok(None),

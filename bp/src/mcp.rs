@@ -10,6 +10,7 @@ mod aim;
 mod arrange;
 mod catalogue;
 mod harmony;
+mod headroom;
 mod http;
 mod library;
 mod notes;
@@ -21,6 +22,7 @@ mod write;
 
 pub(crate) use aim::sampled;
 pub(crate) use arrange::counted;
+pub use headroom::{Level, lowered, next_lowering, staged, staging};
 pub use library::{Shelf, whole};
 pub use tools::{Host, Lineup, Listening, Mixdown, browsing, housed, listening, serve};
 pub use write::{Revisions, Shift};
@@ -33,6 +35,7 @@ pub const LIBRARY: &str = "library";
 pub const EXPORT: &str = "export";
 pub const SWELL: &str = "swell";
 pub const PURGE: &str = "purge";
+pub const HEADROOM: &str = "headroom";
 const PATIENCE: Duration = Duration::from_secs(10);
 const RENDER_PATIENCE: Duration = Duration::from_secs(600);
 const CLAIM_PATIENCE: Duration = Duration::from_millis(50);
@@ -250,7 +253,7 @@ fn forward(calls: &Sender<Call>, pulse: &Pulse, tool: &str, args: &Json) -> Repl
     if calls.send(call).is_err() {
         return Reply::refused(CLOSED);
     }
-    waiting.reply(if [LISTEN, EXPORT, SWELL].contains(&tool) { RENDER_PATIENCE } else { PATIENCE }, pulse)
+    waiting.reply(if [LISTEN, EXPORT, SWELL, HEADROOM].contains(&tool) { RENDER_PATIENCE } else { PATIENCE }, pulse)
 }
 
 pub fn object(fields: Vec<(&str, Json)>) -> Json {

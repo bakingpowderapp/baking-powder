@@ -1,4 +1,4 @@
-use super::{EXPORT, LIBRARY, LISTEN, PURGE, SWELL, object, text};
+use super::{EXPORT, HEADROOM, LIBRARY, LISTEN, PURGE, SWELL, object, text};
 use sdk::json::Json;
 
 pub const INSTRUCTIONS: &str = include_str!("instructions.md");
@@ -128,6 +128,7 @@ const LISTEN_DETAILS: Arg = Arg { name: "details", shape: Shape::Flag, about: "I
 const LISTEN_TO: Arg = Arg { name: "path", shape: Shape::Text, about: "Also keep the render as a new .wav in a browser folder, for the user to hear.", required: false };
 const LISTEN_PREVIEW: Arg = Arg { name: "preview", shape: Shape::Flag, about: "Also return the render as audio in the reply, for a client that can hear it.", required: false };
 const DIFFERENCE: Arg = Arg { name: "difference", shape: Shape::Text, about: "With against, a new .wav in a browser folder that keeps this render less that revision's: everything that changed, for the user to hear.", required: false };
+const CEILING: Arg = Arg { name: "ceilingDb", shape: Shape::Number, about: "The peak the master may reach before its clamp, -60 to 0 dB; default 0, full scale.", required: false };
 
 const TOOLS: &[Tool] = &[
     Tool { name: "read", about: "Read project state, selection and transport; whole reads include revision, path reads give it after the value, and projectPath and projectName tell which file is open. Notes fold unless requested or path enters clips; default large reads auto-outline. Absent keys report defaults. fromBeat and untilBeat sample a modulated key.", args: &[PATH, NOTES, OUTLINE, SINCE, READ_REVISION, READ_FROM, READ_UNTIL], effect: Effect::Reads },
@@ -148,6 +149,7 @@ const TOOLS: &[Tool] = &[
     Tool { name: SWELL, about: "As SWELL in the app: render one clip alone through its track's instrument and rack from its start until 30 s after its end, drop the clip's body, keep the tail that rang after it, trailing silence under -60 dB dropped, reversed, as one audio clip ending exactly where the clip started. The clip is gone; the track turns audio with its rack cleared, keeping its name, mix and other clips. The swell opens with a 5 ms fade-in, starting no earlier than beat 0 or the end of the clip before it. Needs room before the clip, and on a MIDI track the clip alone. One undo step; returns once it lands.", args: &[SWELL_CLIP], effect: Effect::Edits },
     Tool { name: PURGE, about: "As PURGE in the app's header: remove every audio and MIDI track with no clips that follows none with clips, then every group left without members; a track stays while a staying track, return or master takes its signal. See manual path guide. One undo step.", args: &[], effect: Effect::Edits },
     Tool { name: LISTEN, about: "Render and measure loudness, peaks, stereo, bands, dynamics and flags, per track, return and bar or span; spans add peakBeat and hits, each where its attack starts, its peak and its brightness; against nulls the render with a revision's; path or difference keeps a .wav; preview returns up to 30 s of the render as audio. Track and return meters precede master. Playback keeps running. See manual path guide.", args: &[LISTEN_FROM, LISTEN_UNTIL, ALONE, EXCLUDE, CORE, CORE_EFFECTS, RETURN, SPANS, AGAINST, LISTEN_DETAILS, LISTEN_TO, DIFFERENCE, LISTEN_PREVIEW], effect: Effect::Keeps },
+    Tool { name: HEADROOM, about: "Lower the faders evenly until the master stops clipping: render the beats, measure the master's peak before its clamp, listen's overDb, and take that many dB off every fader feeding the master, each track outside a group and each group, so the mix keeps its balance and only its level drops; a group member's sends drop alike. A song at or under ceilingDb is left as it is. Renders again and corrects, 5 renders at most. One undo step, as a write of those gains; returns once it lands, with each gain and the master's peak before and after. See manual path guide.", args: &[LISTEN_FROM, LISTEN_UNTIL, CEILING], effect: Effect::Edits },
 ];
 
 pub(super) fn known(name: &str) -> bool {

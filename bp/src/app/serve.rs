@@ -127,6 +127,14 @@ impl Prompted {
     }
 }
 
+struct Staging {
+    call: mcp::Call,
+    levels: audio::Job<Vec<mcp::Level>>,
+    measured: Project,
+    asked: (Option<(f64, f64)>, f64),
+    span: (f64, f64),
+}
+
 pub(super) struct Agent {
     calls: Option<std::sync::mpsc::Receiver<mcp::Call>>,
     arrived: std::collections::VecDeque<mcp::Call>,
@@ -135,6 +143,7 @@ pub(super) struct Agent {
     heard_before: Vec<Remembered>,
     landing: Vec<Landing>,
     rendering: Option<mcp::Call>,
+    staging: Option<Staging>,
     server: Option<mcp::Server>,
     revisions: mcp::Revisions,
     shifts: Vec<mcp::Shift>,
@@ -146,7 +155,7 @@ pub(super) struct Agent {
 
 impl Agent {
     pub(super) fn new() -> Agent {
-        Agent { calls: None, arrived: std::collections::VecDeque::new(), browsing: Vec::new(), hearing: None, heard_before: Vec::new(), landing: Vec::new(), rendering: None, server: None, revisions: mcp::Revisions::default(), shifts: Vec::new(), prompted: Vec::new(), waits_on: None, pulse: Arc::default(), status: mcp::Status::default() }
+        Agent { calls: None, arrived: std::collections::VecDeque::new(), browsing: Vec::new(), hearing: None, heard_before: Vec::new(), landing: Vec::new(), rendering: None, staging: None, server: None, revisions: mcp::Revisions::default(), shifts: Vec::new(), prompted: Vec::new(), waits_on: None, pulse: Arc::default(), status: mcp::Status::default() }
     }
 
     pub(super) fn replace(&mut self) {
@@ -155,6 +164,10 @@ impl Agent {
         if let Some(hearing) = self.hearing.take() {
             hearing.listen.cancel();
             hearing.call.answer(mcp::Reply::refused(REPLACED));
+        }
+        if let Some(staging) = self.staging.take() {
+            staging.levels.cancel();
+            staging.call.answer(mcp::Reply::refused(REPLACED));
         }
         let (edits, rest) = std::mem::take(&mut self.arrived).into_iter().partition(|call| mcp::edits(&call.tool));
         self.arrived = rest;
@@ -173,6 +186,9 @@ impl Agent {
         }
         if let Some(hearing) = self.hearing.take() {
             hearing.listen.cancel();
+        }
+        if let Some(staging) = self.staging.take() {
+            staging.levels.cancel();
         }
         self.server = None;
         self.status = mcp::Status::default();
@@ -305,11 +321,12 @@ impl App {
         self.agent.pulse.tick();
         let before = self.agent.status.calls();
         self.tick_browse();
+        let staged = self.tick_staging();
         self.serve_arrived();
         while let Some(call) = self.agent.calls.as_ref().and_then(|calls| calls.try_recv().ok()) {
             self.deliver(call);
         }
-        self.agent.status.calls() != before
+        staged || self.agent.status.calls() != before
     }
 
     pub fn deliver(&mut self, call: mcp::Call) -> bool {
@@ -329,6 +346,15 @@ impl App {
             }
             if call.tool == mcp::LIBRARY {
                 self.browse(call);
+                continue;
+            }
+            if call.tool == mcp::HEADROOM {
+                if self.edit_waits() {
+                    call.release();
+                    self.agent.arrived.push_front(call);
+                    return;
+                }
+                self.stage(call);
                 continue;
             }
             let Some(reply) = self.serve_call(&call.tool, &call.args) else {
@@ -354,7 +380,7 @@ impl App {
 
     pub fn serve_call(&mut self, tool: &str, args: &Json) -> Option<mcp::Reply> {
         let edits = mcp::edits(tool);
-        if edits && (self.dragging() || self.disk.exporting.is_some()) {
+        if edits && self.edit_waits() {
             return None;
         }
         self.agent.status.called(tool);
@@ -363,6 +389,65 @@ impl App {
             self.finish_edit();
         }
         Some(reply)
+    }
+
+    fn edit_waits(&self) -> bool {
+        self.dragging() || self.disk.exporting.is_some()
+    }
+
+    fn stage(&mut self, call: mcp::Call) {
+        self.agent.status.called(mcp::HEADROOM);
+        if let Some(staging) = &self.agent.staging {
+            return call.answer(mcp::Reply::refused(format!("Already making headroom over beats {} to {}; ask again once it answers", staging.span.0, staging.span.1)));
+        }
+        match mcp::staging(&call.args) {
+            Ok(asked) => self.measure(call, asked),
+            Err(text) => call.answer(mcp::Reply::refused(text)),
+        }
+    }
+
+    fn measure(&mut self, call: mcp::Call, asked: (Option<(f64, f64)>, f64)) {
+        let (start, end) = match asked.0 {
+            Some((from, until)) => (ticks(from.max(0.0)), ticks(until).min(LONGEST_TICKS)),
+            None => (0, self.project.end()),
+        };
+        if end <= start {
+            return call.answer(mcp::Reply::refused("The song is empty; pass fromBeat and untilBeat"));
+        }
+        match start_staging(&self.project, self.document(), &self.pool.waves, self.analyses(), (start, end), asked.1) {
+            Some(levels) => {
+                call.release();
+                self.agent.staging = Some(Staging { call, levels, measured: self.project.clone(), asked, span: (beats(start), beats(end)) });
+            }
+            None => call.answer(mcp::Reply::refused("The render would not start")),
+        }
+    }
+
+    fn tick_staging(&mut self) -> bool {
+        if !self.agent.staging.as_ref().is_some_and(|staging| staging.levels.finished()) {
+            if let Some(gone) = self.agent.staging.take_if(|staging| !staging.call.awaited()) {
+                gone.levels.cancel();
+            }
+            return false;
+        }
+        if self.edit_waits() {
+            return false;
+        }
+        let Some(mut staging) = self.agent.staging.take().filter(|staging| staging.call.claim()) else {
+            return false;
+        };
+        let Some(levels) = staging.levels.take() else {
+            staging.call.answer(mcp::Reply::refused("The render stopped before it ended"));
+            return true;
+        };
+        if self.project != staging.measured {
+            self.measure(staging.call, staging.asked);
+            return false;
+        }
+        let staged = mcp::staged(self, &levels, staging.span, staging.asked.1);
+        self.finish_edit();
+        staging.call.answer(staged.map_or_else(mcp::Reply::refused, mcp::Reply::ok));
+        true
     }
 
     fn browse(&mut self, call: mcp::Call) {
@@ -1232,6 +1317,22 @@ impl Host for App {
 }
 
 type Listen = audio::Job<(Listened, Option<Vec<u8>>)>;
+
+fn start_staging(project: &Project, document: Json, waves: &[Arc<Wave>], known: audio::Analyses, span: (i32, i32), ceiling: f64) -> Option<audio::Job<Vec<mcp::Level>>> {
+    let expected = audio::Reach::of(project.bpm, span, Tail::Cut, 1)?.expected();
+    let (project, waves) = (project.clone(), waves.to_vec());
+    audio::Job::spawn("bp-headroom", expected, move |counted, watch| {
+        let mut levels = Vec::new();
+        let mut trial = Some((0.0, project));
+        while let Some((lowered, project)) = trial.take() {
+            let mut peak = 0.0;
+            render_span(&project, &waves, &known, span, (Tail::Cut, 1), (None, &[]), counted, watch, None, |_, _| {}, |_, _| {}, |audio| peak = audio.master_peak())?;
+            levels.push((lowered, amplitude_db(peak)));
+            trial = mcp::next_lowering(&levels, ceiling).and_then(|next| Some((next, mcp::lowered(&document, next)?)));
+        }
+        Some(levels)
+    })
+}
 
 pub(super) struct Listened {
     heard: Heard,

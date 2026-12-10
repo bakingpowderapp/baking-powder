@@ -232,7 +232,7 @@ pub(super) fn written(host: &mut dyn Host, args: &Json) -> Result<String, String
     let mut next = current.clone();
     let (mut edits, mut typed, mut waves, mut patterns) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let mut sounds = presets::Report::default();
-    let shelves = host.shelves();
+    let (shelves, base) = (host.shelves(), host.base());
     let manual = host.manual();
     let preset = |file: &str| library::fetched(&shelves, file);
     let fetch = |file: &str| preset(file).ok();
@@ -267,7 +267,7 @@ pub(super) fn written(host: &mut dyn Host, args: &Json) -> Result<String, String
             again.push((sounds.rewritten.len() > rewritten).then_some(steps));
             sounds.rewritten[rewritten..].iter().for_each(|owner| numbering.forget(owner));
             notes::patterned(&mut edit.sent, &edit.steps, &next, &mut patterns)?;
-            pending(&shelves, &mut edit.sent, edit.steps.last().is_some_and(|step| step == "wave"), preview, &mut waves)?;
+            pending((&shelves, &base), &mut edit.sent, edit.steps.last().is_some_and(|step| step == "wave"), preview, &mut waves)?;
             if !edit.steps.is_empty() {
                 path::opened(&mut next, &edit.steps, &manual);
                 numbering.follow(&edit, &next);
@@ -546,7 +546,7 @@ fn shown(value: Option<&Json>) -> String {
     }
 }
 
-fn pending(shelves: &[library::Shelf], json: &mut Json, wave: bool, preview: bool, out: &mut Vec<(String, String)>) -> Result<(), String> {
+fn pending(reach: (&[library::Shelf], &str), json: &mut Json, wave: bool, preview: bool, out: &mut Vec<(String, String)>) -> Result<(), String> {
     match json {
         Json::Object(fields) if wave => {
             let Some(file) = fields.iter().find(|(key, _)| key == "path").and_then(|(_, value)| value.as_str()).map(String::from) else {
@@ -555,8 +555,8 @@ fn pending(shelves: &[library::Shelf], json: &mut Json, wave: bool, preview: boo
             if preview {
                 return Err(String::from("preview does not import waves; import first or write without preview"));
             }
-            let path = library::whole(shelves, &file)?;
-            library::wave_in(shelves, &path)?;
+            let path = library::whole(reach.0, &file)?;
+            library::wave_in(reach.0, &path, reach.1)?;
             fields.retain(|(key, _)| key != "path" && key != "name");
             fields.insert(0, (String::from("name"), Json::String(format!("{IMPORTING}{path}"))));
             if !out.iter().any(|(known, _)| *known == file) {
@@ -565,12 +565,12 @@ fn pending(shelves: &[library::Shelf], json: &mut Json, wave: bool, preview: boo
         }
         Json::Object(fields) => {
             for (key, value) in fields.iter_mut() {
-                pending(shelves, value, key == "wave", preview, out)?;
+                pending(reach, value, key == "wave", preview, out)?;
             }
         }
         Json::Array(items) => {
             for item in items {
-                pending(shelves, item, false, preview, out)?;
+                pending(reach, item, false, preview, out)?;
             }
         }
         _ => {}

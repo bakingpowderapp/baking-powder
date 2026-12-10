@@ -1,4 +1,4 @@
-use super::{EXPORT, HEADROOM, LIBRARY, LISTEN, MOST_REPLY_BYTES, PURGE, SWELL, Reply, Shelf, catalogue, counted, harmony, library, notes, object, path, write};
+use super::{EXPORT, HEADROOM, LIBRARY, LISTEN, MOST_REPLY_BYTES, PURGE, SWELL, Reply, Shelf, catalogue, counted, harmony, hold, library, notes, object, path, write};
 use crate::browser::{self, Kind};
 use crate::flatten::Sent;
 use sdk::json::{self, Json};
@@ -13,6 +13,8 @@ pub trait Host {
     fn follow(&mut self, _shifts: &[write::Shift]) {}
     fn connected(&mut self, client: String);
     fn import(&mut self, path: &str) -> Result<Json, String>;
+    fn import_upload(&mut self, handle: &str) -> Result<(String, Json), String>;
+    fn base(&self) -> String;
     fn play_from(&mut self, beat: Option<f64>, until: Option<f64>) -> Result<String, String>;
     fn stop_playing(&mut self) -> String;
     fn step_back(&mut self) -> Option<String>;
@@ -26,10 +28,10 @@ pub trait Host {
     fn project_path(&self) -> Option<String>;
     fn save(&mut self, path: String) -> String;
     fn save_copy(&mut self, path: String) -> String;
-    fn render(&mut self, path: String, mixdown: &Mixdown) -> Result<String, String>;
+    fn render(&mut self, to: Sink, mixdown: &Mixdown) -> Result<String, String>;
     fn swell(&mut self, clip: Option<(usize, usize)>) -> Result<String, String>;
     fn purge(&mut self) -> Result<String, String>;
-    fn export_midi(&mut self, parts: &[(String, Vec<Json>)], bpm: Option<f64>, span: Option<(f64, f64)>, path: String) -> Result<String, String>;
+    fn export_midi(&mut self, parts: &[(String, Vec<Json>)], bpm: Option<f64>, span: Option<(f64, f64)>, to: Sink) -> Result<String, String>;
     fn ask_folder(&mut self, at: Option<String>) -> String;
     fn sampled(&self, steps: &[String], beats: &[f64]) -> Result<Vec<f64>, String>;
     fn sent(&self, project: &Project) -> Sent;
@@ -40,7 +42,7 @@ pub trait Host {
         None
     }
     fn keep(&mut self, _path: String, _text: String) {}
-    fn export_clip(&mut self, track: usize, clip: usize, _span: Option<(f64, f64)>, _pcm: bool, _path: String) -> Result<String, String> {
+    fn export_clip(&mut self, track: usize, clip: usize, _span: Option<(f64, f64)>, _pcm: bool, _to: Sink) -> Result<String, String> {
         Err(format!("tracks/{track}/clips/{clip} cannot be written as a wave here"))
     }
 }
@@ -254,7 +256,7 @@ fn since(host: &mut dyn Host, revision: u64, steps: &[String]) -> Result<String,
 
 pub(super) fn import(host: &mut dyn Host, path: &str) -> Result<Json, String> {
     let path = library::whole(&host.shelves(), path)?;
-    library::wave_in(&host.shelves(), &path)?;
+    library::wave_in(&host.shelves(), &path, &host.base())?;
     host.import(&path)
 }
 
@@ -263,11 +265,15 @@ fn shelved(host: &dyn Host, args: &Json, name: &str) -> Result<Option<String>, S
 }
 
 fn imported(host: &mut dyn Host, args: &Json) -> Result<String, String> {
-    let path = text_arg(args, "path").ok_or("path is needed: a .wav in a folder library lists")?;
-    let wave = import(host, path)?;
+    let (path, wave) = match (text_arg(args, "path"), text_arg(args, "upload")) {
+        (Some(_), Some(_)) => return Err(String::from("path names a .wav in a browser folder and upload a file sent to /upload; an import takes one of the two")),
+        (Some(path), None) => (String::from(path), import(host, path)?),
+        (None, Some(handle)) => host.import_upload(handle)?,
+        (None, None) => return Err(String::from("path or upload is needed: a .wav in a folder library lists, or the handle a file sent to /upload returned")),
+    };
     let bpm = host.document().get("bpm").and_then(Json::as_f64).unwrap_or(DEFAULT_BPM);
     let seconds = wave.get("seconds").and_then(Json::as_f64).unwrap_or(0.0);
-    let stem = std::path::Path::new(path).file_stem().and_then(|stem| stem.to_str()).unwrap_or_default();
+    let stem = std::path::Path::new(&path).file_stem().and_then(|stem| stem.to_str()).unwrap_or_default();
     let tempo = warp::tempo_of(stem, seconds, bpm);
     let length = json::tidy(seconds * tempo.unwrap_or(bpm) / 60.0);
     let name = wave.get("name").cloned().unwrap_or(Json::Null);
@@ -574,6 +580,44 @@ pub struct Mixdown {
     pub pcm: bool,
 }
 
+#[derive(Clone)]
+pub enum Sink {
+    File(String),
+    Held { name: String, wanted: String },
+}
+
+impl Sink {
+    pub fn of(shelves: &[Shelf], args: &Json, key: &str) -> Result<Option<Sink>, String> {
+        let Some(asked) = text_arg(args, key) else {
+            return Ok(None);
+        };
+        if !flag_arg(args, "fetch") {
+            return library::whole(shelves, asked).map(|path| Some(Sink::File(path)));
+        }
+        let name = hold::named(asked).ok_or_else(|| format!("{asked} names no file; with fetch true, {key} gives the file's name, as loop.wav"))?;
+        let wanted = if std::path::Path::new(asked).is_absolute() { String::from(asked) } else { name.clone() };
+        Ok(Some(Sink::Held { name, wanted }))
+    }
+
+    pub fn key(&self) -> &str {
+        match self {
+            Sink::File(path) => path,
+            Sink::Held { name, .. } => name,
+        }
+    }
+
+    pub fn written(&self) -> bool {
+        matches!(self, Sink::File(_))
+    }
+
+    fn free(&self, shelves: &[Shelf]) -> Result<(), String> {
+        match self {
+            Sink::File(path) => library::landable(shelves, path),
+            Sink::Held { .. } => Ok(()),
+        }
+    }
+}
+
 fn tracks_arg(args: &Json, name: &str) -> Result<Option<Vec<usize>>, String> {
     let shape = || format!("{name} is a track's index or its path like tracks/3, or a list of them");
     let track = |value: &Json| match value {
@@ -601,21 +645,21 @@ fn repeat_arg(args: &Json) -> Result<usize, String> {
 }
 
 fn exported(host: &mut dyn Host, args: &Json) -> Result<String, String> {
-    let path = shelved(host, args, "path")?.ok_or("path is needed: a new .wav or .mid")?;
+    let to = Sink::of(&host.shelves(), args, "path")?.ok_or("path is needed: a new .wav or .mid in a browser folder, or its name alone with fetch true")?;
     let span = beats_arg(args, "fromBeat and untilBeat go together, untilBeat after fromBeat; or leave both out")?;
     let clip = args.get("clip").filter(|clip| !matches!(clip, Json::Null));
     let (lineup, repeat, pcm) = (Lineup::of(args)?, repeat_arg(args)?, flag_arg(args, "pcm"));
     let whole = |rest: &str| if lineup == Lineup::Every && repeat == 1 { Ok(()) } else { Err(format!("track, exclude and repeat shape a .wav of the song; {rest}")) };
-    match (browser::kind(&path, false), clip) {
+    match (browser::kind(to.key(), false), clip) {
         (Some(Kind::Wave), None) => {
-            library::free(&host.shelves(), &path)?;
-            host.render(path, &Mixdown { span, lineup, repeat, pcm })
+            to.free(&host.shelves())?;
+            host.render(to, &Mixdown { span, lineup, repeat, pcm })
         }
         (Some(Kind::Wave), Some(clip)) => {
             whole("with clip the .wav holds that one clip alone")?;
             let (track, index) = clip.as_str().and_then(clip_at).ok_or("clip with a .wav path is one audio clip's path like tracks/1/clips/0; a .wav without clip renders the song, and a .mid takes the rest")?;
-            library::free(&host.shelves(), &path)?;
-            host.export_clip(track, index, span, pcm, path)
+            to.free(&host.shelves())?;
+            host.export_clip(track, index, span, pcm, to)
         }
         (Some(Kind::Midi), clip) => {
             whole("a .mid takes its tracks from clip")?;
@@ -623,8 +667,8 @@ fn exported(host: &mut dyn Host, args: &Json) -> Result<String, String> {
                 return Err(String::from("pcm picks a .wav's header; a .mid has none"));
             }
             let parts = parts_given(host, clip)?;
-            library::free(&host.shelves(), &path)?;
-            host.export_midi(&parts, args.get("bpm").and_then(Json::as_f64), span, path)
+            to.free(&host.shelves())?;
+            host.export_midi(&parts, args.get("bpm").and_then(Json::as_f64), span, to)
         }
         _ => Err(String::from("path is a new .wav or .mid")),
     }
@@ -711,8 +755,8 @@ pub struct Listening {
     pub lineup: Lineup,
     pub alone: Option<usize>,
     pub spans: Vec<(f64, f64)>,
-    pub path: Option<String>,
-    pub difference: Option<String>,
+    pub path: Option<Sink>,
+    pub difference: Option<Sink>,
     pub against: Option<(u64, Json)>,
     pub revision: u64,
 }
@@ -732,18 +776,22 @@ pub fn listening(host: &mut dyn Host, args: &Json) -> Result<Listening, String> 
             Some((revision, host.revisions().document_of(revision)?.clone()))
         }
     };
-    let (path, difference) = (shelved(host, args, "path")?, shelved(host, args, "difference")?);
+    let shelves = host.shelves();
+    let (path, difference) = (Sink::of(&shelves, args, "path")?, Sink::of(&shelves, args, "difference")?);
     if difference.is_some() && against.is_none() {
         return Err(String::from("difference keeps this render less a revision's; pass against, the revision to take away"));
     }
     if path.is_some() && difference.is_some() {
         return Err(String::from("path keeps the render and difference what changed since a revision; a listen keeps one file, so pass one"));
     }
+    if flag_arg(args, "fetch") && path.is_none() && difference.is_none() {
+        return Err(String::from("fetch holds the .wav that path or difference names; pass one of them with it, a name as mix.wav"));
+    }
     for kept in path.iter().chain(&difference) {
-        if browser::kind(kept, false) != Some(Kind::Wave) {
-            return Err(format!("{kept} is not a .wav file"));
+        if browser::kind(kept.key(), false) != Some(Kind::Wave) {
+            return Err(format!("{} is not a .wav file", kept.key()));
         }
-        library::free(&host.shelves(), kept)?;
+        kept.free(&shelves)?;
     }
     let document = host.document();
     let revision = host.revisions().mark(&document);

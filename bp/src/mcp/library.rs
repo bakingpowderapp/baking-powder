@@ -1,5 +1,5 @@
 use super::tools::{flag_arg, text_arg};
-use super::{counted, harmony, object, path, text};
+use super::{counted, harmony, hold, object, path, text};
 use crate::browser::{self, Kind};
 use crate::midi::Part;
 use sdk::json::{self, Json};
@@ -616,15 +616,21 @@ fn wave_header(path: &str) -> Option<(f64, f64, f64)> {
 }
 
 fn shelf_of<'a>(shelves: &'a [Shelf], path: &str, follow: bool) -> Result<(&'a Shelf, bool), String> {
+    within(shelves, path, follow)?.ok_or_else(|| format!("{path} is outside the browser's folders; {}", allowed(path)))
+}
+
+fn within<'a>(shelves: &'a [Shelf], path: &str, follow: bool) -> Result<Option<(&'a Shelf, bool)>, String> {
     let given = Path::new(path);
     if !given.is_absolute() || given.components().any(|part| matches!(part, Component::ParentDir | Component::CurDir)) {
         return Err(format!("{path} is not an absolute browser path; join entries to their listing's path"));
     }
     absent(shelves, path)?;
-    let outside = || format!("{path} is outside the browser's folders; library with add true and path {} asks the user to allow it", if given.is_dir() { String::from(path) } else { parent(path) });
     let real = if follow { resolved(given) } else { given.parent().and_then(resolved).zip(given.file_name()).map(|(parent, name)| parent.join(name)) };
-    let real = real.ok_or_else(outside)?;
-    shelves.iter().find_map(|shelf| std::fs::canonicalize(&shelf.path).ok().filter(|root| real.starts_with(root)).map(|root| (shelf, root == real))).ok_or_else(outside)
+    Ok(real.and_then(|real| shelves.iter().find_map(|shelf| std::fs::canonicalize(&shelf.path).ok().filter(|root| real.starts_with(root)).map(|root| (shelf, root == real)))))
+}
+
+fn allowed(path: &str) -> String {
+    format!("library with add true and path {} asks the user to allow it", if Path::new(path).is_dir() { String::from(path) } else { parent(path) })
 }
 
 fn absent(shelves: &[Shelf], path: &str) -> Result<(), String> {
@@ -717,11 +723,20 @@ pub(super) fn housed(path: &str) -> Result<Option<String>, String> {
     Ok(standing)
 }
 
-pub(super) fn wave_in(shelves: &[Shelf], path: &str) -> Result<(), String> {
+pub(super) fn landable(shelves: &[Shelf], path: &str) -> Result<(), String> {
+    if within(shelves, path, false)?.is_none() {
+        return Err(format!("{path} is outside the browser's folders; pass fetch true with it, which needs no folder prompt: the app then holds the file and the reply gives its URL, which a plain GET, as curl -o, saves there. Or {}", allowed(path)));
+    }
+    free(shelves, path)
+}
+
+pub(super) fn wave_in(shelves: &[Shelf], path: &str, base: &str) -> Result<(), String> {
     if browser::kind(path, false) != Some(Kind::Wave) {
         return Err(format!("{path} is not a .wav file"));
     }
-    shelf_of(shelves, path, true)?;
+    if within(shelves, path, true)?.is_none() {
+        return Err(format!("{path} is outside the browser's folders; send the file itself, which needs no folder prompt: {} replies with a handle as upload, and import with upload, that handle, imports it. Or {}", hold::recipe(base, path), allowed(path)));
+    }
     if !Path::new(path).is_file() {
         return Err(format!("{path} is not there"));
     }

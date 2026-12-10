@@ -3,3 +3,5 @@ Baking Powder's MCP drives the app the user has open, and its project JSON. Use 
 Call read first. Follow song and track briefs; change one only when asked. Paths are slash-separated and zero-based. Read folded values at their paths, or write them back unchanged. Check write replies for changed values and warnings.
 
 manual gives key types, ranges and defaults; manual with path guide gives Baking Powder's patterns, presets, automation and gotchas, and find picks lines. Beats are song-relative, four per bar; note startBeat is clip-relative.
+
+A file outside the browser's folders needs no folder prompt: POST it to this server's /upload and import it, or export with fetch true and GET the URL replied; manual with path guide and find upload shows both.

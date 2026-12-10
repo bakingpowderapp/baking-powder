@@ -35,7 +35,13 @@ pub(super) struct Hearing {
     preview: bool,
 }
 
-type Kept = (String, bool);
+type Kept = (mcp::Sink, bool);
+
+struct Wrote<'a> {
+    at: &'a str,
+    difference: bool,
+    bytes: Option<usize>,
+}
 type Asking = (Asked, Project, Option<Project>, Vec<(f64, f64)>, Option<Kept>);
 
 pub(super) struct Remembered {
@@ -150,12 +156,21 @@ pub(super) struct Agent {
     prompted: Vec<Prompted>,
     waits_on: Option<Prompt>,
     pulse: Arc<mcp::Pulse>,
+    held: Arc<mcp::Held>,
     pub(super) status: mcp::Status,
 }
 
 impl Agent {
     pub(super) fn new() -> Agent {
-        Agent { calls: None, arrived: std::collections::VecDeque::new(), browsing: Vec::new(), hearing: None, heard_before: Vec::new(), landing: Vec::new(), rendering: None, staging: None, server: None, revisions: mcp::Revisions::default(), shifts: Vec::new(), prompted: Vec::new(), waits_on: None, pulse: Arc::default(), status: mcp::Status::default() }
+        Agent { calls: None, arrived: std::collections::VecDeque::new(), browsing: Vec::new(), hearing: None, heard_before: Vec::new(), landing: Vec::new(), rendering: None, staging: None, server: None, revisions: mcp::Revisions::default(), shifts: Vec::new(), prompted: Vec::new(), waits_on: None, pulse: Arc::default(), held: Arc::default(), status: mcp::Status::default() }
+    }
+
+    fn base(&self) -> String {
+        mcp::base(self.server.as_ref().map_or(mcp::DEFAULT_PORT, mcp::Server::port))
+    }
+
+    fn hold(&self, name: &str, bytes: Vec<u8>) -> mcp::Fetch {
+        self.held.export(&self.base(), name, bytes)
     }
 
     pub(super) fn replace(&mut self) {
@@ -191,6 +206,7 @@ impl Agent {
             staging.levels.cancel();
         }
         self.server = None;
+        self.held.clear();
         self.status = mcp::Status::default();
     }
 
@@ -203,9 +219,18 @@ impl Agent {
     }
 
     pub(super) fn timed(&mut self, path: &str, frames: usize) {
+        self.told(path, &format!("{:.3} s long", frames as f64 / EXPORT_SAMPLE_RATE));
+    }
+
+    fn told(&mut self, path: &str, more: &str) {
         if let Some(landing) = self.landing.iter_mut().find(|landing| landing.call.tool == mcp::EXPORT && landing.path == path) {
-            landing.reply.text.push_str(&format!(", {:.3} s long", frames as f64 / EXPORT_SAMPLE_RATE));
+            landing.reply.text.push_str(&format!(", {more}"));
         }
+    }
+
+    pub(super) fn shelve(&mut self, name: &str, bytes: Vec<u8>, wanted: &str) {
+        let fetch = self.hold(name, bytes);
+        self.told(name, &fetch.told(wanted));
     }
 
     pub(super) fn rendered(&mut self, result: Result<String, String>) {
@@ -214,9 +239,10 @@ impl Agent {
         }
     }
 
-    pub(super) fn unland(&mut self, path: &str) {
-        if let Some(at) = self.landing.iter().position(|landing| landing.path == path) {
-            self.landing.remove(at).call.answer(mcp::Reply::refused(format!("The export into {path} was cancelled in the app")));
+    pub(super) fn unland(&mut self, to: &mcp::Sink) {
+        if let Some(at) = self.landing.iter().position(|landing| landing.path == to.key()) {
+            let how = if to.written() { "into" } else { "held as" };
+            self.landing.remove(at).call.answer(mcp::Reply::refused(format!("The export {how} {} was cancelled in the app", to.key())));
         }
     }
 
@@ -363,10 +389,13 @@ impl App {
                 return;
             };
             if call.tool == mcp::EXPORT && !reply.failed {
-                let asked = call.args.get("path").and_then(Json::as_str).unwrap_or_default();
-                let path = mcp::whole(&self.shelves(), asked).unwrap_or_else(|_| String::from(asked.trim()));
-                call.release();
-                self.agent.landing.push(Landing { call, path, reply: mcp::Reply::ok(reply.text) });
+                match mcp::Sink::of(&self.shelves(), &call.args, "path") {
+                    Ok(Some(to)) if to.written() || self.disk.exporting.is_some() => {
+                        call.release();
+                        self.agent.landing.push(Landing { call, path: String::from(to.key()), reply: mcp::Reply::ok(reply.text) });
+                    }
+                    _ => call.answer(reply),
+                }
                 continue;
             }
             if call.tool == mcp::SWELL && !reply.failed {
@@ -501,7 +530,7 @@ impl App {
         let solos: Vec<Option<CoreSolo>> = (0..project.tracks.len()).map(|track| asked.core.filter(|_| asked.lineup.alone() == Some(track))).collect();
         match start_listen(&project, against, &self.pool.waves, self.analyses(), asked.ticks, asked.hosts.clone(), (asked.alone, solos), (kept.as_ref().map(|(_, difference)| *difference), preview)) {
             Some(listen) => {
-                if let Some((path, _)) = &kept
+                if let Some((mcp::Sink::File(path), _)) = &kept
                     && let Err(text) = mcp::housed(self, path)
                 {
                     listen.cancel();
@@ -577,11 +606,20 @@ impl App {
             return hearing.call.answer(mcp::Reply::refused("The render stopped before it ended"));
         };
         let remembered = Remembered { asked: hearing.asked, listened };
-        if let Some(((path, difference), bytes)) = hearing.kept.zip(bytes) {
-            let text = report(&remembered, &hearing.spans, hearing.details, Some((&path, difference)), hearing.preview);
-            self.requests.push(Request::Exported { path: path.clone(), bytes });
-            let reply = mcp::Reply { audio: remembered.previewed(hearing.preview), ..mcp::Reply::ok(text) };
-            self.agent.landing.push(Landing { call: hearing.call, path, reply });
+        if let Some(((to, difference), bytes)) = hearing.kept.zip(bytes) {
+            let told = |wrote: Wrote| mcp::Reply { audio: remembered.previewed(hearing.preview), ..mcp::Reply::ok(report(&remembered, &hearing.spans, hearing.details, Some(wrote), hearing.preview)) };
+            match to {
+                mcp::Sink::File(path) => {
+                    let reply = told(Wrote { at: &path, difference, bytes: None });
+                    self.requests.push(Request::Exported { path: path.clone(), bytes });
+                    self.agent.landing.push(Landing { call: hearing.call, path, reply });
+                }
+                mcp::Sink::Held { name, .. } => {
+                    let fetch = self.agent.hold(&name, bytes);
+                    self.note_export(&name, true);
+                    hearing.call.answer(told(Wrote { at: &fetch.url, difference, bytes: Some(fetch.bytes) }));
+                }
+            }
         } else if hearing.call.awaited() {
             hearing.call.answer(remembered.reply(&hearing.spans, hearing.details, hearing.preview));
         }
@@ -600,7 +638,7 @@ impl App {
         }
         self.agent.stop();
         if let Some(port) = wanted
-            && let Some((server, calls)) = mcp::listen(port, self.settings.feedback, self.agent.pulse.clone())
+            && let Some((server, calls)) = mcp::listen(port, self.settings.feedback, self.agent.pulse.clone(), self.agent.held.clone())
         {
             self.agent.server = Some(server);
             self.agent.calls = Some(calls);
@@ -869,7 +907,7 @@ fn dynamics_of(project: &Project) -> (Vec<crate::project::Host>, Vec<Dynamic>) {
     (hosts, dynamics)
 }
 
-fn report(remembered: &Remembered, spans: &[(f64, f64)], details: bool, wav: Option<(&str, bool)>, preview: bool) -> String {
+fn report(remembered: &Remembered, spans: &[(f64, f64)], details: bool, wav: Option<Wrote>, preview: bool) -> String {
     let Remembered { asked, listened } = remembered;
     let heard = &listened.heard;
     let tenths = |value: f64| Json::Number((value * 10.0).round() / 10.0);
@@ -903,16 +941,15 @@ fn report(remembered: &Remembered, spans: &[(f64, f64)], details: bool, wav: Opt
     if let Some(send) = asked.alone {
         fields.push(("return", Json::Number(send as f64)));
     }
-    if let Some((wav, false)) = wav {
-        fields.push(("wav", mcp::text(wav)));
-    }
+    let kept = |difference: bool| wav.iter().filter(move |wrote| wrote.difference == difference).flat_map(|wrote| std::iter::once(("wav", mcp::text(wrote.at))).chain(wrote.bytes.map(|bytes| ("wavBytes", Json::Number(bytes as f64)))));
+    fields.extend(kept(false));
     if listened.preview.as_ref().is_some_and(|kept| preview && kept.cut) {
         fields.push(("previewUntilBeat", beat(PREVIEW_SECONDS)));
     }
     if let (Some(against), Some(null)) = (asked.against, &listened.null) {
         let mut entry = vec![("against", Json::Number(against as f64)), ("peakDb", tenths(null.peak_db)), ("lufs", tenths(null.lufs.unwrap_or(FLOOR_DB)))];
-        if let Some((wav, true)) = wav {
-            entry.insert(1, ("wav", mcp::text(wav)));
+        for (at, field) in kept(true).enumerate() {
+            entry.insert(1 + at, field);
         }
         let mut ranges: Vec<(usize, usize)> = Vec::new();
         for (bar, _) in null.bars.iter().enumerate().filter(|(_, (peak, _))| *peak > FLOOR_DB) {
@@ -1088,6 +1125,15 @@ impl Host for App {
         self.pool.import_wave(path)
     }
 
+    fn import_upload(&mut self, handle: &str) -> Result<(String, Json), String> {
+        let (file, bytes) = self.agent.held.uploaded(handle)?;
+        self.pool.import_upload(&file, &bytes).map(|wave| (file, wave))
+    }
+
+    fn base(&self) -> String {
+        self.agent.base()
+    }
+
     fn play_from(&mut self, beat: Option<f64>, until: Option<f64>) -> Result<String, String> {
         let tick = |beat: f64| ticks(beat.max(0.0)).min(LONGEST_TICKS);
         let start = beat.map_or(self.play_from, tick);
@@ -1169,7 +1215,7 @@ impl Host for App {
         format!("Writing a copy to {path}; the project keeps its own file")
     }
 
-    fn render(&mut self, path: String, mixdown: &mcp::Mixdown) -> Result<String, String> {
+    fn render(&mut self, to: mcp::Sink, mixdown: &mcp::Mixdown) -> Result<String, String> {
         if self.disk.exporting.is_some() {
             return Err(String::from("An export is rendering already; wait until it lands"));
         }
@@ -1191,18 +1237,24 @@ impl Host for App {
         }
         let project = lined(self.project.clone(), lineup).map_err(absent)?;
         let length = (end - start).saturating_mul(i32::try_from(passes).unwrap_or(i32::MAX));
-        self.export_with(path.clone(), length, |app| audio::Export::looped(&project, &app.pool.waves, app.analyses(), (start, end), tail, passes, plain));
+        self.export_with(to.clone(), length, |app| audio::Export::looped(&project, &app.pool.waves, app.analyses(), (start, end), tail, passes, plain));
         if self.disk.exporting.is_none() {
             return Err(String::from("The render would not start"));
         }
-        if let Err(text) = mcp::housed(self, &path) {
+        if let mcp::Sink::File(path) = &to
+            && let Err(text) = mcp::housed(self, path)
+        {
             self.cancel_export();
             return Err(text);
         }
         let times = if passes == 1 { String::from("once") } else { format!("{passes} times end to end") };
         let (told, header) = (lineup_told(&project, lineup), if plain { ", under a plain PCM header" } else { "" });
-        let into = if told.is_empty() && !plain { " into" } else { ", into" };
-        Ok(format!("Rendered beats {} to {} {times}{told}{header}{into} {path}", beats(start), beats(end)))
+        let into = match &to {
+            mcp::Sink::File(path) if told.is_empty() && !plain => format!(" into {path}"),
+            mcp::Sink::File(path) => format!(", into {path}"),
+            mcp::Sink::Held { .. } => String::new(),
+        };
+        Ok(format!("Rendered beats {} to {} {times}{told}{header}{into}", beats(start), beats(end)))
     }
 
     fn swell(&mut self, clip: Option<(usize, usize)>) -> Result<String, String> {
@@ -1237,7 +1289,7 @@ impl Host for App {
         Ok(format!("Purged {}, numbered as before: {}; the tracks left are renumbered, follows and sourceTrack with them", mcp::counted(doomed.len(), "track"), named.join(", ")))
     }
 
-    fn export_midi(&mut self, parts: &[(String, Vec<Json>)], bpm: Option<f64>, span: Option<(f64, f64)>, path: String) -> Result<String, String> {
+    fn export_midi(&mut self, parts: &[(String, Vec<Json>)], bpm: Option<f64>, span: Option<(f64, f64)>, to: mcp::Sink) -> Result<String, String> {
         let bpm = match bpm {
             Some(bpm) if (LEAST_BPM..=MOST_BPM).contains(&bpm) => bpm,
             Some(_) => return Err(format!("bpm is {LEAST_BPM} to {MOST_BPM}")),
@@ -1266,10 +1318,10 @@ impl Host for App {
         }
         let notes: usize = tracks.iter().flat_map(|(_, clips)| clips).map(|clip| clip.notes.len()).sum();
         let bytes = midi::write(&tracks, bpm);
-        mcp::housed(self, &path)?;
-        self.requests.push(Request::Exported { path: path.clone(), bytes });
+        let joint = if to.written() { "" } else { "," };
+        let landed = self.sent(to, bytes)?;
         let spread = if tracks.len() == 1 { String::new() } else { format!(" on {} tracks", tracks.len()) };
-        Ok(format!("Wrote {}{spread} from beat {} at {bpm} bpm into {path}", mcp::counted(notes, "note"), beats(from)))
+        Ok(format!("Wrote {}{spread} from beat {} at {bpm} bpm{joint} {landed}", mcp::counted(notes, "note"), beats(from)))
     }
 
     fn ask_folder(&mut self, at: Option<String>) -> String {
@@ -1296,7 +1348,7 @@ impl Host for App {
         App::heard_until(self, clip)
     }
 
-    fn export_clip(&mut self, track: usize, index: usize, span: Option<(f64, f64)>, plain: bool, path: String) -> Result<String, String> {
+    fn export_clip(&mut self, track: usize, index: usize, span: Option<(f64, f64)>, plain: bool, to: mcp::Sink) -> Result<String, String> {
         let at = format!("tracks/{track}/clips/{index}");
         let clip = self.project.tracks.get(track).and_then(|owner| owner.clips.get(index)).cloned().ok_or_else(|| format!("No clip at {at}"))?;
         if clip.file.is_none() {
@@ -1307,12 +1359,27 @@ impl Host for App {
             return Err(format!("fromBeat and untilBeat lie outside {at}, which plays beats {} to {}", beats(clip.start), beats(clip.end())));
         }
         let (wave, lowered) = self.bounced(std::slice::from_ref(&clip), start, end, str::to_owned).map_err(|reason| if reason == TOO_LONG { format!("{at} is too long to write as one wave") } else { format!("{at}: its wave is missing or empty; set wave.path or import it") })?;
-        mcp::housed(self, &path)?;
         let seconds = wave.seconds();
         let fitted = if lowered > 0.0 { format!(", lowered {lowered:.1} dB to stay under full scale") } else { String::new() };
         let header = if plain { ", under a plain PCM header" } else { "" };
-        self.requests.push(Request::Exported { path: path.clone(), bytes: wave.wav_headed(plain) });
-        Ok(format!("Wrote {at} as heard, beats {} to {}, {seconds:.3} s{fitted}{header}, into {path}", beats(start), beats(end)))
+        let landed = self.sent(to, wave.wav_headed(plain))?;
+        Ok(format!("Wrote {at} as heard, beats {} to {}, {seconds:.3} s{fitted}{header}, {landed}", beats(start), beats(end)))
+    }
+}
+
+impl App {
+    fn sent(&mut self, to: mcp::Sink, bytes: Vec<u8>) -> Result<String, String> {
+        match to {
+            mcp::Sink::File(path) => {
+                mcp::housed(self, &path)?;
+                self.requests.push(Request::Exported { path: path.clone(), bytes });
+                Ok(format!("into {path}"))
+            }
+            mcp::Sink::Held { name, wanted } => {
+                self.note_export(&name, true);
+                Ok(self.agent.hold(&name, bytes).told(&wanted))
+            }
+        }
     }
 }
 

@@ -216,13 +216,19 @@ impl Pool {
 
     pub(super) fn import_wave(&mut self, path: &str) -> Result<Json, String> {
         let bytes = std::fs::read(path).map_err(|error| format!("{path} would not read: {error}"))?;
-        let wave = Wave::parse(self.name_for(path), String::from(path), &bytes).map_err(|refusal| match refusal {
-            Refusal::Unreadable => format!("{path} is not a WAV the app can read"),
-            Refusal::TooLong => format!("{path} is over {} seconds, the longest wave the pool takes", crate::wav::LONGEST_SECONDS),
-        })?;
+        let wave = Wave::parse(self.name_for(path), String::from(path), &bytes).map_err(|refusal| unread(path, refusal))?;
         let summary = self.wave(&wave.name).filter(|kept| kept.frames() > 0).map_or_else(|| wave.summary(), |kept| kept.summary());
         self.previewed.take_if(|previewed| *previewed == wave.name);
         self.absorb(wave, path);
+        Ok(summary)
+    }
+
+    pub(super) fn import_upload(&mut self, file: &str, bytes: &[u8]) -> Result<Json, String> {
+        let mut wave = Wave::parse(self.claimable_name(&stem_of(file)), String::new(), bytes).map_err(|refusal| unread(file, refusal))?;
+        wave.path = None;
+        let summary = wave.summary();
+        self.previewed.take_if(|previewed| *previewed == wave.name);
+        self.keep(wave, None);
         Ok(summary)
     }
 
@@ -831,6 +837,13 @@ pub(super) fn numbered(stem: &str, taken: impl Fn(&str) -> bool) -> String {
             return name;
         }
         count += 1;
+    }
+}
+
+fn unread(file: &str, refusal: Refusal) -> String {
+    match refusal {
+        Refusal::Unreadable => format!("{file} is not a WAV the app can read"),
+        Refusal::TooLong => format!("{file} is over {} seconds, the longest wave the pool takes", crate::wav::LONGEST_SECONDS),
     }
 }
 

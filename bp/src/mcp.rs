@@ -11,6 +11,7 @@ mod arrange;
 mod catalogue;
 mod harmony;
 mod headroom;
+mod hold;
 mod http;
 mod library;
 mod notes;
@@ -23,13 +24,16 @@ mod write;
 pub(crate) use aim::sampled;
 pub(crate) use arrange::counted;
 pub use headroom::{Level, lowered, next_lowering, staged, staging};
+pub use hold::{Fetch, Held};
 pub use library::{Shelf, whole};
-pub use tools::{Host, Lineup, Listening, Mixdown, browsing, housed, listening, serve};
+pub use tools::{Host, Lineup, Listening, Mixdown, Sink, browsing, housed, listening, serve};
 pub use write::{Revisions, Shift};
 
 pub const DEFAULT_PORT: u16 = 9393;
 pub const LEAST_PORT: u16 = 1024;
 pub const ROUTE: &str = "/mcp";
+pub const UPLOAD: &str = "/upload";
+pub const FETCH: &str = "/fetch";
 pub const LISTEN: &str = "listen";
 pub const LIBRARY: &str = "library";
 pub const EXPORT: &str = "export";
@@ -51,8 +55,12 @@ pub fn edits(tool: &str) -> bool {
     catalogue::edits(tool)
 }
 
+pub fn base(port: u16) -> String {
+    format!("http://127.0.0.1:{port}")
+}
+
 pub fn address(port: u16) -> String {
-    format!("http://127.0.0.1:{port}{ROUTE}")
+    format!("{}{ROUTE}", base(port))
 }
 
 pub fn setup(port: u16, asking: bool) -> String {
@@ -222,7 +230,7 @@ impl Drop for Server {
     }
 }
 
-pub fn listen(port: u16, asking: bool, pulse: Arc<Pulse>) -> Option<(Server, Receiver<Call>)> {
+pub fn listen(port: u16, asking: bool, pulse: Arc<Pulse>, files: Arc<Held>) -> Option<(Server, Receiver<Call>)> {
     let listener = TcpListener::bind(("127.0.0.1", port)).ok()?;
     let (calls, received) = mpsc::channel();
     let (stop, active, asking) = (Arc::new(AtomicBool::new(false)), Arc::new(Mutex::new(None)), Arc::new(AtomicBool::new(asking)));
@@ -240,7 +248,7 @@ pub fn listen(port: u16, asking: bool, pulse: Arc<Pulse>) -> Option<(Server, Rec
                 };
                 *watched = stream.try_clone().ok();
                 drop(watched);
-                http::answer(stream, asked.load(Ordering::Relaxed), &|tool, args| forward(&calls, &pulse, tool, args));
+                http::answer(stream, asked.load(Ordering::Relaxed), &files, &|tool, args| forward(&calls, &pulse, tool, args));
                 *held.lock().unwrap_or_else(PoisonError::into_inner) = None;
             }
         })

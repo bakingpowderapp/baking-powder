@@ -131,7 +131,7 @@ pub(super) struct Flattening {
 }
 
 pub(super) enum Bound {
-    File(String),
+    File(mcp::Sink),
     Track { at: usize, joins: bool, start: i32, length: i32 },
     Flatten { flattening: Flattening, rest: Vec<Flattening>, total: usize, unflattened: Box<Project> },
     Swell { track: usize, start: i32, end: i32 },
@@ -964,17 +964,17 @@ impl App {
     }
 
     pub(super) fn export_between(&mut self, path: String, span: (i32, i32), tail: audio::Tail) {
-        self.export_with(path, span.1 - span.0, |app| audio::Export::start(&app.project, &app.pool.waves, app.analyses(), span, tail));
+        self.export_with(mcp::Sink::File(path), span.1 - span.0, |app| audio::Export::start(&app.project, &app.pool.waves, app.analyses(), span, tail));
     }
 
-    pub(super) fn export_with(&mut self, path: String, length: i32, start: impl FnOnce(&App) -> Option<audio::Export>) {
+    pub(super) fn export_with(&mut self, to: mcp::Sink, length: i32, start: impl FnOnce(&App) -> Option<audio::Export>) {
         if self.playing {
             self.stop();
         }
-        let name = stem_of(&path);
+        let name = stem_of(to.key());
         match start(self) {
-            Some(export) => self.disk.exporting = Some(Exporting { rendering: Rendering::Sound(Bound::File(path), export), name, title: format!("{EXPORTING} · {}", spanned(length).to_uppercase()), age: 0.0 }),
-            None => self.exported(path, false),
+            Some(export) => self.disk.exporting = Some(Exporting { rendering: Rendering::Sound(Bound::File(to), export), name, title: format!("{EXPORTING} · {}", spanned(length).to_uppercase()), age: 0.0 }),
+            None => self.exported(String::from(to.key()), false),
         }
     }
 
@@ -1162,7 +1162,7 @@ impl App {
         };
         exporting.rendering.cancel();
         match &exporting.rendering {
-            Rendering::Sound(Bound::File(path), _) => self.agent.unland(path),
+            Rendering::Sound(Bound::File(to), _) => self.agent.unland(to),
             Rendering::Sound(Bound::Swell { .. }, _) => self.agent.rendered(Err(String::from("The render was cancelled in the app"))),
             _ => {}
         }
@@ -1181,12 +1181,17 @@ impl App {
                 Rendering::Sound(bound, mut export) => {
                     let bytes = export.take();
                     match bound {
-                        Bound::File(path) => match bytes {
-                            Some(bytes) => {
+                        Bound::File(to) => match (bytes, to) {
+                            (Some(bytes), mcp::Sink::File(path)) => {
                                 self.agent.timed(&path, export.frames());
                                 self.requests.push(Request::Exported { path, bytes });
                             }
-                            None => self.exported(path, false),
+                            (Some(bytes), mcp::Sink::Held { name, wanted }) => {
+                                self.agent.timed(&name, export.frames());
+                                self.agent.shelve(&name, bytes, &wanted);
+                                self.exported(name, true);
+                            }
+                            (None, to) => self.exported(String::from(to.key()), false),
                         },
                         Bound::Track { at, joins, start, length } => self.land_bounce(exporting.name, at, joins, start, length, bytes),
                         Bound::Flatten { flattening, rest, total, unflattened } => self.land_flatten(flattening, rest, total, unflattened, bytes),
@@ -1205,9 +1210,13 @@ impl App {
     }
 
     pub fn exported(&mut self, path: String, written: bool) {
-        self.disk.export_stem = Some(stem_of(&path));
-        self.disk.saved_note = Some(if written { (Saved::Exported, SAVED_SECONDS) } else { (Saved::ExportFailed, FAILED_SECONDS) });
+        self.note_export(&path, written);
         self.agent.landed(&path, written);
+    }
+
+    pub(super) fn note_export(&mut self, path: &str, written: bool) {
+        self.disk.export_stem = Some(stem_of(path));
+        self.disk.saved_note = Some(if written { (Saved::Exported, SAVED_SECONDS) } else { (Saved::ExportFailed, FAILED_SECONDS) });
     }
 
     pub(super) fn export_span(&self) -> Option<(i32, i32)> {

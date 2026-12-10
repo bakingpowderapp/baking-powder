@@ -6,8 +6,10 @@ use crate::project::codec::{clip_from_json, fade_to_json, fades_from_json};
 use crate::project::{Clip, Note, Project, Slope, SongNote, beats, moved_index, removed_index, ticks};
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 const MOST_REVISIONS: usize = 32;
+const YEAR_2026_MS: u64 = 1_767_225_600_000;
 const MOST_PREVIEWED: usize = 40;
 const MOST_PLAYED: usize = 8;
 const MOST_STRAYED: usize = 12;
@@ -18,10 +20,18 @@ const IMPORTING: &str = "importing ";
 const UPLOADED: &str = "importing upload ";
 const OPERATIONS: [&str; 18] = [VALUE, "scale", "transpose", "fit", "insert", "remove", "copy", "cut", "join", "duplicate", "move", "match", "flatten", "quantize", "double", "halve", "reverse", "chords"];
 
-#[derive(Default)]
 pub struct Revisions {
+    opened: u64,
     last: u64,
     kept: Vec<Revision>,
+}
+
+impl Default for Revisions {
+    fn default() -> Revisions {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| u64::try_from(since.as_millis()).unwrap_or_default());
+        let opened = now.saturating_sub(YEAR_2026_MS);
+        Revisions { opened, last: opened, kept: Vec::new() }
+    }
 }
 
 struct Revision {
@@ -208,7 +218,14 @@ impl Revisions {
     }
 
     fn kept(&self, id: u64) -> Result<&Revision, String> {
-        self.kept.iter().find(|revision| revision.id == id).ok_or_else(|| format!("No revision {id} is kept, only the last {MOST_REVISIONS}; read for a new one"))
+        if let Some(revision) = self.kept.iter().find(|revision| revision.id == id) {
+            return Ok(revision);
+        }
+        Err(if id <= self.opened || id > self.last {
+            format!("No revision {id} was made since the app opened, so it names nothing here; read again for a new one")
+        } else {
+            format!("Revision {id} is no longer kept: the app keeps the last {MOST_REVISIONS}, and none from before the open project was opened; read again for a new one")
+        })
     }
 
     fn reverted(&self, id: u64, current: &Json) -> Result<Json, String> {
@@ -227,9 +244,9 @@ impl Revisions {
 pub(super) fn written(host: &mut dyn Host, args: &Json) -> Result<String, String> {
     let current = host.document();
     let preview = flag_arg(args, "preview");
-    let stale = match args.get("unchangedSince").and_then(Json::as_f64) {
+    let stale = match args.get("unchangedSince").filter(|revision| !matches!(revision, Json::Null)) {
         Some(revision) => {
-            let revision = revision.max(0.0) as u64;
+            let revision = revision.as_f64().filter(|revision| *revision >= 0.0 && revision.fract() == 0.0).ok_or("unchangedSince is a revision number, as a read gives it; nothing written")? as u64;
             let then = host.revisions().document_of(revision)?.clone();
             let moved = path::song_changes(&then, &current);
             Some((revision, then, moved))

@@ -1,5 +1,5 @@
 use super::tools::{flag_arg, text_arg};
-use super::{harmony, object, path, text};
+use super::{counted, harmony, object, path, text};
 use crate::browser::{self, Kind};
 use crate::midi::Part;
 use sdk::json::{self, Json};
@@ -12,6 +12,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 const MOST_LISTED: usize = 200;
 const MOST_WALKED: usize = 100_000;
+const MOST_COUNTED: usize = 10_000;
+const MOST_NAMED: usize = 12;
 const MOST_CHUNKS: usize = 64;
 const MOST_DOCUMENT_BYTES: u64 = 64 << 20;
 const MOST_PEEK_BYTES: u64 = 256 << 10;
@@ -29,10 +31,41 @@ pub struct Shelf {
 struct Walked {
     entries: Vec<Json>,
     matched: usize,
-    visited: usize,
-    stopped: Option<String>,
-    unsearched: Vec<String>,
-    folders: HashSet<PathBuf>,
+    files: usize,
+    folders: usize,
+    spent: Option<Spent>,
+    deeper: Option<(usize, usize)>,
+    tops: Vec<(String, bool)>,
+    seen: HashSet<(usize, PathBuf)>,
+}
+
+struct Spent {
+    what: &'static str,
+    place: String,
+    onward: bool,
+}
+
+struct Stage {
+    path: String,
+    shown: String,
+    root: usize,
+    top: usize,
+}
+
+#[derive(Clone, Copy)]
+struct Reach {
+    depth: Option<usize>,
+    wide: bool,
+}
+
+impl Reach {
+    fn levels(self) -> usize {
+        self.depth.unwrap_or(if self.wide { usize::MAX } else { 1 })
+    }
+
+    fn roams(self) -> bool {
+        self.wide || self.depth.is_some()
+    }
 }
 
 struct Sift<'a> {
@@ -50,6 +83,16 @@ impl Sift<'_> {
     fn stopped(&self) -> bool {
         self.stopped.load(Ordering::Relaxed)
     }
+
+    fn takes(&self, kind: Kind) -> bool {
+        match self.kind.as_deref() {
+            None => true,
+            Some("folder") => kind == Kind::Folder,
+            Some("wave") => kind == Kind::Wave,
+            Some("midi") => kind == Kind::Midi,
+            Some(_) => kind == Kind::Document,
+        }
+    }
 }
 
 fn sift<'a>(hearts: &'a [String], find: Option<&str>, kind: Option<&str>, stopped: &'a AtomicBool) -> Result<Sift<'a>, String> {
@@ -62,39 +105,120 @@ fn sift<'a>(hearts: &'a [String], find: Option<&str>, kind: Option<&str>, stoppe
 
 impl Walked {
     fn keep(&mut self, name: &str, path: &str, kind: Kind, sift: &Sift, shown: impl FnOnce() -> String) {
+        if !sift.takes(kind) {
+            return;
+        }
+        let named = matched(&name.to_lowercase(), &sift.words);
+        let told = matches!(kind, Kind::Midi | Kind::Document);
+        if !named && !told {
+            return;
+        }
+        let full = self.entries.len() >= MOST_LISTED;
+        if full && named && (kind != Kind::Document || sift.kind.is_none()) {
+            self.matched += 1;
+            return;
+        }
         let mut fields = match kind {
             Kind::Folder => vec![("kind", text("folder"))],
             Kind::Wave => vec![("kind", text("wave"))],
             Kind::Midi => midi_described(path),
             Kind::Document => described(path),
         };
-        let mut sought = name.to_lowercase();
-        if let Some(description) = fields.iter().find(|(key, _)| *key == "description").and_then(|(_, value)| value.as_str()) {
-            sought.push(' ');
-            sought.push_str(&description.to_lowercase());
-        }
+        let description = fields.iter().find(|(key, _)| *key == "description").and_then(|(_, value)| value.as_str()).unwrap_or_default();
         let kind_name = fields.first().and_then(|(_, kind)| kind.as_str()).unwrap_or_default();
-        if !matched(&sought, &sift.words) || sift.kind.as_deref().is_some_and(|wanted| wanted != kind_name) {
+        let sought = named || matched(&format!("{} {}", name.to_lowercase(), description.to_lowercase()), &sift.words);
+        if !sought || sift.kind.as_deref().is_some_and(|wanted| wanted != kind_name) {
             return;
         }
         self.matched += 1;
-        if self.entries.len() >= MOST_LISTED {
+        if full {
             return;
         }
         fields.insert(1, ("path", Json::String(shown())));
         if kind == Kind::Folder {
-            fields.push(("files", Json::Number(files_under(Path::new(path), sift) as f64)));
+            fields.push(("files", Json::Number(files_under(Path::new(path), MOST_COUNTED, sift) as f64)));
         } else if sift.hearts.iter().any(|heart| heart == path) {
             fields.push(("hearted", Json::Bool(true)));
         }
         self.entries.push(object(fields));
     }
+
+    fn open(&mut self, stage: &Stage, home: &str, first: bool, sift: &Sift, next: &mut Vec<Stage>) -> bool {
+        if !std::fs::canonicalize(&stage.path).is_ok_and(|real| self.seen.insert((stage.root, real))) {
+            return true;
+        }
+        let Ok(read) = std::fs::read_dir(&stage.path) else {
+            return true;
+        };
+        let mut found: Vec<(String, String, Kind)> = read.flatten().filter_map(|entry| sorted(&entry, sift)).collect();
+        found.sort_by_cached_key(|(name, _, kind)| (*kind != Kind::Folder, name.to_lowercase()));
+        for (name, path, kind) in found {
+            if sift.stopped() {
+                return false;
+            }
+            let shown = if stage.shown.is_empty() { name.clone() } else { format!("{}/{name}", stage.shown) };
+            if kind == Kind::Folder {
+                if self.folders >= MOST_WALKED {
+                    self.spent = Some(Spent { what: "folders", place: placed(home, &stage.shown), onward: false });
+                    return false;
+                }
+                self.folders += 1;
+                self.keep(&name, &path, kind, sift, || shown.clone());
+                let top = if first {
+                    self.tops.push((placed(home, &shown), false));
+                    self.tops.len() - 1
+                } else {
+                    stage.top
+                };
+                next.push(Stage { path, shown, root: stage.root, top });
+            } else if self.spent.is_some() || self.files >= MOST_WALKED {
+                let onward = sift.takes(Kind::Folder);
+                self.tops[stage.top].1 = true;
+                self.spent.get_or_insert_with(|| Spent { what: "files", place: placed(home, &stage.shown), onward });
+                return onward;
+            } else {
+                self.files += 1;
+                self.keep(&name, &path, kind, sift, || shown);
+            }
+        }
+        true
+    }
+}
+
+fn sorted(entry: &std::fs::DirEntry, sift: &Sift) -> Option<(String, String, Kind)> {
+    let name = entry.file_name().to_str().map(String::from)?;
+    let kind = entry.file_type().ok()?;
+    let kind = if kind.is_symlink() { std::fs::metadata(entry.path()).ok()?.file_type() } else { kind };
+    let folder = kind.is_dir();
+    if !folder && !kind.is_file() {
+        return None;
+    }
+    let kind = browser::kind(&name, folder).filter(|kind| folder || sift.takes(*kind))?;
+    let path = entry.path().to_str().map(String::from)?;
+    Some((name, path, kind))
+}
+
+fn placed(home: &str, shown: &str) -> String {
+    match (home.is_empty(), shown.is_empty()) {
+        (true, _) => String::from(shown),
+        (_, true) => String::from(home),
+        _ => format!("{home}/{shown}"),
+    }
+}
+
+fn reach(args: &Json, sift: &Sift) -> Result<Reach, String> {
+    let depth = match args.get("depth").filter(|depth| !matches!(depth, Json::Null)) {
+        None => None,
+        Some(depth) => Some(depth.as_f64().filter(|levels| *levels >= 1.0 && levels.fract() == 0.0).map(|levels| levels as usize).ok_or("depth is a whole number of levels below path, 1 or more")?),
+    };
+    Ok(Reach { depth, wide: flag_arg(args, "deep") || sift.narrows() })
 }
 
 pub(super) fn browsed(shelves: &[Shelf], hearts: &[String], args: &Json, stopped: &AtomicBool) -> Result<Json, String> {
     let sift = sift(hearts, text_arg(args, "find"), text_arg(args, "kind"), stopped)?;
     let path = text_arg(args, "path");
-    if flag_arg(args, "hearted") { hearted(shelves, path, &sift) } else { listed(shelves, path, flag_arg(args, "deep"), flag_arg(args, "notes"), &sift) }
+    let reach = reach(args, &sift)?;
+    if flag_arg(args, "hearted") { hearted(shelves, path, &sift) } else { listed(shelves, path, reach, flag_arg(args, "notes"), &sift) }
 }
 
 fn hearted(shelves: &[Shelf], path: Option<&str>, sift: &Sift) -> Result<Json, String> {
@@ -135,15 +259,15 @@ pub(super) fn heartable(shelves: &[Shelf], path: &str) -> Result<(), String> {
     }
 }
 
-fn listed(shelves: &[Shelf], path: Option<&str>, deep: bool, notes: bool, sift: &Sift) -> Result<Json, String> {
+fn listed(shelves: &[Shelf], path: Option<&str>, reach: Reach, notes: bool, sift: &Sift) -> Result<Json, String> {
     let Some(asked) = path else {
-        if sift.narrows() {
-            return Ok(found(shelves, sift));
+        if reach.roams() {
+            return Ok(found(shelves, reach, sift));
         }
         let folders = shelves.iter().map(|shelf| {
             let mut fields = vec![("name", text(&shelf.name)), ("path", text(&shelf.path))];
             if Path::new(&shelf.path).is_dir() {
-                fields.push(("files", Json::Number(files_under(Path::new(&shelf.path), sift) as f64)));
+                fields.push(("files", Json::Number(files_under(Path::new(&shelf.path), MOST_WALKED, sift) as f64)));
             } else {
                 fields.push(("missing", Json::Bool(true)));
             }
@@ -156,7 +280,7 @@ fn listed(shelves: &[Shelf], path: Option<&str>, deep: bool, notes: bool, sift: 
     };
     let (path, metadata) = standing(shelves, asked)?;
     if metadata.is_dir() {
-        return Ok(folder(asked, &path, deep || sift.narrows(), sift));
+        return Ok(folder(asked, &path, reach, sift));
     }
     file(asked, &path, metadata.len(), notes)
 }
@@ -195,29 +319,28 @@ pub fn whole(shelves: &[Shelf], path: &str) -> Result<String, String> {
     }
 }
 
-fn folder(asked: &str, path: &str, deep: bool, sift: &Sift) -> Json {
+fn folder(asked: &str, path: &str, reach: Reach, sift: &Sift) -> Json {
     let mut walked = Walked::default();
-    let root = Path::new(path);
-    walk(root, root, "", deep, sift, &mut walked);
+    let home = asked.trim_end_matches('/');
+    walked.tops.push((String::from(home), false));
+    walk(vec![Stage { path: String::from(path), shown: String::new(), root: 0, top: 0 }], home, reach, sift, &mut walked);
     let fields = vec![("path", text(asked))];
     listing(fields, sift, walked)
 }
 
-fn found(shelves: &[Shelf], sift: &Sift) -> Json {
+fn found(shelves: &[Shelf], reach: Reach, sift: &Sift) -> Json {
     let mut walked = Walked::default();
-    for (index, shelf) in shelves.iter().enumerate() {
-        if walked.visited >= MOST_WALKED {
-            walked.unsearched = shelves[index..].iter().map(|shelf| shelf.name.clone()).collect();
-            break;
-        }
-        let root = Path::new(&shelf.path);
-        walked.folders.clear();
-        if shelves.iter().filter(|other| other.name.eq_ignore_ascii_case(&shelf.name)).count() == 1 {
-            walk(root, root, &format!("{}/", shelf.name), true, sift, &mut walked);
-        } else {
-            walk(root, Path::new("/"), "/", true, sift, &mut walked);
-        }
-    }
+    let roots = shelves
+        .iter()
+        .enumerate()
+        .map(|(root, shelf)| {
+            let alone = shelves.iter().filter(|other| other.name.eq_ignore_ascii_case(&shelf.name)).count() == 1;
+            let shown = String::from(if alone { shelf.name.as_str() } else { shelf.path.trim_end_matches('/') });
+            walked.tops.push((shown.clone(), false));
+            Stage { path: shelf.path.clone(), shown, root, top: root }
+        })
+        .collect();
+    walk(roots, "", reach, sift, &mut walked);
     let mut fields = Vec::new();
     let missing: Vec<Json> = shelves.iter().filter(|shelf| !Path::new(&shelf.path).is_dir()).map(|shelf| text(&shelf.path)).collect();
     if !missing.is_empty() {
@@ -239,13 +362,19 @@ fn listing(mut fields: Vec<(&str, Json)>, sift: &Sift, mut walked: Walked) -> Js
     if cut {
         fields.push(("cut", text("Descriptions shortened; narrow path or find.")));
     }
-    let unwalked = walked.stopped.take().map(|stopped| {
-        let rest = if walked.unsearched.is_empty() { String::from("folders sorted after it went unsearched") } else { format!("unsearched: {}", walked.unsearched.join(", ")) };
-        format!("Stopped at {MOST_WALKED} files, in {stopped}; {rest}. Give path to search one.")
+    let unwalked = walked.spent.take().map(|spent| {
+        let unsearched: Vec<&str> = walked.tops.iter().filter(|(_, unread)| *unread).map(|(name, _)| name.as_str()).collect();
+        let rest = unsearched.len().saturating_sub(MOST_NAMED);
+        let more = if rest > 0 { format!(" and {rest} more") } else { String::new() };
+        let lost = if spent.onward { "folder names matched throughout, files unsearched in" } else { "unsearched" };
+        format!("Stopped at {MOST_WALKED} {}, in {}; {lost}: {}{more}. Give path to search one.", spent.what, spent.place, unsearched[..unsearched.len() - rest].join(", "))
     });
     fields.push(("entries", Json::Array(walked.entries)));
     if walked.matched > shown {
         fields.push(("truncated", Json::String(format!("{shown}/{} entries; narrow path or find.", walked.matched))));
+    }
+    if let Some((levels, holding)) = walked.deeper {
+        fields.push(("deeper", Json::String(format!("Stopped {} down, at {} with more inside. Raise depth, or give one as path.", counted(levels, "level"), counted(holding, "folder")))));
     }
     if let Some(unwalked) = unwalked {
         fields.push(("unwalked", Json::String(unwalked)));
@@ -286,49 +415,33 @@ fn matched(sought: &str, words: &[String]) -> bool {
     words.iter().all(|word| sought.contains(word.as_str()))
 }
 
-fn walk(directory: &Path, root: &Path, prefix: &str, deep: bool, sift: &Sift, out: &mut Walked) {
-    if !std::fs::canonicalize(directory).is_ok_and(|real| out.folders.insert(real)) {
-        return;
-    }
-    let Ok(read) = std::fs::read_dir(directory) else {
-        return;
-    };
-    let mut found: Vec<(String, String, Kind, bool)> = read
-        .flatten()
-        .filter_map(|entry| {
-            let name = entry.file_name().to_str().map(String::from)?;
-            let path = entry.path().to_str().map(String::from)?;
-            let kind = entry.file_type().ok()?;
-            let kind = if kind.is_symlink() { std::fs::metadata(entry.path()).ok()?.file_type() } else { kind };
-            let folder = kind.is_dir();
-            if !folder && !kind.is_file() {
-                return None;
+fn walk(mut level: Vec<Stage>, home: &str, reach: Reach, sift: &Sift, out: &mut Walked) {
+    let mut depth = 0;
+    while !level.is_empty() && !sift.stopped() {
+        if depth == reach.levels() {
+            let holding = level.iter().filter(|stage| reach.depth.is_some() && !sift.stopped() && holds(&stage.path, sift)).count();
+            out.deeper = (holding > 0).then_some((depth, holding));
+            return;
+        }
+        depth += 1;
+        let mut next = Vec::new();
+        for (index, stage) in level.iter().enumerate() {
+            if !out.open(stage, home, depth == 1, sift, &mut next) {
+                for unread in level[index..].iter().chain(&next) {
+                    out.tops[unread.top].1 = true;
+                }
+                return;
             }
-            let kind = browser::kind(&path, folder)?;
-            Some((name, path, kind, folder))
-        })
-        .collect();
-    found.sort_by_cached_key(|(name, _, _, folder)| (!folder, name.to_lowercase()));
-    for (name, path, kind, folder) in found {
-        if sift.stopped() {
-            return;
         }
-        if out.visited >= MOST_WALKED {
-            out.stopped.get_or_insert_with(|| format!("{prefix}{}", directory.strip_prefix(root).ok().and_then(Path::to_str).unwrap_or_default()).trim_end_matches('/').to_string());
-            return;
-        }
-        out.visited += 1;
-        out.keep(&name, &path, kind, sift, || {
-            let relative = Path::new(&path).strip_prefix(root).ok().and_then(Path::to_str).unwrap_or(&path);
-            format!("{prefix}{relative}")
-        });
-        if folder && deep {
-            walk(Path::new(&path), root, prefix, deep, sift, out);
-        }
+        level = next;
     }
 }
 
-fn files_under(directory: &Path, sift: &Sift) -> usize {
+fn holds(directory: &str, sift: &Sift) -> bool {
+    std::fs::read_dir(directory).is_ok_and(|read| read.flatten().any(|entry| sorted(&entry, sift).is_some()))
+}
+
+fn files_under(directory: &Path, most: usize, sift: &Sift) -> usize {
     let mut count = 0;
     let mut walked = HashSet::new();
     let mut pending = vec![directory.to_path_buf()];
@@ -348,7 +461,7 @@ fn files_under(directory: &Path, sift: &Sift) -> usize {
             } else if entry.path().to_str().is_some_and(|path| browser::kind(path, false).is_some()) {
                 count += 1;
             }
-            if count >= MOST_WALKED {
+            if count >= most {
                 return count;
             }
         }

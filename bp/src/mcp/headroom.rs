@@ -238,13 +238,13 @@ fn answering(project: &Project, moved: &[usize]) -> Vec<String> {
             let lanes = project.automation(host);
             let steady = !aims(lanes).any(|aim| matches!(aim, Aim::Knob { row: aimed, .. } if *aimed == row));
             let mixed = slot.wet > 0.0 || aims(lanes).any(|aim| *aim == Aim::Wet(row));
-            let reacts = if mixed { slot.reacts(steady) } else { fx::Reacts::NEVER };
-            let key = slot.source().filter(|(source, pre)| reacts.signal && !pre && moved.contains(source));
-            if !(reacts.input && quieter) && key.is_none() {
+            let reacts = mixed.then(|| slot.reacts(steady));
+            let key = slot.source().filter(|(source, pre)| reacts.is_some_and(|reacts| reacts.signal) && !pre && moved.contains(source));
+            if !(reacts.is_some_and(|reacts| reacts.input) && quieter) && key.is_none() {
                 continue;
             }
             let mut line = format!("{at}/rack/{row} {}", slot.kind().name());
-            if slot.kind() == fx::Kind::Utility {
+            if slot.limiting() {
                 line.push_str(", limiting");
             }
             if let Some((source, _)) = key {

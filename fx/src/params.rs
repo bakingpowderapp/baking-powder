@@ -290,6 +290,10 @@ impl Slot {
         if self.bypass { Reacts::NEVER } else { self.params.reacts(steady) }
     }
 
+    pub fn limiting(&self) -> bool {
+        !self.bypass && matches!(&self.params, Params::Utility(p) if p.limit)
+    }
+
     pub fn wiring(&self) -> Option<(Option<usize>, bool)> {
         self.params.signal().map(|signal| (signal.track(), signal.pre))
     }

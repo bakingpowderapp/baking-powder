@@ -25,7 +25,7 @@ pub(crate) use aim::sampled;
 pub(crate) use arrange::counted;
 pub use headroom::{Level, lowered, next_lowering, staged, staging};
 pub use hold::{Fetch, Held};
-pub use library::{Shelf, whole};
+pub use library::Shelf;
 pub use tools::{Host, Lineup, Listening, Mixdown, Sink, browsing, housed, listening, serve};
 pub use write::{Revisions, Shift};
 

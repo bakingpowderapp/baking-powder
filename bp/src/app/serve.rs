@@ -73,6 +73,7 @@ struct Asked {
     scheduled: Vec<bool>,
     hosts: Vec<crate::project::Host>,
     dynamics: Vec<Dynamic>,
+    keyed: Vec<String>,
 }
 
 struct Dynamic {
@@ -589,7 +590,8 @@ impl App {
         let (hosts, dynamics) = dynamics_of(&project);
         let names = project.tracks.iter().map(|track| track.name.clone()).collect();
         let kept = asked.path.clone().map(|path| (path, false)).or_else(|| asked.difference.clone().map(|path| (path, true)));
-        Ok((Asked { key: hasher.finish(), revision: asked.revision, ticks: (start, end), span, bpm: project.bpm, lineup: asked.lineup.clone(), alone: asked.alone, core, against: revision, names, scheduled, hosts, dynamics }, project, against, spans, kept))
+        let keyed = still_keyed(&project, &asked.lineup, asked.alone);
+        Ok((Asked { key: hasher.finish(), revision: asked.revision, ticks: (start, end), span, bpm: project.bpm, lineup: asked.lineup.clone(), alone: asked.alone, core, against: revision, names, scheduled, hosts, dynamics, keyed }, project, against, spans, kept))
     }
 
     pub(super) fn tick_listen(&mut self) {
@@ -867,7 +869,7 @@ fn absent((track, count): (usize, usize)) -> String {
 fn lineup_told(project: &Project, lineup: &mcp::Lineup) -> String {
     let spoken = |chosen: &dyn Fn(usize) -> bool| -> Vec<String> { project.tracks.iter().enumerate().filter(|(track, _)| chosen(*track)).map(|(track, owner)| String::from(format!("tracks/{track} {}", owner.name).trim_end())).collect() };
     let listed = |tracks: &[String]| named(&tracks.iter().map(String::as_str).collect::<Vec<&str>>());
-    match lineup {
+    let told = match lineup {
         mcp::Lineup::Every => String::new(),
         mcp::Lineup::Only(_) => {
             let heard = audio::heard(project);
@@ -875,7 +877,50 @@ fn lineup_told(project: &Project, lineup: &mcp::Lineup) -> String {
             if kept.is_empty() { String::from(", keeping no track, those named being muted in the song") } else { format!(", keeping only {}", listed(&kept)) }
         }
         mcp::Lineup::Without(left) => format!(", leaving out {}", listed(&spoken(&|track| left.contains(&track) || project.group_of(track).is_some_and(|group| left.contains(&group))))),
+    };
+    let keyed = still_keyed(project, lineup, None);
+    if keyed.is_empty() { told } else { format!("{told} ({})", keyed.join("; ")) }
+}
+
+fn still_keyed(project: &Project, lineup: &mcp::Lineup, alone: Option<usize>) -> Vec<String> {
+    let heard = audio::heard(project);
+    let count = project.tracks.len().min(crate::project::TRACKS);
+    let spoken = |track: usize| String::from(format!("tracks/{track} {}", project.tracks[track].name).trim_end());
+    let out = |track: usize| match lineup {
+        mcp::Lineup::Every => false,
+        mcp::Lineup::Only(_) => !heard[track],
+        mcp::Lineup::Without(left) => left.contains(&track) || project.group_of(track).is_some_and(|group| left.contains(&group)),
+    };
+    let tracks = (0..count).filter(|&track| heard[track]).map(|track| (crate::project::Host::Track(track), spoken(track)));
+    let sends = (0..SEND_COUNT).filter(|&send| alone.is_none_or(|solo| solo == send)).map(|send| (crate::project::Host::Send(send), format!("returns/{send}")));
+    let mut keyed: Vec<(usize, Vec<String>)> = Vec::new();
+    for (host, on) in tracks.chain(sends).chain(std::iter::once((crate::project::Host::Master, String::from("master")))) {
+        for row in project.rack(host) {
+            let Row::Effect(slot) = row else {
+                continue;
+            };
+            let Some(source) = slot.source().map(|(source, _)| source).filter(|&source| !slot.bypass && source < count && Some(source) != host.track()) else {
+                continue;
+            };
+            let kind = slot.kind().name();
+            let (keys, told) = if out(source) {
+                (vec![source], format!("the {kind} on {on}"))
+            } else {
+                (project.members_of(source).into_iter().filter(|&member| out(member) && !project.tracks[member].mute).collect(), format!("the {kind} on {on} through {}", spoken(source)))
+            };
+            for key in keys {
+                let at = keyed.iter().position(|(track, _)| *track == key).unwrap_or(keyed.len());
+                if at == keyed.len() {
+                    keyed.push((key, Vec::new()));
+                }
+                if !keyed[at].1.contains(&told) {
+                    keyed[at].1.push(told.clone());
+                }
+            }
+        }
     }
+    keyed.sort_by_key(|(track, _)| *track);
+    keyed.iter().map(|(track, rows)| format!("{} is left out but still keys {}", spoken(*track), named(&rows.iter().map(String::as_str).collect::<Vec<&str>>()))).collect()
 }
 
 fn chosen(tracks: &[usize]) -> Json {
@@ -1035,7 +1080,7 @@ fn report(remembered: &Remembered, spans: &[(f64, f64)], details: bool, wav: Opt
         mcp::object(fields)
     });
     fields.push(("dynamics", Json::Array(dynamics.collect())));
-    let mut flags = Vec::new();
+    let mut flags: Vec<String> = asked.keyed.iter().map(|keyed| format!("{keyed}.")).collect();
     if over > CLIPPED_DB {
         flags.push(format!("Master clipping: {over:.1} dB above full scale before clamping."));
     }

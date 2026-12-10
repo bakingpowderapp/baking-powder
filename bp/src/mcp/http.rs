@@ -167,6 +167,7 @@ fn called(request: &mut Request, asking: bool, forward: &dyn Fn(&str, &Json) -> 
     if request.head.foreign {
         return Err(Response::plain(403, "Forbidden", "Baking Powder takes MCP requests from programs on this machine, not from web pages"));
     }
+    hosted(&request.head)?;
     if request.head.method == "POST" && !request.head.json {
         return Err(Response::plain(415, "Unsupported Media Type", "Baking Powder takes MCP requests as application/json"));
     }
@@ -189,8 +190,12 @@ fn guarded(head: &Head) -> Result<(), Response> {
     if head.browsed {
         return Err(Response::plain(403, "Forbidden", "Baking Powder takes uploads and gives held files to programs on this machine, never to a web page: a request carrying Origin or Sec-Fetch-Site is refused"));
     }
+    hosted(head)
+}
+
+fn hosted(head: &Head) -> Result<(), Response> {
     if head.hosted != Some(true) {
-        return Err(Response::plain(403, "Forbidden", "Baking Powder takes uploads and gives held files at 127.0.0.1, localhost or [::1] alone, and the Host header names none of them"));
+        return Err(Response::plain(403, "Forbidden", "Baking Powder answers a request only when its Host header names 127.0.0.1, localhost or [::1], and this one's does not"));
     }
     Ok(())
 }

@@ -41,6 +41,7 @@ pub const SWELL: &str = "swell";
 pub const PURGE: &str = "purge";
 pub const HEADROOM: &str = "headroom";
 const PATIENCE: Duration = Duration::from_secs(10);
+const WALK_PATIENCE: Duration = Duration::from_secs(120);
 const RENDER_PATIENCE: Duration = Duration::from_secs(600);
 const CLAIM_PATIENCE: Duration = Duration::from_millis(50);
 const POKE: Duration = Duration::from_secs(1);
@@ -50,6 +51,8 @@ const LATE: &str = "Baking Powder did not answer in time: an edit waits while th
 const WAITING: u8 = 0;
 const CLAIMED: u8 = 1;
 const ABANDONED: u8 = 2;
+const WALKING: u8 = 3;
+const WALKED: u8 = 4;
 
 pub fn edits(tool: &str) -> bool {
     catalogue::edits(tool)
@@ -118,9 +121,9 @@ impl Pulse {
         self.ticks.load(Ordering::Relaxed)
     }
 
-    fn late(&self, since: u64) -> String {
+    fn late(&self, blocked: bool) -> String {
         let prompt = *self.prompt.lock().unwrap_or_else(PoisonError::into_inner);
-        match prompt.filter(|_| self.ticks() == since) {
+        match prompt.filter(|_| blocked) {
             Some(prompt) => format!("Baking Powder did not answer in time: {prompt} is open in the app and waits for the user, and every call waits behind it; ask the user to answer it in the app, then try again"),
             None => String::from(LATE),
         }
@@ -153,8 +156,23 @@ impl Call {
         let _ = self.state.compare_exchange(CLAIMED, WAITING, Ordering::SeqCst, Ordering::SeqCst);
     }
 
+    pub fn walking(&self) -> Walking {
+        let _ = self.state.compare_exchange(CLAIMED, WALKING, Ordering::SeqCst, Ordering::SeqCst);
+        Walking { state: self.state.clone() }
+    }
+
     pub fn answer(self, reply: Reply) {
         let _ = self.reply.send(reply);
+    }
+}
+
+pub struct Walking {
+    state: Arc<AtomicU8>,
+}
+
+impl Walking {
+    pub fn ended(&self) {
+        let _ = self.state.compare_exchange(WALKING, WALKED, Ordering::SeqCst, Ordering::SeqCst);
     }
 }
 
@@ -165,18 +183,28 @@ pub struct Waiting {
 
 impl Waiting {
     pub fn reply(self, patience: Duration, pulse: &Pulse) -> Reply {
-        let since = pulse.ticks();
+        let (since, asked) = (pulse.ticks(), Instant::now());
         let mut wait = patience;
         loop {
             match self.replied.recv_timeout(wait) {
                 Ok(reply) => return reply,
                 Err(RecvTimeoutError::Disconnected) => return Reply::refused(CLOSED),
-                Err(RecvTimeoutError::Timeout) if self.state.compare_exchange(WAITING, ABANDONED, Ordering::SeqCst, Ordering::SeqCst).is_ok() => {
-                    return Reply::refused(pulse.late(since));
+                Err(RecvTimeoutError::Timeout) => {
+                    let walk_left = WALK_PATIENCE.checked_sub(asked.elapsed()).filter(|left| !left.is_zero());
+                    match (self.state.load(Ordering::SeqCst), walk_left) {
+                        (WALKING | WALKED, Some(left)) => wait = left,
+                        (WAITING, _) if self.abandoned(WAITING) => return Reply::refused(pulse.late(pulse.ticks() == since)),
+                        (WALKING, None) if self.abandoned(WALKING) => return Reply::refused(format!("Baking Powder did not answer in time: the library walk was still running after {} s and is stopped; walk less: give path a folder further down, depth fewer levels, or kind, as kind folder walks folders alone and reads no file", WALK_PATIENCE.as_secs())),
+                        (WALKED, None) if self.abandoned(WALKED) => return Reply::refused(pulse.late(true)),
+                        _ => wait = CLAIM_PATIENCE,
+                    }
                 }
-                Err(RecvTimeoutError::Timeout) => wait = CLAIM_PATIENCE,
             }
         }
+    }
+
+    fn abandoned(&self, from: u8) -> bool {
+        self.state.compare_exchange(from, ABANDONED, Ordering::SeqCst, Ordering::SeqCst).is_ok()
     }
 }
 

@@ -485,11 +485,14 @@ impl App {
             Ok(walk) => walk,
             Err(reply) => return call.answer(reply),
         };
-        match audio::Job::spawn("bp-library", 0, move |_, watch| Some(walk(&watch.stopped))) {
-            Some(walk) => {
-                call.release();
-                self.agent.browsing.push(Browsing { call, walk });
-            }
+        let walking = call.walking();
+        let started = audio::Job::spawn("bp-library", 0, move |_, watch| {
+            let reply = walk(&watch.stopped);
+            walking.ended();
+            Some(reply)
+        });
+        match started {
+            Some(walk) => self.agent.browsing.push(Browsing { call, walk }),
             None => call.answer(mcp::Reply::refused("The library would not start reading")),
         }
     }

@@ -94,7 +94,7 @@ const FIND: Arg = Arg { name: "find", shape: Shape::Text, about: "Match every wo
 const KIND: Arg = Arg { name: "kind", shape: Shape::Text, about: "Filter at every level: wave, midi, preset, project or folder; folder walks folders alone and reads no file.", required: false };
 const HEARTED: Arg = Arg { name: "hearted", shape: Shape::Flag, about: "List only the hearted files, everywhere or under path; find and kind narrow them.", required: false };
 const HEART: Arg = Arg { name: "hearted", shape: Shape::Flag, about: "False takes the heart away; default true.", required: false };
-const ADD: Arg = Arg { name: "add", shape: Shape::Flag, about: "Open a folder prompt in the app asking the user to allow the folder at path, or to pick one, which joins the browser folders; replies at once while the prompt waits for the user, and read at folderPrompt gives its outcome: open, picked or cancelled.", required: false };
+const ADD: Arg = Arg { name: "add", shape: Shape::Flag, about: "Open a folder prompt in the app asking the user to allow the folder at path, or to pick one, which joins the browser folders; replies at once while the prompt waits for the user. One shows at a time, later asks waiting behind it; a folder already added or already asked opens none. read at folderPrompt lists each ask's state: waiting, open, picked or cancelled.", required: false };
 const FILE: Arg = Arg { name: "path", shape: Shape::Text, about: "File or subfolder path from library.", required: true };
 const LOVED: Arg = Arg { name: "path", shape: Shape::Text, about: "File path from library; folders take no heart.", required: true };
 const WAVE: Arg = Arg { name: "path", shape: Shape::Text, about: ".wav path from library.", required: true };
@@ -133,7 +133,7 @@ const TOOLS: &[Tool] = &[
     Tool { name: "stop", about: "Stop playback.", args: &[], effect: Effect::Edits },
     Tool { name: "undo", about: "Undo an edit; a revision undo keeps later edits and refuses conflicts.", args: &[REVISION], effect: Effect::Edits },
     Tool { name: "redo", about: "Redo the last undone edit.", args: &[], effect: Effect::Edits },
-    Tool { name: LIBRARY, about: "Browse, search or read files. MIDI parts are writable clips. Entries are relative to their folder. Listings go level by level, capped at 200 entries and 100,000 files or folders walked; narrow path, find or depth. add opens a folder prompt only the user can answer; read at folderPrompt gives its outcome.", args: &[FOLDER, DEEP, DEPTH, FIND, KIND, HEARTED, NOTES, ADD], effect: Effect::Reads },
+    Tool { name: LIBRARY, about: "Browse, search or read files. MIDI parts are writable clips. Entries are relative to their folder. Listings go level by level, capped at 200 entries and 100,000 files or folders walked; narrow path, find or depth. add opens a folder prompt only the user can answer; read at folderPrompt lists each ask's outcome.", args: &[FOLDER, DEEP, DEPTH, FIND, KIND, HEARTED, NOTES, ADD], effect: Effect::Reads },
     Tool { name: "import", about: "Import a WAV; returns metadata and a ready clip, warped to the song when the file's name or length gives its tempo. write also imports wave.path.", args: &[WAVE], effect: Effect::Edits },
     Tool { name: "heart", about: "Heart a file under a browser folder, as the browser's heart does. Hearts outlive the session; library marks them.", args: &[LOVED, HEART], effect: Effect::Edits },
     Tool { name: "rename", about: "Rename a file or subfolder within a browser folder.", args: &[FILE, NAME], effect: Effect::Moves },

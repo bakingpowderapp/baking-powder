@@ -30,7 +30,7 @@ pub trait Host {
     fn swell(&mut self, clip: Option<(usize, usize)>) -> Result<String, String>;
     fn purge(&mut self) -> Result<String, String>;
     fn export_midi(&mut self, parts: &[(String, Vec<Json>)], bpm: Option<f64>, span: Option<(f64, f64)>, path: String) -> Result<String, String>;
-    fn ask_folder(&mut self, at: Option<String>) -> bool;
+    fn ask_folder(&mut self, at: Option<String>) -> String;
     fn sampled(&self, steps: &[String], beats: &[f64]) -> Result<Vec<f64>, String>;
     fn sent(&self, project: &Project) -> Sent;
     fn alike(&self, _clips: &[Clip], _like: usize) -> Vec<usize> {
@@ -406,14 +406,7 @@ fn kind_named<'a>(json: &'a Json, wanted: &str) -> Option<&'a Json> {
 
 fn added(host: &mut dyn Host, args: &Json) -> Result<String, String> {
     let folder = shelved(host, args, "path")?;
-    if !host.ask_folder(folder.clone()) {
-        return Err(String::from("A folder prompt is already open in the app and waits for the user, so no other was opened; read at folderPrompt gives what it asks and its outcome, and add again once the user has answered it"));
-    }
-    let asks = match folder {
-        Some(folder) => format!("allow {folder}"),
-        None => String::from("pick a folder"),
-    };
-    Ok(format!("A folder prompt is now open in the app, asking the user to {asks}; nothing is added until the user answers it there, and other calls are answered meanwhile. read at folderPrompt gives the outcome: state open while it waits, picked with the folder chosen, or cancelled; library lists a picked folder"))
+    Ok(host.ask_folder(folder))
 }
 
 fn renamed(host: &mut dyn Host, args: &Json) -> Result<String, String> {

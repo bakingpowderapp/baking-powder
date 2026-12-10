@@ -22,6 +22,8 @@ const MOST_HITS: usize = 32;
 const MOST_RANGES: usize = 16;
 const REPLACED: &str = "The project was replaced in the app while this call waited; read it again before editing";
 const NEVER_SAVED: &str = "never saved";
+const MOST_PROMPTS: usize = 8;
+const PROMPTS_READ: &str = "read at folderPrompt lists each ask with its state: waiting, open, picked or cancelled";
 
 pub(super) struct Hearing {
     call: mcp::Call,
@@ -91,23 +93,33 @@ struct Prompted {
 }
 
 enum Outcome {
+    Waiting,
     Open,
     Picked(String),
     Cancelled,
 }
 
 impl Prompted {
+    fn unanswered(&self) -> bool {
+        matches!(self.outcome, Outcome::Waiting | Outcome::Open)
+    }
+
+    fn asks(&self) -> String {
+        asking(&self.asked)
+    }
+
     fn to_json(&self) -> Json {
         let mut fields = Fields::new();
+        if let Some(asked) = &self.asked {
+            fields.push("asked", Json::String(asked.clone()));
+        }
         let state = match self.outcome {
+            Outcome::Waiting => "waiting",
             Outcome::Open => "open",
             Outcome::Picked(_) => "picked",
             Outcome::Cancelled => "cancelled",
         };
         fields.push("state", Json::from(state));
-        if let Some(asked) = &self.asked {
-            fields.push("asked", Json::String(asked.clone()));
-        }
         if let Outcome::Picked(folder) = &self.outcome {
             fields.push("folder", Json::String(folder.clone()));
         }
@@ -126,7 +138,7 @@ pub(super) struct Agent {
     server: Option<mcp::Server>,
     revisions: mcp::Revisions,
     shifts: Vec<mcp::Shift>,
-    prompted: Option<Prompted>,
+    prompted: Vec<Prompted>,
     waits_on: Option<Prompt>,
     pulse: Arc<mcp::Pulse>,
     pub(super) status: mcp::Status,
@@ -134,7 +146,7 @@ pub(super) struct Agent {
 
 impl Agent {
     pub(super) fn new() -> Agent {
-        Agent { calls: None, arrived: std::collections::VecDeque::new(), browsing: Vec::new(), hearing: None, heard_before: Vec::new(), landing: Vec::new(), rendering: None, server: None, revisions: mcp::Revisions::default(), shifts: Vec::new(), prompted: None, waits_on: None, pulse: Arc::default(), status: mcp::Status::default() }
+        Agent { calls: None, arrived: std::collections::VecDeque::new(), browsing: Vec::new(), hearing: None, heard_before: Vec::new(), landing: Vec::new(), rendering: None, server: None, revisions: mcp::Revisions::default(), shifts: Vec::new(), prompted: Vec::new(), waits_on: None, pulse: Arc::default(), status: mcp::Status::default() }
     }
 
     pub(super) fn replace(&mut self) {
@@ -191,7 +203,7 @@ impl Agent {
     }
 
     fn prompting(&self) -> bool {
-        self.prompted.as_ref().is_some_and(|prompted| matches!(prompted.outcome, Outcome::Open))
+        self.prompted.iter().any(Prompted::unanswered)
     }
 
     fn tell(&self) {
@@ -216,6 +228,14 @@ impl Agent {
     }
 }
 
+fn asking(asked: &Option<String>) -> String {
+    asked.as_ref().map_or_else(|| String::from("pick a folder"), |folder| format!("allow {folder}"))
+}
+
+fn granted(folders: &[String], folder: &str) -> bool {
+    folders.iter().any(|known| known == folder) && std::path::Path::new(folder).is_dir()
+}
+
 fn ago(seconds: u64) -> String {
     if seconds < 60 { format!("{seconds} S") } else { settings::age(seconds) }
 }
@@ -226,23 +246,53 @@ impl App {
         self.agent.tell();
     }
 
-    pub(super) fn prompt_folder(&mut self, at: Option<String>) -> bool {
-        if self.agent.prompting() {
-            return false;
+    pub(super) fn prompt_folder(&mut self, at: Option<String>) -> String {
+        if let Some(folder) = at.as_ref().filter(|folder| granted(&self.browser.folders(), folder)) {
+            return format!("{folder} is already a browser folder, so no prompt was opened; library lists it");
         }
-        self.agent.prompted = Some(Prompted { asked: at.clone(), outcome: Outcome::Open });
+        let asks = asking(&at);
+        let open = self.agent.prompted.iter().find(|prompted| matches!(prompted.outcome, Outcome::Open)).map(Prompted::asks);
+        let known = self.agent.prompted.iter().find(|prompted| prompted.unanswered() && prompted.asked == at).map(|prompted| matches!(prompted.outcome, Outcome::Waiting));
+        match (known, &open) {
+            (Some(true), Some(open)) => return format!("A folder prompt asking the user to {asks} already waits behind the one open in the app, which asks them to {open}, so no second one was queued; {PROMPTS_READ}"),
+            (Some(_), _) => return format!("A folder prompt asking the user to {asks} is already open in the app and waits for the user, so no second one was opened; {PROMPTS_READ}"),
+            (None, _) => {}
+        }
+        self.agent.prompted.push(Prompted { asked: at.clone(), outcome: if open.is_some() { Outcome::Waiting } else { Outcome::Open } });
+        while self.agent.prompted.len() > MOST_PROMPTS
+            && let Some(answered) = self.agent.prompted.iter().position(|prompted| !prompted.unanswered())
+        {
+            self.agent.prompted.remove(answered);
+        }
         self.agent.tell();
-        self.requests.push(Request::Folder { at });
-        true
+        match open {
+            Some(open) => format!("A folder prompt asking the user to {open} is open in the app, and one asking them to {asks} follows it once that is answered; nothing is added until the user answers each there, and other calls are answered meanwhile. {PROMPTS_READ}"),
+            None => {
+                self.requests.push(Request::Folder { at });
+                format!("A folder prompt is now open in the app, asking the user to {asks}; nothing is added until the user answers it there, and other calls are answered meanwhile. {PROMPTS_READ}, and library lists a picked folder")
+            }
+        }
     }
 
     pub fn folder_picked(&mut self, picked: Option<String>) {
-        let asked = self.agent.prompted.take().and_then(|prompted| prompted.asked);
-        self.agent.prompted = Some(Prompted { asked, outcome: picked.clone().map_or(Outcome::Cancelled, Outcome::Picked) });
-        self.agent.tell();
+        if let Some(open) = self.agent.prompted.iter_mut().find(|prompted| matches!(prompted.outcome, Outcome::Open)) {
+            open.outcome = picked.clone().map_or(Outcome::Cancelled, Outcome::Picked);
+        }
         if let Some(path) = picked {
             self.add_folder(path);
         }
+        let folders = self.browser.folders();
+        for next in self.agent.prompted.iter_mut().filter(|prompted| matches!(prompted.outcome, Outcome::Waiting)) {
+            match &next.asked {
+                Some(asked) if granted(&folders, asked) => next.outcome = Outcome::Picked(asked.clone()),
+                _ => {
+                    next.outcome = Outcome::Open;
+                    self.requests.push(Request::Folder { at: next.asked.clone() });
+                    break;
+                }
+            }
+        }
+        self.agent.tell();
     }
 
     pub(super) fn serve_calls(&mut self) -> bool {
@@ -868,9 +918,7 @@ impl Host for App {
         session.push("projectPath", Json::from(file.unwrap_or(NEVER_SAVED)));
         session.push("projectName", Json::String(file.map_or_else(|| String::from(NEVER_SAVED), stem_of)));
         session.list("folders", self.browser.folders().into_iter().map(Json::String).collect());
-        if let Some(prompted) = &self.agent.prompted {
-            session.push("folderPrompt", prompted.to_json());
-        }
+        session.list("folderPrompt", self.agent.prompted.iter().map(Prompted::to_json).collect());
         self.session_fields(&mut session);
         let mut document = files::before_tracks(self.with_state(self.project.to_json()), session);
         let mut names = Vec::new();
@@ -1081,7 +1129,7 @@ impl Host for App {
         Ok(format!("Wrote {}{spread} from beat {} at {bpm} bpm into {path}", mcp::counted(notes, "note"), beats(from)))
     }
 
-    fn ask_folder(&mut self, at: Option<String>) -> bool {
+    fn ask_folder(&mut self, at: Option<String>) -> String {
         self.prompt_folder(at)
     }
 

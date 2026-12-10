@@ -1,4 +1,4 @@
-use super::write::{Edit, Shift};
+use super::write::{Edit, Shift, Shifted};
 use super::notes::Filter;
 use super::{path, presets, tools};
 use crate::flatten::{self, Flattened};
@@ -453,7 +453,7 @@ fn unracked(document: &Json, steps: &[String]) -> Result<Option<Vec<Edit>>, Stri
         project.tracks[track].forget_sound();
     }
     let said = listed([tally(below, "row", " below moved up one"), gone.map(|gone| format!("{gone} on it dropped")), later.map(|later| format!("{later} below renumbered"))], "nothing else moved");
-    owned(&project, owner, format!("Removed the {kind} row at {at}: {said}"), None).map(Some)
+    owned(&project, owner, format!("Removed the {kind} row at {at}: {said}"), None).map(|edits| Some(renumbering(edits, &steps[..steps.len() - 1], vec![Shift::Remove(written)])))
 }
 
 pub(super) fn relocated(given: &Json, document: &Json, steps: &[String]) -> Result<Vec<Edit>, String> {
@@ -525,6 +525,7 @@ fn moved_row(document: &Json, steps: &[String], to: usize) -> Result<Vec<Edit>, 
     let entries = path::locate(document, &steps[..steps.len() - 1]).and_then(Json::as_array).unwrap_or(&[]);
     let settled = |written: usize| (written < entries.len()).then(|| presets::settled(&project, host, entries, written)).flatten();
     let from = steps.last().and_then(|row| row.parse::<usize>().ok()).and_then(settled).ok_or_else(|| format!("No row at {at}: the rack has {}", counted(entries.len(), "row")))?;
+    let written = steps.last().and_then(|row| row.parse::<usize>().ok()).map(|row| Shift::Move(row, to));
     let to = settled(to).ok_or_else(|| format!("{at} can move to row 0 through {}; {to} is past that", entries.len().saturating_sub(1)))?;
     let rack = project.rack(host);
     if from.min(to) == 0 && rack[0].is_midi() {
@@ -538,7 +539,7 @@ fn moved_row(document: &Json, steps: &[String], to: usize) -> Result<Vec<Edit>, 
     let lanes = aimed(project.automation(host), |row| (low..=high).contains(&row));
     project.move_row(host, from, to);
     let said = listed([tally(high - low, "row", if to < from { " moved down one" } else { " moved up one" }), lanes.map(|lanes| format!("{lanes} renumbered"))], "nothing else moved");
-    owned(&project, owner, format!("Moved the {kind} row from {at} to {}/rack/{to}: {said}", path::joined(owner)), None)
+    owned(&project, owner, format!("Moved the {kind} row from {at} to {}/rack/{to}: {said}", path::joined(owner)), None).map(|edits| renumbering(edits, &steps[..steps.len() - 1], written.into_iter().collect()))
 }
 
 pub(super) fn racked(row: &Json, document: &Json, steps: &[String]) -> Result<Vec<Edit>, String> {
@@ -589,7 +590,8 @@ pub(super) fn racked(row: &Json, document: &Json, steps: &[String]) -> Result<Ve
     let lanes = aimed(project.automation(host), |row| presets::settled(&project, host, entries, index).is_some_and(|index| row >= index));
     let said = listed([tally(entries.len() - index, "row", " below moved down one"), lanes.map(|lanes| format!("{lanes} renumbered"))], "nothing else moved");
     let typed = Json::Object(vec![(String::from("rack"), Json::Array((0..=index).map(|slot| if slot == index { row.clone() } else { Json::Null }).collect()))]);
-    Ok(vec![Edit { steps: owner.to_vec(), sent: landed, did: Some(format!("Inserted {what} at {at}: {said}")), arranged: true, said: Some(typed), shifts: Vec::new() }])
+    let edits = vec![Edit { steps: owner.to_vec(), sent: landed, did: Some(format!("Inserted {what} at {at}: {said}")), arranged: true, said: Some(typed), shifts: Vec::new() }];
+    Ok(renumbering(edits, &steps[..steps.len() - 1], vec![Shift::Insert(index)]))
 }
 
 fn seeded(entry: &Json, row: Option<&Row>) -> Json {
@@ -1033,9 +1035,13 @@ fn sorted_slot(document: &Json, track: usize, written: usize) -> Option<usize> {
     Some(starts.iter().flatten().filter(|other| **other < start).count() + starts[..written].iter().flatten().filter(|other| **other == start).count())
 }
 
-fn shifting(mut edits: Vec<Edit>, shifts: Vec<Shift>) -> Vec<Edit> {
+fn shifting(edits: Vec<Edit>, shifts: Vec<Shift>) -> Vec<Edit> {
+    renumbering(edits, &[String::from("tracks")], shifts)
+}
+
+fn renumbering(mut edits: Vec<Edit>, list: &[String], shifts: Vec<Shift>) -> Vec<Edit> {
     if let Some(first) = edits.first_mut() {
-        first.shifts = shifts;
+        first.shifts = shifts.into_iter().map(|shift| Shifted { list: list.to_vec(), shift }).collect();
     }
     edits
 }

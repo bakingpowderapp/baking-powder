@@ -3,13 +3,16 @@ use super::{arrange, counted, harmony, library, notes, path, presets};
 use crate::arp::Arp;
 use sdk::json::{Json, tidy};
 use crate::project::codec::{clip_from_json, fade_to_json, fades_from_json};
-use crate::project::{Clip, Note, Project, Slope, SongNote, beats, ticks};
+use crate::project::{Clip, Note, Project, Slope, SongNote, beats, moved_index, removed_index, ticks};
 use std::borrow::Cow;
 use std::collections::HashMap;
 
 const MOST_REVISIONS: usize = 32;
 const MOST_PREVIEWED: usize = 40;
 const MOST_PLAYED: usize = 8;
+const MOST_STRAYED: usize = 12;
+const STRAYED: &str = "Paths read in the numbering earlier edits left:";
+const LABELS: [&str; 3] = ["name", "kind", "param"];
 const VALUE: &str = "value";
 const IMPORTING: &str = "importing ";
 const OPERATIONS: [&str; 18] = [VALUE, "scale", "transpose", "fit", "insert", "remove", "copy", "cut", "join", "duplicate", "move", "match", "flatten", "quantize", "double", "halve", "reverse", "chords"];
@@ -34,7 +37,7 @@ pub(super) struct Edit {
     pub(super) did: Option<String>,
     pub(super) arranged: bool,
     pub(super) said: Option<Json>,
-    pub(super) shifts: Vec<Shift>,
+    pub(super) shifts: Vec<Shifted>,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -42,6 +45,136 @@ pub enum Shift {
     Insert(usize),
     Remove(usize),
     Move(usize, usize),
+}
+
+pub(super) struct Shifted {
+    pub(super) list: Vec<String>,
+    pub(super) shift: Shift,
+}
+
+#[derive(Default)]
+struct Numbering {
+    lists: Vec<(Vec<String>, Vec<Option<usize>>)>,
+    strayed: Vec<String>,
+}
+
+impl Numbering {
+    fn check(&mut self, asked: &Json, at: &[String], document: &Json) {
+        let gap = matches!(asked.get("insert"), Some(Json::Object(_)));
+        let stacked = asked.get("join").and_then(Json::as_array).into_iter().flatten().filter_map(Json::as_str).map(|clip| path::steps(clip.trim()));
+        for steps in std::iter::once(at.to_vec()).chain(stacked) {
+            if let Some(line) = self.stray(&steps, gap, document).filter(|line| !self.strayed.contains(line)) {
+                self.strayed.push(line);
+            }
+        }
+    }
+
+    fn stray(&self, steps: &[String], gap: bool, document: &Json) -> Option<String> {
+        let (mut was, mut moved) = (Vec::new(), Vec::new());
+        for (depth, step) in steps.iter().enumerate() {
+            let held = self.lists.iter().find(|(list, _)| *list == steps[..depth]).zip(step.parse::<usize>().ok());
+            let Some(((_, known), index)) = held else {
+                was.push(step.clone());
+                continue;
+            };
+            let Some(origin) = known.get(index).copied().flatten() else {
+                break;
+            };
+            was.push(origin.to_string());
+            let beside = gap && depth + 1 == steps.len() && (index == 0 || known[index - 1] == Some(index - 1));
+            if origin != index && !beside {
+                moved.push(match path::locate(document, &steps[..=depth]).and_then(called) {
+                    Some(name) => format!("{name}, which was {}", path::joined(&was)),
+                    None => format!("what was {}", path::joined(&was)),
+                });
+            }
+        }
+        (!moved.is_empty()).then(|| format!("{} landed on {} before those edits", path::joined(steps), moved.join(" before those edits, and on ")))
+    }
+
+    fn follow(&mut self, edit: &Edit, document: &Json) {
+        let length = |list: &[String]| path::locate(document, list).and_then(Json::as_array).map(<[Json]>::len);
+        if edit.did.is_some() {
+            for Shifted { list, shift } in &edit.shifts {
+                if let Some(length) = length(list) {
+                    self.shift(list, *shift, length);
+                }
+            }
+        } else {
+            self.forget(&edit.steps);
+            if let Some((index, list)) = edit.steps.split_last()
+                && let Some((at, length)) = index.parse::<usize>().ok().zip(length(list))
+            {
+                match &edit.sent {
+                    Json::Null if at < length => self.shift(list, Shift::Remove(at), length),
+                    Json::Null => {}
+                    _ if at == length => self.shift(list, Shift::Insert(at), length),
+                    _ => {}
+                }
+            }
+        }
+        for (_, known) in &mut self.lists {
+            for (index, placed) in known.iter_mut().enumerate() {
+                placed.get_or_insert(index);
+            }
+        }
+    }
+
+    fn shift(&mut self, list: &[String], shift: Shift, length: usize) {
+        let carried = |index: usize| match shift {
+            Shift::Insert(at) => Some(index + usize::from(index >= at)),
+            Shift::Remove(gone) => removed_index(index, gone),
+            Shift::Move(from, to) => Some(moved_index(index, from, to)),
+        };
+        self.lists.retain_mut(|(inner, _)| {
+            if inner.len() <= list.len() || !inner.starts_with(list) {
+                return true;
+            }
+            let landed = inner[list.len()].parse().ok().and_then(carried);
+            if let Some(landed) = landed {
+                inner[list.len()] = landed.to_string();
+            }
+            landed.is_some()
+        });
+        if !self.lists.iter().any(|(held, _)| held == list) {
+            self.lists.push((list.to_vec(), (0..length).map(Some).collect()));
+        }
+        let Some((_, known)) = self.lists.iter_mut().find(|(held, _)| held == list) else {
+            return;
+        };
+        match shift {
+            Shift::Insert(at) if at <= known.len() => known.insert(at, None),
+            Shift::Remove(at) if at < known.len() => {
+                known.remove(at);
+            }
+            Shift::Move(from, to) if from.max(to) < known.len() => {
+                known.remove(from);
+                known.insert(to, None);
+            }
+            _ => {}
+        }
+    }
+
+    fn forget(&mut self, under: &[String]) {
+        self.lists.retain(|(list, _)| !list.starts_with(under));
+    }
+
+    fn settle(&mut self, document: &Json) {
+        self.lists.retain(|(list, known)| path::locate(document, list).and_then(Json::as_array).is_some_and(|items| items.len() == known.len()));
+    }
+
+    fn strayed(mut self) -> Vec<String> {
+        if self.strayed.len() > MOST_STRAYED {
+            let more = self.strayed.len() - MOST_STRAYED;
+            self.strayed.truncate(MOST_STRAYED);
+            self.strayed.push(format!("and {}", counted(more, "more path")));
+        }
+        self.strayed
+    }
+}
+
+fn called(item: &Json) -> Option<&str> {
+    LABELS.into_iter().find_map(|key| item.get(key).and_then(Json::as_str).map(str::trim).filter(|name| !name.is_empty()))
 }
 
 impl Revisions {
@@ -107,10 +240,14 @@ pub(super) fn written(host: &mut dyn Host, args: &Json) -> Result<String, String
     let count = requests.len();
     let mut again = Vec::new();
     let mut shifts = Some(Vec::new());
+    let mut numbering = Numbering::default();
     for (asked, missing) in requests {
-        for mut edit in edit(&*host, asked, &next, missing)? {
+        let mut at = path::steps(text_arg(asked, "path").unwrap_or(""));
+        path::ended(&mut at, &next);
+        numbering.check(asked, &at, &next);
+        for mut edit in edit(&*host, asked, at, &next, missing)? {
             match (edit.did.is_some(), edit.steps.as_slice()) {
-                (true, _) => shifts.iter_mut().for_each(|known| known.extend(&edit.shifts)),
+                (true, _) => shifts.iter_mut().for_each(|known| known.extend(edit.shifts.iter().filter(|moved| moved.list == ["tracks"]).map(|moved| moved.shift))),
                 (false, []) => shifts = None,
                 (false, [tracks]) if tracks == "tracks" => shifts = None,
                 (false, [tracks, index]) if tracks == "tracks" && edit.sent != Json::Null && path::locate(&next, &edit.steps).is_none() => {
@@ -128,19 +265,24 @@ pub(super) fn written(host: &mut dyn Host, args: &Json) -> Result<String, String
             let (steps, rewritten) = (edit.steps.clone(), sounds.rewritten.len());
             presets::poured(&mut edit.sent, &mut edit.steps, &mut next, &manual, &preset, &mut sounds)?;
             again.push((sounds.rewritten.len() > rewritten).then_some(steps));
+            sounds.rewritten[rewritten..].iter().for_each(|owner| numbering.forget(owner));
             notes::patterned(&mut edit.sent, &edit.steps, &next, &mut patterns)?;
             pending(&shelves, &mut edit.sent, edit.steps.last().is_some_and(|step| step == "wave"), preview, &mut waves)?;
             if !edit.steps.is_empty() {
                 path::opened(&mut next, &edit.steps, &manual);
+                numbering.follow(&edit, &next);
                 path::place(&mut next, &edit.steps, edit.sent.clone())?;
             } else if edit.sent.get("kind").and_then(Json::as_str) == Some("project") {
+                numbering.follow(&edit, &next);
                 next = edit.sent.clone();
             } else {
                 return Err(String::from("A whole document says kind project; for one part, pass its path"));
             }
+            numbering.settle(&next);
             edits.push(edit);
         }
     }
+    let strayed = numbering.strayed();
     let named = arrange::numbered(&mut next);
     if let Some(track) = arrange::orphan(&next).filter(|_| arrange::orphan(&current).is_none()) {
         return Err(format!("Nothing written: tracks/{track} would be marked inGroup with no group or member right above it; a member leaves its group by inGroup false at its own path, which moves it below the group"));
@@ -177,7 +319,7 @@ pub(super) fn written(host: &mut dyn Host, args: &Json) -> Result<String, String
     if preview {
         let revision = host.revisions().mark(&current);
         let parted = parted(&next, &edits)?;
-        return Ok(previewed(revision, elsewhere, &edits, &current, &settled(&current, &parted)));
+        return Ok(previewed(revision, elsewhere, &edits, &current, &settled(&current, &parted), &strayed));
     }
     let imports = imported(host, &mut next, &waves)?;
     if let Some(shifts) = shifts.filter(|shifts| !shifts.is_empty()) {
@@ -259,6 +401,7 @@ pub(super) fn written(host: &mut dyn Host, args: &Json) -> Result<String, String
         operations.dedup();
         listed(&mut out, "Operations:", &operations);
     }
+    listed(&mut out, STRAYED, &strayed);
     listed(&mut out, "Named as the app names a new track:", &named);
     listed(&mut out, "Notes:", &played);
     listed(&mut out, "Preset pitch:", &sounds.pitch);
@@ -377,7 +520,7 @@ fn shortened(next: &Json, kept: &Json, steps: &[String]) -> bool {
     index.parse::<usize>().is_ok() && matches!((count(next), count(kept)), (Some(meant), Some(landed)) if landed <= meant)
 }
 
-fn previewed(revision: u64, elsewhere: Option<String>, edits: &[Edit], current: &Json, next: &Json) -> String {
+fn previewed(revision: u64, elsewhere: Option<String>, edits: &[Edit], current: &Json, next: &Json, strayed: &[String]) -> String {
     let mut lines = vec![format!("Nothing written at revision {revision}; write with unchangedSince {revision}{}", elsewhere.unwrap_or_default())];
     let mut operations: Vec<String> = edits.iter().filter_map(|edit| edit.did.clone()).collect();
     operations.dedup();
@@ -390,7 +533,9 @@ fn previewed(revision: u64, elsewhere: Option<String>, edits: &[Edit], current: 
     if changes.is_empty() {
         lines.push(String::from("Nothing would change"));
     }
-    lines.join("\n")
+    let mut out = lines.join("\n");
+    listed(&mut out, STRAYED, strayed);
+    out
 }
 
 fn shown(value: Option<&Json>) -> String {
@@ -628,7 +773,7 @@ fn asked(args: &Json) -> Result<Vec<(&Json, &'static str)>, String> {
     Ok(edits.iter().map(|each| (each, "each edit needs value, scale, transpose, fit, insert, remove, copy, cut, join, duplicate, move, match, flatten, quantize, double, halve, reverse or chords")).collect())
 }
 
-fn edit(host: &dyn Host, args: &Json, document: &Json, missing: &str) -> Result<Vec<Edit>, String> {
+fn edit(host: &dyn Host, args: &Json, steps: Vec<String>, document: &Json, missing: &str) -> Result<Vec<Edit>, String> {
     let meant = |key: &&str| args.get(key).is_some_and(|given| *key == VALUE || !matches!(given, Json::Null | Json::Bool(false)));
     let mut named: Vec<&str> = OPERATIONS.into_iter().filter(meant).collect();
     if named.len() > 1 && args.get(VALUE) == Some(&Json::Null) {
@@ -639,8 +784,6 @@ fn edit(host: &dyn Host, args: &Json, document: &Json, missing: &str) -> Result<
         [one] => *one,
         many => return Err(format!("One operation per edit, and this one carries {}; split them across edits", many.join(" and "))),
     };
-    let mut steps = path::steps(text_arg(args, "path").unwrap_or(""));
-    path::ended(&mut steps, document);
     if operation == "insert"
         && let Some(given @ Json::Object(_)) = args.get("insert")
     {

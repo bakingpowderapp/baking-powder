@@ -651,6 +651,32 @@ pub(super) fn orphan(document: &Json) -> Option<usize> {
     None
 }
 
+pub(super) fn stranding(document: &Json, orphan: usize, shifts: &[Shift]) -> Option<String> {
+    let tracks = document.get("tracks").and_then(Json::as_array)?;
+    let group = |track: &Json| track.get("kind").and_then(Json::as_str) == Some("group");
+    let inside = |track: &Json| !group(track) && track.get("inGroup").and_then(Json::as_bool).unwrap_or(false);
+    let placed = orphan.checked_sub(1)?;
+    let head = (0..placed).rev().find(|&above| !inside(&tracks[above])).filter(|&above| group(&tracks[above]))?;
+    let last = (orphan..tracks.len()).take_while(|&below| inside(&tracks[below])).last()?;
+    let (at, below) = shifts.iter().enumerate().rev().find_map(|(order, shift)| {
+        let then = |index: usize| shifts[order + 1..].iter().rev().try_fold(index, |index, later| unshifted(index, *later));
+        match *shift {
+            Shift::Insert(new) if then(placed) == Some(new) => then(last).map(|below| (new, below)),
+            _ => None,
+        }
+    })?;
+    let name = tracks[head].get("name").and_then(Json::as_str).map(str::trim).filter(|name| !name.is_empty()).map_or_else(String::new, |name| format!(" {name}"));
+    Some(format!("the track inserted at tracks/{at} with inGroup false would sit among the members of the group{name}, stranding the {} below it; insert at tracks/{below} to place it below the group", counted(last + 1 - orphan, "member")))
+}
+
+fn unshifted(index: usize, shift: Shift) -> Option<usize> {
+    match shift {
+        Shift::Insert(new) => (index != new).then(|| index - usize::from(index > new)),
+        Shift::Remove(gone) => Some(index + usize::from(index >= gone)),
+        Shift::Move(from, to) => Some(crate::project::moved_index(index, to, from)),
+    }
+}
+
 fn dropped(document: &Json, index: &str) -> Result<Vec<Edit>, String> {
     let mut project = Project::from_json(document).ok_or("The document would not read as a project")?;
     let count = project.tracks.len();

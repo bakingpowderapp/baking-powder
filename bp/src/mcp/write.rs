@@ -292,7 +292,8 @@ pub(super) fn written(host: &mut dyn Host, args: &Json) -> Result<String, String
     let strayed = numbering.strayed();
     let named = arrange::numbered(&mut next);
     if let Some(track) = arrange::orphan(&next).filter(|_| arrange::orphan(&current).is_none()) {
-        return Err(format!("Nothing written: tracks/{track} would be marked inGroup with no group or member right above it; a member leaves its group by inGroup false at its own path, which moves it below the group"));
+        let stranding = shifts.as_deref().and_then(|shifts| arrange::stranding(&next, track, shifts));
+        return Err(format!("Nothing written: {}", stranding.unwrap_or_else(|| format!("tracks/{track} would be marked inGroup with no group or member right above it; a member leaves its group by inGroup false at its own path, which moves it below the group"))));
     }
     if let Some(crowded) = arrange::crowded(&next).filter(|_| arrange::crowded(&current).is_none()) {
         return Err(format!("Nothing written: {crowded}"));

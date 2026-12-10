@@ -21,6 +21,7 @@ const HEARD_LUFS: f64 = -70.0;
 const MOST_HITS: usize = 32;
 const MOST_RANGES: usize = 16;
 const REPLACED: &str = "The project was replaced in the app while this call waited; read it again before editing";
+const NEVER_SAVED: &str = "never saved";
 
 pub(super) struct Hearing {
     call: mcp::Call,
@@ -442,7 +443,9 @@ impl App {
     }
 
     pub(super) fn session_manual(fields: &mut Fields) {
-        fields.push("build", Json::from("debug when the app is a debug build; read only, left out for release"));
+        fields.push("projectPath", Json::from(format!("absolute path of the open project's file, or {NEVER_SAVED} while it has none; read only, and save with path sets it")));
+        fields.push("projectName", Json::from(format!("that file's name without its folder or .json, or {NEVER_SAVED}; read only")));
+        fields.push("build",Json::from("debug when the app is a debug build; read only, left out for release"));
         fields.push("playing", Json::from("true or false, default false: the transport is running; read only"));
         fields.push("endBeat", Json::from("number: the beat where the last clip ends; read only, left out when empty"));
         fields.push("latency", Json::from("read only: outputSamples and outputMs, how long after the playhead the sound leaves at sampleRate, delayMs included; tracks, each track's latency in samples, delayMs left out. Latency comes from lookahead, lookaheadMs under limiterOn without hardClip, Space, Time, a Suppressor row, a linear crossoverSlope with bandCount above 1, and Freak's oversample, multiplied by the highest times among its bands; limiterOn, hardClip, lookaheadMs, crossoverSlope and times take no lanes"));
@@ -794,6 +797,9 @@ fn report(remembered: &Remembered, spans: &[(f64, f64)], details: bool, wav: Opt
 impl Host for App {
     fn document(&self) -> Json {
         let mut session = Fields::new();
+        let file = self.disk.path.as_deref();
+        session.push("projectPath", Json::from(file.unwrap_or(NEVER_SAVED)));
+        session.push("projectName", Json::String(file.map_or_else(|| String::from(NEVER_SAVED), stem_of)));
         session.list("folders", self.browser.folders().into_iter().map(Json::String).collect());
         self.session_fields(&mut session);
         let mut document = files::before_tracks(self.with_state(self.project.to_json()), session);

@@ -12,6 +12,7 @@ const MOST_LAID: usize = 4096;
 const MOST_BARS: usize = 6;
 const MOST_MATCHED: usize = 12;
 const STACKS: &str = "join takes beats, or a list of two or more MIDI clip paths like tracks/0/clips/2, one a track";
+const CLIP_TAG: char = '\u{1}';
 
 #[derive(Clone, Copy)]
 pub(super) enum Verb {
@@ -803,7 +804,7 @@ fn rewired(row: &Json, later: &impl Fn(usize) -> usize) -> Json {
 pub(super) fn duplicated(document: &Json, steps: &[String]) -> Result<Vec<Edit>, String> {
     match steps {
         [tracks, index] if tracks == "tracks" => duplicated_track(document, index),
-        [tracks, index, clips, at] if tracks == "tracks" && clips == "clips" => duplicated_clip(document, index, at),
+        [tracks, index, clips, at] if tracks == "tracks" && clips == "clips" => reclipped(document, |document| duplicated_clip(document, index, at)),
         _ => Err(format!("duplicate takes tracks/N, a track with its members, or tracks/N/clips/K, a clip after itself; {} is neither", path::joined(steps))),
     }
 }
@@ -1063,6 +1064,122 @@ fn sorted_slot(document: &Json, track: usize, written: usize) -> Option<usize> {
 
 fn shifting(edits: Vec<Edit>, shifts: Vec<Shift>) -> Vec<Edit> {
     renumbering(edits, &[String::from("tracks")], shifts)
+}
+
+pub(super) fn reclipped(document: &Json, operation: impl FnOnce(&Json) -> Result<Vec<Edit>, String>) -> Result<Vec<Edit>, String> {
+    let mut tagged = document.clone();
+    if let Some(Json::Array(tracks)) = field_mut(&mut tagged, "tracks") {
+        for clips in tracks.iter_mut().filter_map(|track| field_mut(track, "clips")).filter_map(list_mut) {
+            clips.iter_mut().enumerate().for_each(|(index, clip)| tag(clip, index));
+        }
+    }
+    let mut edits = operation(&tagged)?;
+    let mut shifts = Vec::new();
+    for edit in &mut edits {
+        let owners: Vec<(usize, &mut Json)> = match (edit.steps.as_slice(), &mut edit.sent) {
+            ([list], Json::Array(tracks)) if list == "tracks" => tracks.iter_mut().enumerate().collect(),
+            ([list, track], owner) if list == "tracks" => track.parse().ok().map(|track| (track, owner)).into_iter().collect(),
+            _ => Vec::new(),
+        };
+        for (track, owner) in owners {
+            let before: Vec<Option<i32>> = document.get("tracks").and_then(Json::as_array).and_then(|tracks| tracks.get(track)).and_then(|owner| owner.get("clips")).and_then(Json::as_array).unwrap_or(&[]).iter().map(|clip| clip_from_json(clip).map(|clip| clip.start)).collect();
+            let Some(clips) = field_mut(owner, "clips").and_then(list_mut) else {
+                continue;
+            };
+            let tags: Vec<Option<usize>> = clips.iter_mut().map(untag).collect();
+            let starts: Vec<Option<i32>> = clips.iter().map(|clip| clip.get("startBeat").and_then(Json::as_f64).map(ticks)).collect();
+            let list = vec![String::from("tracks"), track.to_string(), String::from("clips")];
+            shifts.extend(reshuffled(&origins(&tags, &starts, &before), before.len()).into_iter().map(|shift| Shifted { list: list.clone(), shift }));
+        }
+    }
+    if let Some(first) = edits.first_mut() {
+        first.shifts.extend(shifts);
+    }
+    Ok(edits)
+}
+
+fn field_mut<'a>(json: &'a mut Json, key: &str) -> Option<&'a mut Json> {
+    match json {
+        Json::Object(fields) => fields.iter_mut().find(|(known, _)| known == key).map(|(_, value)| value),
+        _ => None,
+    }
+}
+
+fn list_mut(json: &mut Json) -> Option<&mut Vec<Json>> {
+    match json {
+        Json::Array(items) => Some(items),
+        _ => None,
+    }
+}
+
+fn tag(clip: &mut Json, index: usize) {
+    let Json::Object(fields) = clip else {
+        return;
+    };
+    let own = fields.iter().find(|(key, _)| key == "name").and_then(|(_, name)| name.as_str()).unwrap_or_default();
+    let tagged = Json::String(format!("{CLIP_TAG}{index}{CLIP_TAG}{own}"));
+    match fields.iter_mut().find(|(key, _)| key == "name") {
+        Some((_, name)) => *name = tagged,
+        None => fields.push((String::from("name"), tagged)),
+    }
+}
+
+fn untag(clip: &mut Json) -> Option<usize> {
+    let Json::Object(fields) = clip else {
+        return None;
+    };
+    let at = fields.iter().position(|(key, _)| key == "name")?;
+    let (index, own) = fields[at].1.as_str()?.strip_prefix(CLIP_TAG)?.split_once(CLIP_TAG)?;
+    let (index, own) = (index.parse().ok()?, String::from(own));
+    if own.is_empty() {
+        fields.remove(at);
+    } else {
+        fields[at].1 = Json::String(own);
+    }
+    Some(index)
+}
+
+fn origins(tags: &[Option<usize>], starts: &[Option<i32>], before: &[Option<i32>]) -> Vec<Option<usize>> {
+    let mut pieces: Vec<Vec<usize>> = vec![Vec::new(); before.len()];
+    for (at, old) in tags.iter().enumerate() {
+        if let Some(pieces) = old.and_then(|old| pieces.get_mut(old)) {
+            pieces.push(at);
+        }
+    }
+    let mut origins = vec![None; tags.len()];
+    for (old, found) in pieces.iter().enumerate() {
+        let kept = found.iter().copied().find(|&at| before[old].is_some() && starts[at] == before[old]).or(found.first().copied());
+        if let Some(at) = kept {
+            origins[at] = Some(old);
+        }
+    }
+    origins
+}
+
+fn reshuffled(origins: &[Option<usize>], before: usize) -> Vec<Shift> {
+    let mut stays = vec![false; before];
+    for old in origins.iter().flatten() {
+        stays[*old] = true;
+    }
+    let mut held: Vec<Option<usize>> = (0..before).map(Some).collect();
+    let mut shifts = Vec::new();
+    for gone in (0..before).rev().filter(|old| !stays[*old]) {
+        held.remove(gone);
+        shifts.push(Shift::Remove(gone));
+    }
+    for (at, origin) in origins.iter().enumerate() {
+        if origin.is_none() {
+            held.insert(at, None);
+            shifts.push(Shift::Insert(at));
+        } else if held.get(at) != Some(origin)
+            && let Some(from) = held.iter().position(|kept| kept == origin)
+        {
+            let moved = held.remove(from);
+            held.insert(at, moved);
+            shifts.push(Shift::Move(from, at));
+        }
+    }
+    shifts
 }
 
 fn renumbering(mut edits: Vec<Edit>, list: &[String], shifts: Vec<Shift>) -> Vec<Edit> {

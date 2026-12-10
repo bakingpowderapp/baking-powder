@@ -3,7 +3,7 @@ use super::{arrange, counted, harmony, library, notes, path, presets};
 use crate::arp::Arp;
 use sdk::json::{Json, tidy};
 use crate::project::codec::{clip_from_json, fade_to_json, fades_from_json};
-use crate::project::{Clip, DEFAULT_BPM, LEAST_BPM, LONGEST_TICKS, MOST_BPM, Note, Project, Slope, SongNote, beats, moved_index, removed_index, ticks, warp};
+use crate::project::{Clip, DEFAULT_BPM, LEAST_BPM, LONGEST_TICKS, MOST_BPM, Note, Project, Slope, SongNote, TRACKS, beats, moved_index, removed_index, ticks, warp};
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -13,8 +13,9 @@ const YEAR_2026_MS: u64 = 1_767_225_600_000;
 const MOST_PREVIEWED: usize = 40;
 const MOST_PLAYED: usize = 8;
 const MOST_STRAYED: usize = 12;
-const STRAYED: &str = "Paths read in the numbering earlier edits left:";
+const STRAYED: &str = "Paths and track numbers read in the numbering earlier edits left:";
 const LABELS: [&str; 3] = ["name", "kind", "param"];
+const TRACK_KEYS: [&str; 2] = ["sourceTrack", "follows"];
 const VALUE: &str = "value";
 const IMPORTING: &str = "importing ";
 const UPLOADED: &str = "importing upload ";
@@ -79,11 +80,47 @@ impl Numbering {
     fn check(&mut self, asked: &Json, at: &[String], document: &Json) {
         let gap = matches!(asked.get("insert"), Some(Json::Object(_)));
         let stacked = asked.get("join").and_then(Json::as_array).into_iter().flatten().filter_map(Json::as_str).map(|clip| path::steps(clip.trim()));
-        for steps in std::iter::once(at.to_vec()).chain(stacked) {
-            if let Some(line) = self.stray(&steps, gap, document).filter(|line| !self.strayed.contains(line)) {
+        let mut lines: Vec<String> = std::iter::once(at.to_vec()).chain(stacked).filter_map(|steps| self.stray(&steps, gap, document)).collect();
+        let written = asked.get(VALUE).or_else(|| asked.get("insert").filter(|_| gap));
+        if let Some(value) = written.filter(|_| !at.is_empty() && at != ["tracks"]) {
+            self.named(value, &mut at.to_vec(), document, &mut lines);
+        }
+        for line in lines {
+            if !self.strayed.contains(&line) {
                 self.strayed.push(line);
             }
         }
+    }
+
+    fn named(&self, value: &Json, at: &mut Vec<String>, document: &Json, out: &mut Vec<String>) {
+        match value {
+            Json::Object(fields) => {
+                for (key, inner) in fields {
+                    at.push(key.clone());
+                    self.named(inner, at, document, out);
+                    at.pop();
+                }
+            }
+            Json::Array(items) => {
+                for (index, item) in items.iter().enumerate() {
+                    at.push(index.to_string());
+                    self.named(item, at, document, out);
+                    at.pop();
+                }
+            }
+            index if at.last().is_some_and(|key| TRACK_KEYS.contains(&key.as_str())) => out.extend(index.as_index(TRACKS).and_then(|track| self.renamed(track, at, document))),
+            _ => {}
+        }
+    }
+
+    fn renamed(&self, track: usize, at: &[String], document: &Json) -> Option<String> {
+        let (_, known) = self.lists.iter().find(|(list, _)| *list == ["tracks"])?;
+        let origin = known.get(track).copied().flatten().filter(|origin| *origin != track)?;
+        let owner = [String::from("tracks"), track.to_string()];
+        Some(match path::locate(document, &owner).and_then(called) {
+            Some(name) => format!("{} {track} names {name}, which was tracks/{origin} before those edits", path::joined(at)),
+            None => format!("{} {track} names what was tracks/{origin} before those edits", path::joined(at)),
+        })
     }
 
     fn stray(&self, steps: &[String], gap: bool, document: &Json) -> Option<String> {
@@ -888,7 +925,7 @@ fn edit(host: &dyn Host, args: &Json, steps: Vec<String>, document: &Json, missi
         return arrange::duplicated(document, &steps);
     }
     if operation == "cut" {
-        return arrange::cut(args.get("cut"), document, &steps);
+        return arrange::reclipped(document, |document| arrange::cut(args.get("cut"), document, &steps));
     }
     if operation == "match" {
         return arrange::matched(host, document, &steps);
@@ -899,10 +936,10 @@ fn edit(host: &dyn Host, args: &Json, steps: Vec<String>, document: &Json, missi
     if operation == "join"
         && let Some(Json::Array(clips)) = args.get("join")
     {
-        return arrange::stacked_clips(clips, document, &steps);
+        return arrange::reclipped(document, |document| arrange::stacked_clips(clips, document, &steps));
     }
     if let Some(verb) = arrange::verb(operation) {
-        return arrange::arranged(verb, args, document, &steps);
+        return arrange::reclipped(document, |document| arrange::arranged(verb, args, document, &steps));
     }
     let given = args.get(operation).unwrap_or(&Json::Null);
     let at = if steps.is_empty() { String::from("the document") } else { path::joined(&steps) };

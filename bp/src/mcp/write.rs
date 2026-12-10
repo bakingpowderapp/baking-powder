@@ -1,4 +1,4 @@
-use super::tools::{Host, flag_arg, text_arg};
+use super::tools::{Host, flag_arg, revision_arg, text_arg};
 use super::{arrange, counted, harmony, library, notes, path, presets};
 use crate::arp::Arp;
 use sdk::json::{Json, tidy};
@@ -281,9 +281,8 @@ impl Revisions {
 pub(super) fn written(host: &mut dyn Host, args: &Json) -> Result<String, String> {
     let current = host.document();
     let preview = flag_arg(args, "preview");
-    let stale = match args.get("unchangedSince").filter(|revision| !matches!(revision, Json::Null)) {
+    let stale = match revision_arg(args, "unchangedSince")? {
         Some(revision) => {
-            let revision = revision.as_f64().filter(|revision| *revision >= 0.0 && revision.fract() == 0.0).ok_or("unchangedSince is a revision number, as a read gives it; nothing written")? as u64;
             let then = host.revisions().document_of(revision)?.clone();
             let moved = path::song_changes(&then, &current);
             Some((revision, then, moved))

@@ -54,6 +54,7 @@ const MOST_CHANGES: usize = 64;
 const FINE_PER_BEAT: f64 = 256.0;
 const MOST_FINE: f64 = 65536.0;
 const SAMPLES: usize = 32;
+const EXACT_BELOW: f64 = (1u64 << f64::MANTISSA_DIGITS) as f64;
 
 pub(super) fn text_arg<'a>(args: &'a Json, name: &str) -> Option<&'a str> {
     args.get(name).and_then(Json::as_str).map(str::trim).filter(|text| !text.is_empty())
@@ -61,6 +62,13 @@ pub(super) fn text_arg<'a>(args: &'a Json, name: &str) -> Option<&'a str> {
 
 pub(super) fn flag_arg(args: &Json, name: &str) -> bool {
     args.get(name).and_then(Json::as_bool).unwrap_or(false)
+}
+
+pub(super) fn revision_arg(args: &Json, name: &str) -> Result<Option<u64>, String> {
+    match args.get(name).filter(|value| !matches!(value, Json::Null)) {
+        None => Ok(None),
+        Some(value) => value.as_f64().filter(|revision| (0.0..EXACT_BELOW).contains(revision) && revision.fract() == 0.0).map(|revision| Some(revision as u64)).ok_or_else(|| format!("{name} is a revision number, a whole number as a read gives it")),
+    }
 }
 
 pub fn serve(host: &mut dyn Host, tool: &str, args: &Json) -> Reply {
@@ -79,10 +87,7 @@ pub fn serve(host: &mut dyn Host, tool: &str, args: &Json) -> Reply {
         "import" => imported(host, args),
         "play" => host.play_from(args.get("beat").and_then(Json::as_f64), args.get("untilBeat").and_then(Json::as_f64)),
         "stop" => Ok(host.stop_playing()),
-        "undo" => match args.get("revision").and_then(Json::as_f64) {
-            Some(revision) => write::reverted(host, revision.max(0.0) as u64),
-            None => host.step_back().ok_or_else(|| String::from("Nothing to undo")),
-        },
+        "undo" => undone(host, args),
         "redo" => host.step_forward().ok_or_else(|| String::from("Nothing to redo")),
         LIBRARY => {
             return match browsing(host, args) {
@@ -126,19 +131,24 @@ fn client_name(info: &Json) -> String {
     }
 }
 
+fn undone(host: &mut dyn Host, args: &Json) -> Result<String, String> {
+    match revision_arg(args, "revision")? {
+        Some(revision) => write::reverted(host, revision),
+        None => host.step_back().ok_or_else(|| String::from("Nothing to undo")),
+    }
+}
+
 fn read(host: &mut dyn Host, args: &Json) -> Result<(String, Option<u64>), String> {
     let steps = path::steps(text_arg(args, "path").unwrap_or(""));
-    if let Some(revision) = args.get("since").and_then(Json::as_f64) {
-        return since(host, revision.max(0.0) as u64, &steps).map(|text| (text, None));
+    let asked = revision_arg(args, "revision")?;
+    if let Some(revision) = revision_arg(args, "since")? {
+        return since(host, revision, &steps).map(|text| (text, None));
     }
     if let Some(span) = beats_arg(args, "fromBeat and untilBeat go together, untilBeat after fromBeat; or leave both out")? {
         return sampled(host, &steps, span).map(|text| (text, None));
     }
-    let (mut document, revision) = match args.get("revision").and_then(Json::as_f64) {
-        Some(asked) => {
-            let revision = asked.max(0.0) as u64;
-            (host.revisions().document_of(revision)?.clone(), revision)
-        }
+    let (mut document, revision) = match asked {
+        Some(revision) => (host.revisions().document_of(revision)?.clone(), revision),
         None => {
             let document = host.document();
             let revision = host.revisions().mark(&document);
@@ -770,12 +780,9 @@ pub fn listening(host: &mut dyn Host, args: &Json) -> Result<Listening, String> 
         return Err(String::from("track and return each solo one thing; pass one of them"));
     }
     let spans = spans_arg(args)?;
-    let against = match args.get("against").filter(|revision| !matches!(revision, Json::Null)) {
+    let against = match revision_arg(args, "against")? {
+        Some(revision) => Some((revision, host.revisions().document_of(revision)?.clone())),
         None => None,
-        Some(revision) => {
-            let revision = revision.as_f64().filter(|revision| *revision >= 0.0 && revision.fract() == 0.0).ok_or("against is a revision number")? as u64;
-            Some((revision, host.revisions().document_of(revision)?.clone()))
-        }
     };
     let shelves = host.shelves();
     let (path, difference) = (Sink::of(&shelves, args, "path")?, Sink::of(&shelves, args, "difference")?);

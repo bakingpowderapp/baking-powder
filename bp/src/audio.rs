@@ -551,30 +551,41 @@ pub enum Tail {
 
 #[derive(Clone, Copy)]
 pub(crate) struct Reach {
+    pass: usize,
+    passes: usize,
     song: usize,
     hold: usize,
     most: usize,
 }
 
 impl Reach {
-    pub(crate) fn of(bpm: f64, span: (i32, i32), tail: Tail) -> Option<Reach> {
+    pub(crate) fn of(bpm: f64, span: (i32, i32), tail: Tail, passes: usize) -> Option<Reach> {
         let (start, end) = span;
-        if start < 0 || end <= start {
+        if start < 0 || end <= start || passes == 0 {
             return None;
         }
         let seconds = |seconds: f64| (EXPORT_SAMPLE_RATE * seconds).round() as usize;
-        let song = Transport::through(beats(start), 0, frames_per_beat(EXPORT_SAMPLE_RATE, bpm)).frame_of(beats(end)) as usize;
+        let pass = Transport::through(beats(start), 0, frames_per_beat(EXPORT_SAMPLE_RATE, bpm)).frame_of(beats(end)) as usize;
+        let song = pass.saturating_mul(passes);
         let (hold, longest) = match tail {
             Tail::Cut => (0, 0),
             Tail::Rings => (seconds(EXPORT_TAIL_SECONDS), seconds(EXPORT_LONGEST_TAIL_SECONDS)),
             Tail::Swell => (seconds(EXPORT_SWELL_TAIL_SECONDS), seconds(EXPORT_SWELL_TAIL_SECONDS)),
         };
         let most = song.saturating_add(longest).min(wav::MAX_FRAMES);
-        Some(Reach { song: song.min(most), hold, most })
+        Some(Reach { pass, passes, song: song.min(most), hold, most })
     }
 
     pub(crate) fn expected(self) -> usize {
         self.song.saturating_add(self.hold).min(self.most)
+    }
+
+    pub(crate) fn whole(self) -> bool {
+        self.pass.checked_mul(self.passes) == Some(self.song)
+    }
+
+    fn last_pass(self) -> usize {
+        self.pass.saturating_mul(self.passes - 1)
     }
 }
 
@@ -607,11 +618,15 @@ pub type Export = Job<Vec<u8>>;
 
 impl Export {
     pub fn start(project: &Project, waves: &[Arc<Wave>], known: Analyses, span: (i32, i32), tail: Tail) -> Option<Export> {
-        let expected = Reach::of(project.bpm, span, tail)?.expected();
+        Export::looped(project, waves, known, span, tail, 1, false)
+    }
+
+    pub fn looped(project: &Project, waves: &[Arc<Wave>], known: Analyses, span: (i32, i32), tail: Tail, passes: usize, plain: bool) -> Option<Export> {
+        let expected = Reach::of(project.bpm, span, tail, passes)?.expected();
         let (project, waves) = (project.clone(), waves.to_vec());
         Job::spawn("bp-export", expected, move |counted, watch| {
-            let mut file = Wav::new(expected);
-            render_span(&project, &waves, &known, span, tail, (None, &[]), counted, watch, None, |left, right| file.append(left, right), |_, _| {}, |_| {})?;
+            let mut file = Wav::headed(wav::SAMPLE_RATE, expected, plain);
+            render_span(&project, &waves, &known, span, (tail, passes), (None, &[]), counted, watch, None, |left, right| file.append(left, right), |_, _| {}, |_| {})?;
             Some(file.finish())
         })
     }
@@ -635,6 +650,10 @@ impl<T: Send + 'static> Job<T> {
         self.thread.as_ref().is_none_or(JoinHandle::is_finished)
     }
 
+    pub fn frames(&self) -> usize {
+        self.counted.load(Ordering::Relaxed)
+    }
+
     pub fn cancel(&self) {
         self.watch.stopped.store(true, Ordering::Relaxed);
     }
@@ -644,8 +663,10 @@ impl<T: Send + 'static> Job<T> {
     }
 }
 
-pub(crate) fn render_span(project: &Project, waves: &[Arc<Wave>], known: &Analyses, span: (i32, i32), tail: Tail, (solo, solos): (Option<usize>, &[Option<CoreSolo>]), counted: &AtomicUsize, watch: &Watch, measuring: Option<usize>, mut heard: impl FnMut(&[f32], &[f32]), mut gauged: impl FnMut(&Audio, usize), finished: impl FnOnce(&Audio)) -> Option<()> {
-    let Reach { song, hold, most } = Reach::of(project.bpm, span, tail)?;
+pub(crate) fn render_span(project: &Project, waves: &[Arc<Wave>], known: &Analyses, span: (i32, i32), (tail, passes): (Tail, usize), (solo, solos): (Option<usize>, &[Option<CoreSolo>]), counted: &AtomicUsize, watch: &Watch, measuring: Option<usize>, mut heard: impl FnMut(&[f32], &[f32]), mut gauged: impl FnMut(&Audio, usize), finished: impl FnOnce(&Audio)) -> Option<()> {
+    let reach = Reach::of(project.bpm, span, tail, passes)?;
+    let Reach { song, hold, most, .. } = reach;
+    let (looped, last) = (passes > 1, reach.last_pass());
     let until = match tail {
         Tail::Swell => beats(span.1) + EXPORT_SWELL_TAIL_SECONDS * project.bpm / 60.0,
         Tail::Cut | Tail::Rings => 0.0,
@@ -658,36 +679,51 @@ pub(crate) fn render_span(project: &Project, waves: &[Arc<Wave>], known: &Analys
     audio.sync(project, solo, solos, waves);
     let timing = audio.timing();
     let shifts: Vec<(isize, isize)> = (0..timing.tracks.len()).map(|track| shift(timing, project, track)).collect();
-    let early = shifts.iter().map(|&(_, latest)| latest).fold(0, isize::max).unsigned_abs();
+    let shifted = shifts.iter().any(|&shift| shift != (0, 0));
+    let early = if looped { 0 } else { shifts.iter().map(|&(_, latest)| latest).fold(0, isize::max).unsigned_abs() };
     let output = timing.output;
     let lead = early + output;
+    let plays_on = looped && shifted && tail == Tail::Cut;
     audio.link.send(Message::Metronome { on: false });
     if let Some(bar) = measuring {
         audio.link.send(Message::Measure { song });
         audio.hear(EXPORT_SAMPLE_RATE, bar, project.tracks.len());
     }
-    if shifts.iter().any(|&shift| shift != (0, 0)) {
+    if looped {
+        audio.set_loop(Some((beats(span.0), beats(span.1))));
+        audio.play(beats(span.0));
+    } else if shifted {
         audio.link.send(Message::Export { from: beats(span.0), lead: early, song });
     } else {
         audio.play(beats(span.0));
     }
     let (mut left, mut right) = (vec![0.0; EXPORT_BLOCK], vec![0.0; EXPORT_BLOCK]);
     let (mut rendered, mut done, mut quiet) = (0, 0, 0);
+    let (mut wrapped, mut wraps) = (0, audio.position().wraps);
     while done < most && (done < song || quiet < hold) {
         if watch.stopped() {
             return None;
         }
-        if rendered == early + song {
+        if rendered == early + song && !plays_on {
             audio.stop();
         }
         let n = EXPORT_BLOCK.min(match rendered.checked_sub(early) {
             None => early - rendered,
+            Some(played) if played < last => last - played,
             Some(played) if played < song => song - played,
             Some(played) if played < most => most - played,
             Some(played) => most + output - played,
         });
         renderer.render(&mut left[..n], &mut right[..n]);
         rendered += n;
+        if looped {
+            let now = audio.position().wraps;
+            wrapped += usize::from(now.wrapping_sub(wraps));
+            wraps = now;
+            if wrapped + 1 >= passes {
+                audio.set_loop(None);
+            }
+        }
         let mut at = n.min(lead.saturating_sub(rendered - n));
         while at < n && done < most && (done < song || quiet < hold) {
             let take = (n - at).min(if done < song { song - done } else { most - done });

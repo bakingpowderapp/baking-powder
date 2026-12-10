@@ -7,6 +7,9 @@ const CHANNELS: u16 = 2;
 const BITS_PER_SAMPLE: u16 = 24;
 const BYTES_PER_FRAME: usize = 6;
 const HEADER_BYTES: usize = 68;
+const PLAIN_HEADER_BYTES: usize = 44;
+const EXTENSIBLE_FORMAT_BYTES: u32 = 40;
+const PLAIN_FORMAT_BYTES: u32 = 16;
 const FORMAT_EXTENSIBLE: u16 = 0xFFFE;
 const EXTENSION_BYTES: u16 = 22;
 const FRONT_LEFT_AND_RIGHT: u32 = 0x3;
@@ -18,33 +21,37 @@ pub const MAX_FRAMES: usize = (u32::MAX as usize - (HEADER_BYTES - 8)) / BYTES_P
 
 pub struct Wav {
     bytes: Vec<u8>,
+    header: usize,
 }
 
 impl Wav {
     pub fn new(frames: usize) -> Wav {
-        Wav::at(SAMPLE_RATE, frames)
+        Wav::headed(SAMPLE_RATE, frames, false)
     }
 
-    pub fn at(rate: u32, frames: usize) -> Wav {
-        let mut bytes = Vec::with_capacity(HEADER_BYTES + frames.min(MAX_FRAMES) * BYTES_PER_FRAME);
+    pub fn headed(rate: u32, frames: usize, plain: bool) -> Wav {
+        let header = if plain { PLAIN_HEADER_BYTES } else { HEADER_BYTES };
+        let mut bytes = Vec::with_capacity(header + frames.min(MAX_FRAMES) * BYTES_PER_FRAME);
         bytes.extend_from_slice(b"RIFF");
         bytes.extend_from_slice(&0u32.to_le_bytes());
         bytes.extend_from_slice(b"WAVE");
         bytes.extend_from_slice(b"fmt ");
-        bytes.extend_from_slice(&40u32.to_le_bytes());
-        bytes.extend_from_slice(&FORMAT_EXTENSIBLE.to_le_bytes());
+        bytes.extend_from_slice(&(if plain { PLAIN_FORMAT_BYTES } else { EXTENSIBLE_FORMAT_BYTES }).to_le_bytes());
+        bytes.extend_from_slice(&(if plain { FORMAT_PCM } else { FORMAT_EXTENSIBLE }).to_le_bytes());
         bytes.extend_from_slice(&CHANNELS.to_le_bytes());
         bytes.extend_from_slice(&rate.to_le_bytes());
         bytes.extend_from_slice(&(rate * BYTES_PER_FRAME as u32).to_le_bytes());
         bytes.extend_from_slice(&(BYTES_PER_FRAME as u16).to_le_bytes());
         bytes.extend_from_slice(&BITS_PER_SAMPLE.to_le_bytes());
-        bytes.extend_from_slice(&EXTENSION_BYTES.to_le_bytes());
-        bytes.extend_from_slice(&BITS_PER_SAMPLE.to_le_bytes());
-        bytes.extend_from_slice(&FRONT_LEFT_AND_RIGHT.to_le_bytes());
-        bytes.extend_from_slice(&PCM_GUID);
+        if !plain {
+            bytes.extend_from_slice(&EXTENSION_BYTES.to_le_bytes());
+            bytes.extend_from_slice(&BITS_PER_SAMPLE.to_le_bytes());
+            bytes.extend_from_slice(&FRONT_LEFT_AND_RIGHT.to_le_bytes());
+            bytes.extend_from_slice(&PCM_GUID);
+        }
         bytes.extend_from_slice(b"data");
         bytes.extend_from_slice(&0u32.to_le_bytes());
-        Wav { bytes }
+        Wav { bytes, header }
     }
 
     pub fn append(&mut self, left: &[f32], right: &[f32]) {
@@ -57,9 +64,10 @@ impl Wav {
     }
 
     pub fn finish(mut self) -> Vec<u8> {
-        let data = (self.bytes.len() - HEADER_BYTES) as u32;
-        self.bytes[4..8].copy_from_slice(&(HEADER_BYTES as u32 - 8 + data).to_le_bytes());
-        self.bytes[64..68].copy_from_slice(&data.to_le_bytes());
+        let header = self.header;
+        let data = (self.bytes.len() - header) as u32;
+        self.bytes[4..8].copy_from_slice(&(header as u32 - 8 + data).to_le_bytes());
+        self.bytes[header - 4..header].copy_from_slice(&data.to_le_bytes());
         self.bytes
     }
 }
@@ -290,7 +298,11 @@ impl Wave {
     }
 
     pub fn wav(&self) -> Vec<u8> {
-        let mut file = Wav::at(self.rate.round() as u32, self.frames());
+        self.wav_headed(false)
+    }
+
+    pub fn wav_headed(&self, plain: bool) -> Vec<u8> {
+        let mut file = Wav::headed(self.rate.round() as u32, self.frames(), plain);
         for frame in self.pcm.chunks(self.channels) {
             file.append(&[f32::from(frame[0]) / SCALE_16], &[f32::from(frame[self.channels - 1]) / SCALE_16]);
         }

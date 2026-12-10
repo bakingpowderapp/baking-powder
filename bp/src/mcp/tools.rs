@@ -26,7 +26,7 @@ pub trait Host {
     fn project_path(&self) -> Option<String>;
     fn save(&mut self, path: String) -> String;
     fn save_copy(&mut self, path: String) -> String;
-    fn render(&mut self, path: String, span: Option<(f64, f64)>) -> Result<String, String>;
+    fn render(&mut self, path: String, mixdown: &Mixdown) -> Result<String, String>;
     fn swell(&mut self, clip: Option<(usize, usize)>) -> Result<String, String>;
     fn purge(&mut self) -> Result<String, String>;
     fn export_midi(&mut self, parts: &[(String, Vec<Json>)], bpm: Option<f64>, span: Option<(f64, f64)>, path: String) -> Result<String, String>;
@@ -40,7 +40,7 @@ pub trait Host {
         None
     }
     fn keep(&mut self, _path: String, _text: String) {}
-    fn export_clip(&mut self, track: usize, clip: usize, _span: Option<(f64, f64)>, _path: String) -> Result<String, String> {
+    fn export_clip(&mut self, track: usize, clip: usize, _span: Option<(f64, f64)>, _pcm: bool, _path: String) -> Result<String, String> {
         Err(format!("tracks/{track}/clips/{clip} cannot be written as a wave here"))
     }
 }
@@ -527,21 +527,100 @@ pub fn housed(host: &mut dyn Host, path: &str) -> Result<(), String> {
     Ok(())
 }
 
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub enum Lineup {
+    Every,
+    Only(Vec<usize>),
+    Without(Vec<usize>),
+}
+
+impl Lineup {
+    fn of(args: &Json) -> Result<Lineup, String> {
+        match (tracks_arg(args, "track")?, tracks_arg(args, "exclude")?) {
+            (Some(_), Some(_)) => Err(String::from("track keeps tracks and exclude leaves tracks out; a render takes one of the two")),
+            (Some(kept), None) if !kept.is_empty() => Ok(Lineup::Only(kept)),
+            (None, Some(left)) if !left.is_empty() => Ok(Lineup::Without(left)),
+            _ => Ok(Lineup::Every),
+        }
+    }
+
+    pub fn tracks(&self) -> &[usize] {
+        match self {
+            Lineup::Every => &[],
+            Lineup::Only(tracks) | Lineup::Without(tracks) => tracks,
+        }
+    }
+
+    pub fn kept(&self) -> Option<&[usize]> {
+        match self {
+            Lineup::Only(tracks) => Some(tracks),
+            Lineup::Every | Lineup::Without(_) => None,
+        }
+    }
+
+    pub fn alone(&self) -> Option<usize> {
+        match self.kept() {
+            Some(&[track]) => Some(track),
+            _ => None,
+        }
+    }
+}
+
+pub struct Mixdown {
+    pub span: Option<(f64, f64)>,
+    pub lineup: Lineup,
+    pub repeat: usize,
+    pub pcm: bool,
+}
+
+fn tracks_arg(args: &Json, name: &str) -> Result<Option<Vec<usize>>, String> {
+    let shape = || format!("{name} is a track's index or its path like tracks/3, or a list of them");
+    let track = |value: &Json| match value {
+        Json::String(at) => match path::steps(at.trim()).as_slice() {
+            [tracks, track] if tracks == "tracks" => track.parse::<usize>().ok(),
+            _ => None,
+        },
+        value => value.as_index(usize::MAX),
+    };
+    let mut tracks = match args.get(name) {
+        None | Some(Json::Null) => return Ok(None),
+        Some(Json::Array(items)) => items.iter().map(track).collect::<Option<Vec<usize>>>().ok_or_else(shape)?,
+        Some(one) => vec![track(one).ok_or_else(shape)?],
+    };
+    tracks.sort_unstable();
+    tracks.dedup();
+    Ok(Some(tracks))
+}
+
+fn repeat_arg(args: &Json) -> Result<usize, String> {
+    match args.get("repeat").filter(|repeat| !matches!(repeat, Json::Null)) {
+        None => Ok(1),
+        Some(repeat) => repeat.as_index(usize::MAX).filter(|repeat| *repeat > 0).ok_or_else(|| String::from("repeat is a whole number from 1: how many times the span plays end to end")),
+    }
+}
+
 fn exported(host: &mut dyn Host, args: &Json) -> Result<String, String> {
     let path = shelved(host, args, "path")?.ok_or("path is needed: a new .wav or .mid")?;
     let span = beats_arg(args, "fromBeat and untilBeat go together, untilBeat after fromBeat; or leave both out")?;
     let clip = args.get("clip").filter(|clip| !matches!(clip, Json::Null));
+    let (lineup, repeat, pcm) = (Lineup::of(args)?, repeat_arg(args)?, flag_arg(args, "pcm"));
+    let whole = |rest: &str| if lineup == Lineup::Every && repeat == 1 { Ok(()) } else { Err(format!("track, exclude and repeat shape a .wav of the song; {rest}")) };
     match (browser::kind(&path, false), clip) {
         (Some(Kind::Wave), None) => {
             library::free(&host.shelves(), &path)?;
-            host.render(path, span)
+            host.render(path, &Mixdown { span, lineup, repeat, pcm })
         }
         (Some(Kind::Wave), Some(clip)) => {
+            whole("with clip the .wav holds that one clip alone")?;
             let (track, index) = clip.as_str().and_then(clip_at).ok_or("clip with a .wav path is one audio clip's path like tracks/1/clips/0; a .wav without clip renders the song, and a .mid takes the rest")?;
             library::free(&host.shelves(), &path)?;
-            host.export_clip(track, index, span, path)
+            host.export_clip(track, index, span, pcm, path)
         }
         (Some(Kind::Midi), clip) => {
+            whole("a .mid takes its tracks from clip")?;
+            if pcm {
+                return Err(String::from("pcm picks a .wav's header; a .mid has none"));
+            }
             let parts = parts_given(host, clip)?;
             library::free(&host.shelves(), &path)?;
             host.export_midi(&parts, args.get("bpm").and_then(Json::as_f64), span, path)
@@ -628,7 +707,7 @@ fn clip_name(clip: &Json) -> String {
 
 pub struct Listening {
     pub span: Option<(f64, f64)>,
-    pub track: Option<usize>,
+    pub lineup: Lineup,
     pub alone: Option<usize>,
     pub spans: Vec<(f64, f64)>,
     pub path: Option<String>,
@@ -639,9 +718,9 @@ pub struct Listening {
 
 pub fn listening(host: &mut dyn Host, args: &Json) -> Result<Listening, String> {
     let span = beats_arg(args, "fromBeat and untilBeat go together, untilBeat after fromBeat; or leave both out")?;
-    let track = index_arg(args, "track", usize::MAX, "track is a whole number from 0")?;
+    let lineup = Lineup::of(args)?;
     let alone = index_arg(args, "return", SEND_COUNT, &format!("return is a whole number from 0 to {}", SEND_COUNT - 1))?;
-    if track.is_some() && alone.is_some() {
+    if lineup.kept().is_some() && alone.is_some() {
         return Err(String::from("track and return each solo one thing; pass one of them"));
     }
     let spans = spans_arg(args)?;
@@ -667,7 +746,7 @@ pub fn listening(host: &mut dyn Host, args: &Json) -> Result<Listening, String> 
     }
     let document = host.document();
     let revision = host.revisions().mark(&document);
-    Ok(Listening { span, track, alone, spans, path, difference, against, revision })
+    Ok(Listening { span, lineup, alone, spans, path, difference, against, revision })
 }
 
 fn index_arg(args: &Json, name: &str, most: usize, shape: &str) -> Result<Option<usize>, String> {

@@ -59,7 +59,7 @@ struct Asked {
     ticks: (i32, i32),
     span: (f64, f64),
     bpm: f64,
-    track: Option<usize>,
+    lineup: mcp::Lineup,
     alone: Option<usize>,
     core: Option<CoreSolo>,
     against: Option<u64>,
@@ -184,6 +184,12 @@ impl Agent {
         };
         let landing = self.landing.remove(at);
         landing.call.answer(if written { landing.reply } else { mcp::Reply::refused(format!("{path} could not be written")) });
+    }
+
+    pub(super) fn timed(&mut self, path: &str, frames: usize) {
+        if let Some(landing) = self.landing.iter_mut().find(|landing| landing.call.tool == mcp::EXPORT && landing.path == path) {
+            landing.reply.text.push_str(&format!(", {:.3} s long", frames as f64 / EXPORT_SAMPLE_RATE));
+        }
     }
 
     pub(super) fn rendered(&mut self, result: Result<String, String>) {
@@ -407,7 +413,7 @@ impl App {
         if let Some(hearing) = &self.agent.hearing {
             return call.answer(mcp::Reply::refused(format!("Already listening to beats {} to {}; ask again once it answers", hearing.asked.span.0, hearing.asked.span.1)));
         }
-        let solos: Vec<Option<CoreSolo>> = (0..project.tracks.len()).map(|track| asked.core.filter(|_| asked.track == Some(track))).collect();
+        let solos: Vec<Option<CoreSolo>> = (0..project.tracks.len()).map(|track| asked.core.filter(|_| asked.lineup.alone() == Some(track))).collect();
         match start_listen(&project, against, &self.pool.waves, self.analyses(), asked.ticks, asked.hosts.clone(), (asked.alone, solos), (kept.as_ref().map(|(_, difference)| *difference), preview)) {
             Some(listen) => {
                 if let Some((path, _)) = &kept
@@ -436,12 +442,11 @@ impl App {
         if let Some(index) = spans.iter().position(|(from, until)| until <= from) {
             return Err(format!("spans {index}, beats {} to {}, lies outside beats {} to {}; pass fromBeat and untilBeat around it", asked.spans[index].0, asked.spans[index].1, span.0, span.1));
         }
-        let track = asked.track.unwrap_or_default();
-        let project = soloed(self.project.clone(), asked.track).map_err(|count| format!("There is no tracks/{track}: the song has {}", mcp::counted(count, "track")))?;
+        let project = lined(self.project.clone(), &asked.lineup).map_err(absent)?;
         let against = match &asked.against {
             Some((revision, document)) => {
                 let reference = Project::from_json(document).ok_or_else(|| format!("Revision {revision} would not read as a project"))?;
-                Some(soloed(reference, asked.track).map_err(|count| format!("Revision {revision} has no tracks/{track}: it had {}", mcp::counted(count, "track")))?)
+                Some(lined(reference, &asked.lineup).map_err(|(track, count)| format!("Revision {revision} has no tracks/{track}: it had {}", mcp::counted(count, "track")))?)
             }
             None => None,
         };
@@ -451,7 +456,8 @@ impl App {
             None => None,
             Some(row) => {
                 let row = row.as_index(RACK_ROWS).ok_or("row is a rack row's number, a whole number from 0")?;
-                let at = asked.track.map(|track| format!("tracks/{track}/rack/{row}")).ok_or("row names a Core row of the track given by track; pass track with it")?;
+                let track = asked.lineup.alone().ok_or("row names a Core row of the one track given by track; pass track, one track, with it")?;
+                let at = format!("tracks/{track}/rack/{row}");
                 let cored = |project: &Project| project.tracks[track].rack.get(row).is_some_and(Row::is_core);
                 if !cored(&project) {
                     return Err(format!("{at} is not a Core row; row takes a Core to hear alone"));
@@ -463,13 +469,13 @@ impl App {
             }
         };
         let mut hasher = DefaultHasher::new();
-        (self.project.to_json().write(), start, end, asked.track, asked.alone, core.map(|core| (core.row, core.effects)), revision, self.pool.kept).hash(&mut hasher);
+        (self.project.to_json().write(), start, end, &asked.lineup, asked.alone, core.map(|core| (core.row, core.effects)), revision, self.pool.kept).hash(&mut hasher);
         let heard = audio::heard(&project);
         let scheduled = project.tracks.iter().zip(&heard).map(|(track, heard)| *heard && track.clips.iter().any(|clip| clip.start < end && clip.start + clip.length > start)).collect();
         let (hosts, dynamics) = dynamics_of(&project);
         let names = project.tracks.iter().map(|track| track.name.clone()).collect();
         let kept = asked.path.clone().map(|path| (path, false)).or_else(|| asked.difference.clone().map(|path| (path, true)));
-        Ok((Asked { key: hasher.finish(), revision: asked.revision, ticks: (start, end), span, bpm: project.bpm, track: asked.track, alone: asked.alone, core, against: revision, names, scheduled, hosts, dynamics }, project, against, spans, kept))
+        Ok((Asked { key: hasher.finish(), revision: asked.revision, ticks: (start, end), span, bpm: project.bpm, lineup: asked.lineup.clone(), alone: asked.alone, core, against: revision, names, scheduled, hosts, dynamics }, project, against, spans, kept))
     }
 
     pub(super) fn tick_listen(&mut self) {
@@ -710,16 +716,50 @@ fn folder_name(path: &str) -> String {
     std::path::Path::new(path).file_name().and_then(|name| name.to_str()).map_or_else(|| String::from(path), String::from)
 }
 
-fn soloed(mut project: Project, track: Option<usize>) -> Result<Project, usize> {
-    if let Some(track) = track {
-        if track >= project.tracks.len() {
-            return Err(project.tracks.len());
+fn lined(mut project: Project, lineup: &mcp::Lineup) -> Result<Project, (usize, usize)> {
+    let count = project.tracks.len();
+    if let Some(&track) = lineup.tracks().iter().find(|track| **track >= count) {
+        return Err((track, count));
+    }
+    match lineup {
+        mcp::Lineup::Every => {}
+        mcp::Lineup::Only(kept) => {
+            for (index, each) in project.tracks.iter_mut().enumerate() {
+                each.solo = kept.contains(&index);
+            }
         }
-        for (index, each) in project.tracks.iter_mut().enumerate() {
-            each.solo = index == track;
+        mcp::Lineup::Without(left) => {
+            for &track in left {
+                project.tracks[track].mute = true;
+            }
         }
     }
     Ok(project)
+}
+
+fn absent((track, count): (usize, usize)) -> String {
+    format!("There is no tracks/{track}: the song has {}", mcp::counted(count, "track"))
+}
+
+fn lineup_told(project: &Project, lineup: &mcp::Lineup) -> String {
+    let spoken = |chosen: &dyn Fn(usize) -> bool| -> Vec<String> { project.tracks.iter().enumerate().filter(|(track, _)| chosen(*track)).map(|(track, owner)| String::from(format!("tracks/{track} {}", owner.name).trim_end())).collect() };
+    let listed = |tracks: &[String]| named(&tracks.iter().map(String::as_str).collect::<Vec<&str>>());
+    match lineup {
+        mcp::Lineup::Every => String::new(),
+        mcp::Lineup::Only(_) => {
+            let heard = audio::heard(project);
+            let kept = spoken(&|track| heard[track]);
+            if kept.is_empty() { String::from(", keeping no track, those named being muted in the song") } else { format!(", keeping only {}", listed(&kept)) }
+        }
+        mcp::Lineup::Without(left) => format!(", leaving out {}", listed(&spoken(&|track| left.contains(&track) || project.group_of(track).is_some_and(|group| left.contains(&group))))),
+    }
+}
+
+fn chosen(tracks: &[usize]) -> Json {
+    match tracks {
+        [track] => Json::Number(*track as f64),
+        tracks => Json::Array(tracks.iter().map(|track| Json::Number(*track as f64)).collect()),
+    }
 }
 
 fn dynamics_of(project: &Project) -> (Vec<crate::project::Host>, Vec<Dynamic>) {
@@ -766,8 +806,10 @@ fn report(remembered: &Remembered, spans: &[(f64, f64)], details: bool, wav: Opt
     };
     let bands = |heard: &Heard| heard.bands_db.map_or(Json::Null, |bands| mcp::object(BANDS.iter().zip(bands).map(|((name, _, _), db)| (*name, tenths(db))).collect()));
     let mut fields = vec![("revision", Json::Number(asked.revision as f64)), ("fromBeat", Json::Number(asked.span.0)), ("untilBeat", Json::Number(asked.span.1)), ("seconds", tenths(heard.seconds))];
-    if let Some(track) = asked.track {
-        fields.push(("track", Json::Number(track as f64)));
+    match &asked.lineup {
+        mcp::Lineup::Every => {}
+        mcp::Lineup::Only(kept) => fields.push(("track", chosen(kept))),
+        mcp::Lineup::Without(left) => fields.push(("exclude", chosen(left))),
     }
     if let Some(core) = asked.core {
         fields.push(("row", Json::Number(core.row as f64)));
@@ -836,7 +878,7 @@ fn report(remembered: &Remembered, spans: &[(f64, f64)], details: bool, wav: Opt
         fields.push(("spans", Json::Array(measured.collect())));
     }
     let track_peak = |index: usize| listened.tracks.get(index).and_then(Option::as_ref).map_or(FLOOR_DB, |heard| heard.peak_db);
-    let mix = asked.track.is_none() && asked.alone.is_none();
+    let mix = asked.lineup.kept().is_none() && asked.alone.is_none();
     if mix {
         if details {
             fields.push(("measured", mcp::text("Mix: post-master. Tracks: after their rack and gain, before returns and master. Returns: after their rack and gain, before master.")));
@@ -1042,16 +1084,29 @@ impl Host for App {
         format!("Writing a copy to {path}; the project keeps its own file")
     }
 
-    fn render(&mut self, path: String, span: Option<(f64, f64)>) -> Result<String, String> {
+    fn render(&mut self, path: String, mixdown: &mcp::Mixdown) -> Result<String, String> {
         if self.disk.exporting.is_some() {
             return Err(String::from("An export is rendering already; wait until it lands"));
         }
+        let (span, lineup, passes, plain) = (mixdown.span, &mixdown.lineup, mixdown.repeat, mixdown.pcm);
         let (start, end) = match span {
             Some((from, until)) => (ticks(from.max(0.0)), ticks(until).min(LONGEST_TICKS)),
             None => self.export_span().ok_or("The song is empty with no loop; pass fromBeat and untilBeat")?,
         };
         let tail = if span.is_some_and(|(_, until)| ticks(until) < self.project.end()) || (span.is_none() && self.ruler.range().is_some()) { audio::Tail::Cut } else { audio::Tail::Rings };
-        self.export_between(path.clone(), (start, end), tail);
+        let count = self.project.tracks.len();
+        if let Some(&track) = lineup.tracks().iter().find(|track| **track >= count) {
+            return Err(absent((track, count)));
+        }
+        if passes > 1 && audio::Reach::of(self.project.bpm, (start, end), tail, passes).is_some_and(|reach| !reach.whole()) {
+            return Err(format!("repeat {passes} of beats {} to {} runs past the 4 GB a .wav holds; lower repeat or shorten the span", beats(start), beats(end)));
+        }
+        if self.playing {
+            self.stop();
+        }
+        let project = lined(self.project.clone(), lineup).map_err(absent)?;
+        let length = (end - start).saturating_mul(i32::try_from(passes).unwrap_or(i32::MAX));
+        self.export_with(path.clone(), length, |app| audio::Export::looped(&project, &app.pool.waves, app.analyses(), (start, end), tail, passes, plain));
         if self.disk.exporting.is_none() {
             return Err(String::from("The render would not start"));
         }
@@ -1059,7 +1114,10 @@ impl Host for App {
             self.cancel_export();
             return Err(text);
         }
-        Ok(format!("Rendered beats {} to {} into {path}", beats(start), beats(end)))
+        let times = if passes == 1 { String::from("once") } else { format!("{passes} times end to end") };
+        let (told, header) = (lineup_told(&project, lineup), if plain { ", under a plain PCM header" } else { "" });
+        let into = if told.is_empty() && !plain { " into" } else { ", into" };
+        Ok(format!("Rendered beats {} to {} {times}{told}{header}{into} {path}", beats(start), beats(end)))
     }
 
     fn swell(&mut self, clip: Option<(usize, usize)>) -> Result<String, String> {
@@ -1153,7 +1211,7 @@ impl Host for App {
         App::heard_until(self, clip)
     }
 
-    fn export_clip(&mut self, track: usize, index: usize, span: Option<(f64, f64)>, path: String) -> Result<String, String> {
+    fn export_clip(&mut self, track: usize, index: usize, span: Option<(f64, f64)>, plain: bool, path: String) -> Result<String, String> {
         let at = format!("tracks/{track}/clips/{index}");
         let clip = self.project.tracks.get(track).and_then(|owner| owner.clips.get(index)).cloned().ok_or_else(|| format!("No clip at {at}"))?;
         if clip.file.is_none() {
@@ -1167,8 +1225,9 @@ impl Host for App {
         mcp::housed(self, &path)?;
         let seconds = wave.seconds();
         let fitted = if lowered > 0.0 { format!(", lowered {lowered:.1} dB to stay under full scale") } else { String::new() };
-        self.requests.push(Request::Exported { path: path.clone(), bytes: wave.wav() });
-        Ok(format!("Wrote {at} as heard, beats {} to {}, {seconds:.3} s{fitted}, into {path}", beats(start), beats(end)))
+        let header = if plain { ", under a plain PCM header" } else { "" };
+        self.requests.push(Request::Exported { path: path.clone(), bytes: wave.wav_headed(plain) });
+        Ok(format!("Wrote {at} as heard, beats {} to {}, {seconds:.3} s{fitted}{header}, into {path}", beats(start), beats(end)))
     }
 }
 
@@ -1260,7 +1319,7 @@ impl Nulled {
 }
 
 fn start_listen(project: &Project, against: Option<Project>, waves: &[Arc<Wave>], known: audio::Analyses, span: (i32, i32), hosts: Vec<crate::project::Host>, (alone, solos): (Option<usize>, Vec<Option<CoreSolo>>), (keep, preview): (Option<bool>, bool)) -> Option<Listen> {
-    let expected = audio::Reach::of(project.bpm, span, Tail::Cut)?.expected();
+    let expected = audio::Reach::of(project.bpm, span, Tail::Cut, 1)?.expected();
     let bar = (frames_per_beat(EXPORT_SAMPLE_RATE, project.bpm) * f64::from(BEATS_PER_BAR)).round() as usize;
     let hop = ((EXPORT_SAMPLE_RATE * HOP_SECONDS).round() as usize).max(1);
     let (project, waves) = (project.clone(), waves.to_vec());
@@ -1272,7 +1331,7 @@ fn start_listen(project: &Project, against: Option<Project>, waves: &[Arc<Wave>]
                     left.extend_from_slice(l);
                     right.extend_from_slice(r);
                 };
-                render_span(reference, &waves, &known, span, Tail::Cut, (alone, &solos), &AtomicUsize::new(0), watch, None, held, |_, _| {}, |_| {})?;
+                render_span(reference, &waves, &known, span, (Tail::Cut, 1), (alone, &solos), &AtomicUsize::new(0), watch, None, held, |_, _| {}, |_| {})?;
                 Some(Nulled { ear: Ear::sparse(EXPORT_SAMPLE_RATE, bar), left, right, at: 0 })
             }
             None => None,
@@ -1299,7 +1358,7 @@ fn start_listen(project: &Project, against: Option<Project>, waves: &[Arc<Wave>]
                 current.iter_mut().for_each(|rows| *rows = [0.0; RACK_ROWS]);
             }
         };
-        render_span(&project, &waves, &known, span, Tail::Cut, (alone, &solos), counted, watch, Some(bar), hear, gauged, |audio| {
+        render_span(&project, &waves, &known, span, (Tail::Cut, 1), (alone, &solos), counted, watch, Some(bar), hear, gauged, |audio| {
             over = audio.master_peak();
             tracks = audio.heard_tracks();
             returns = audio.heard_returns();

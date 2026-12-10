@@ -964,12 +964,16 @@ impl App {
     }
 
     pub(super) fn export_between(&mut self, path: String, span: (i32, i32), tail: audio::Tail) {
+        self.export_with(path, span.1 - span.0, |app| audio::Export::start(&app.project, &app.pool.waves, app.analyses(), span, tail));
+    }
+
+    pub(super) fn export_with(&mut self, path: String, length: i32, start: impl FnOnce(&App) -> Option<audio::Export>) {
         if self.playing {
             self.stop();
         }
         let name = stem_of(&path);
-        match audio::Export::start(&self.project, &self.pool.waves, self.analyses(), span, tail) {
-            Some(export) => self.disk.exporting = Some(Exporting { rendering: Rendering::Sound(Bound::File(path), export), name, title: format!("{EXPORTING} · {}", spanned(span.1 - span.0).to_uppercase()), age: 0.0 }),
+        match start(self) {
+            Some(export) => self.disk.exporting = Some(Exporting { rendering: Rendering::Sound(Bound::File(path), export), name, title: format!("{EXPORTING} · {}", spanned(length).to_uppercase()), age: 0.0 }),
             None => self.exported(path, false),
         }
     }
@@ -1178,7 +1182,10 @@ impl App {
                     let bytes = export.take();
                     match bound {
                         Bound::File(path) => match bytes {
-                            Some(bytes) => self.requests.push(Request::Exported { path, bytes }),
+                            Some(bytes) => {
+                                self.agent.timed(&path, export.frames());
+                                self.requests.push(Request::Exported { path, bytes });
+                            }
                             None => self.exported(path, false),
                         },
                         Bound::Track { at, joins, start, length } => self.land_bounce(exporting.name, at, joins, start, length, bytes),

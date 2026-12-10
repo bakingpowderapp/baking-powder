@@ -22,7 +22,7 @@ mod write;
 pub(crate) use aim::sampled;
 pub(crate) use arrange::counted;
 pub use library::{Shelf, whole};
-pub use tools::{Host, Listening, browsing, housed, listening, serve};
+pub use tools::{Host, Lineup, Listening, Mixdown, browsing, housed, listening, serve};
 pub use write::{Revisions, Shift};
 
 pub const DEFAULT_PORT: u16 = 9393;

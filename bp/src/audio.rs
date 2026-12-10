@@ -1,6 +1,6 @@
 use crate::arp::{Articulation, Join, MidiRow, Runner, Sink, Transport};
 use coresynth::Core;
-use sdk::dsp::ears::{Ear, Heard};
+use sdk::dsp::ears::{Ear, Heard, Interpolator};
 use sdk::dsp::finite;
 use crate::project::warp::{self, Beats, Warped};
 use fx::{Beat, Clock, Effect, params::FREAK_BANDS};
@@ -159,6 +159,7 @@ struct Meters {
     sends: [Meter; SEND_COUNT],
     send_ears: [Mutex<Option<Ear>>; SEND_COUNT],
     master: Meter,
+    between: Meter,
     track_gauges: Vec<Gauges>,
     send_gauges: [Gauges; SEND_COUNT],
     master_gauges: Gauges,
@@ -674,6 +675,7 @@ pub(crate) fn render_span(project: &Project, waves: &[Arc<Wave>], known: &Analys
     let seer = Seer::Inline { seen: (beats(span.0), until), watch: watch.clone(), known: known.clone() };
     let (mut audio, mut renderer) = Audio::open(EXPORT_SAMPLE_RATE, EXPORT_BLOCK, seer);
     renderer.patient();
+    renderer.interpolate();
     renderer.start_workers(std::thread::available_parallelism().map_or(0, |cores| cores.get().saturating_sub(EXPORT_SPARED_CORES)), || None);
     audio.adopt(known);
     audio.sync(project, solo, solos, waves);

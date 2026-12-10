@@ -218,6 +218,11 @@ impl Audio {
         left.max(right)
     }
 
+    pub(crate) fn master_peaks(&self) -> (f32, f32) {
+        let peak = self.master_peak();
+        (peak, peak.max(self.meters.between.take().0))
+    }
+
     pub fn gauge(&self, host: Host, index: usize) -> f32 {
         self.watched(host).map_or(0.0, |watched| watched.gauge(index))
     }

@@ -103,15 +103,21 @@ pub fn hop_of(seconds: f64) -> usize {
     (seconds / HOP_SECONDS).round().max(0.0) as usize
 }
 
-struct Interpolator {
+pub struct Interpolator {
     phases: [[f64; TAPS]; OVERSAMPLE - 1],
     history: [[f64; TAPS]; 2],
     at: usize,
     peak: f64,
 }
 
+impl Default for Interpolator {
+    fn default() -> Interpolator {
+        Interpolator::new()
+    }
+}
+
 impl Interpolator {
-    fn new() -> Interpolator {
+    pub fn new() -> Interpolator {
         let half = (TAPS / 2) as f64;
         let phases = std::array::from_fn(|phase| {
             let offset = (phase + 1) as f64 / OVERSAMPLE as f64;
@@ -132,7 +138,11 @@ impl Interpolator {
         Interpolator { phases, history: [[0.0; TAPS]; 2], at: 0, peak: 0.0 }
     }
 
-    fn push(&mut self, left: f64, right: f64) {
+    pub fn peak(&self) -> f64 {
+        self.peak
+    }
+
+    pub fn push(&mut self, left: f64, right: f64) {
         self.history[0][self.at] = left;
         self.history[1][self.at] = right;
         self.at = (self.at + 1) % TAPS;

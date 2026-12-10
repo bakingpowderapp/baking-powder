@@ -1441,9 +1441,9 @@ fn start_staging(project: &Project, document: Json, waves: &[Arc<Wave>], known: 
         let mut levels = Vec::new();
         let mut trial = Some((0.0, project));
         while let Some((lowered, project)) = trial.take() {
-            let mut peak = 0.0;
-            render_span(&project, &waves, &known, span, (Tail::Cut, 1), (None, &[]), counted, watch, None, |_, _| {}, |_, _| {}, |audio| peak = audio.master_peak())?;
-            levels.push((lowered, amplitude_db(peak)));
+            let mut peaks = (0.0, 0.0);
+            render_span(&project, &waves, &known, span, (Tail::Cut, 1), (None, &[]), counted, watch, None, |_, _| {}, |_, _| {}, |audio| peaks = audio.master_peaks())?;
+            levels.push(mcp::Level { lowered, peak: amplitude_db(peaks.0), between: amplitude_db(peaks.1) });
             trial = mcp::next_lowering(&levels, ceiling).and_then(|next| Some((next, mcp::lowered(&document, next)?)));
         }
         Some(levels)

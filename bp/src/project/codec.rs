@@ -550,7 +550,7 @@ fn lfos_from_json(json: Option<&Json>, rows: Landing) -> Vec<LaneLfo> {
     one_per_aim(json.and_then(Json::as_array).unwrap_or(&[]).iter().filter_map(|lfo| lfo_from_json(lfo, rows)))
 }
 
-fn lfo_from_json(json: &Json, rows: Landing) -> Option<LaneLfo> {
+pub(crate) fn lfo_from_json(json: &Json, rows: Landing) -> Option<LaneLfo> {
     let (aim, units) = aim_from_json(json, rows)?;
     let amount = json.get("amount").and_then(Json::as_f64)?.clamp(0.0, 1.0);
     if amount <= 0.0 {
@@ -757,7 +757,7 @@ fn curves_from_json(json: Option<&Json>, rows: Landing) -> Vec<Curve> {
     one_per_lane(json.and_then(Json::as_array).unwrap_or(&[]).iter().filter_map(|curve| curve_from_json(curve, rows)))
 }
 
-fn curve_from_json(json: &Json, rows: Landing) -> Option<Curve> {
+pub(crate) fn curve_from_json(json: &Json, rows: Landing) -> Option<Curve> {
     let (aim, units) = aim_from_json(json, rows)?;
     let lfo = match json.get("lfoParam") {
         None => None,

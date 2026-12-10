@@ -196,6 +196,7 @@ impl Audio {
             sends: std::array::from_fn(|_| Meter::new()),
             send_ears: std::array::from_fn(|_| Mutex::new(None)),
             master: Meter::new(),
+            between: Meter::new(),
             track_gauges: (0..TRACKS).map(|_| gauges()).collect(),
             send_gauges: std::array::from_fn(|_| gauges()),
             master_gauges: gauges(),

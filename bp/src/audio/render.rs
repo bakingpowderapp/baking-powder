@@ -257,6 +257,7 @@ pub struct Renderer {
     measuring: Option<usize>,
     measured: Option<(i64, i64)>,
     printing: Option<Vec<Vec<Printer>>>,
+    between: Option<Interpolator>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -393,6 +394,7 @@ impl Renderer {
             measuring: None,
             measured: None,
             printing: None,
+            between: None,
         }
     }
 }
@@ -417,6 +419,10 @@ impl Renderer {
 
     pub fn patient(&mut self) {
         self.patience = PATIENT;
+    }
+
+    pub(super) fn interpolate(&mut self) {
+        self.between = Some(Interpolator::new());
     }
 
     pub(super) fn print(&mut self) {
@@ -801,12 +807,18 @@ impl Renderer {
             let (a, b) = (finite(out_l[i] * gain), finite(out_r[i] * gain));
             peak_l = peak_l.max(a.abs());
             peak_r = peak_r.max(b.abs());
+            if let Some(between) = &mut self.between {
+                between.push(f64::from(a), f64::from(b));
+            }
             out_l[i] = a.clamp(-1.0, 1.0);
             out_r[i] = b.clamp(-1.0, 1.0);
         }
         self.splice = splice.advanced(n);
         self.master.advance(n);
         self.meters.master.raise(peak_l, peak_r);
+        if let Some(between) = &self.between {
+            self.meters.between.raise(between.peak() as f32, 0.0);
+        }
         if let Some(tap) = tap_for(&self.meters, &d.targets, Host::Master.output()) {
             tap.write(&out_l[..n], &out_r[..n]);
         }

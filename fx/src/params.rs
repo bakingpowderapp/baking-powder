@@ -133,6 +133,21 @@ impl Params {
         }
     }
 
+    fn reacts(&self, steady: bool) -> Reacts {
+        let input = |input: bool| Reacts { input, signal: false };
+        match self {
+            Params::Compressor(_) | Params::Freak(_) | Params::Transient(_) => input(true),
+            Params::Delay(p) => input(!steady || p.mode != DelayMode::Clean || p.ducking != 0.0 || p.following() || p.input_drive > 0.0 || p.wet_drive > 0.0 || p.loop_soft || p.feedback_ceiling > Delay::FEEDBACK_CEILING || p.filters().iter().any(Filter::rings)),
+            Params::Reverb(p) => input(!steady || p.ducking != 0.0 || p.shimmer > 0.0),
+            Params::Motion(p) => input(!steady || p.bands[..p.count()].iter().any(motion::MotionBand::reacts)),
+            Params::Utility(p) => input(p.limit),
+            Params::Gate(p) => Reacts { input: !p.signalled(), signal: p.signalled() },
+            Params::Sidechain(p) => Reacts { input: false, signal: p.signal.track().is_some() },
+            Params::Space(p) => Reacts { input: p.signal.track().is_some(), signal: p.signal.track().is_some() },
+            Params::Eq(_) | Params::VolumeLfo(_) | Params::Repeat(_) | Params::Suppressor(_) | Params::Time(_) => Reacts::NEVER,
+        }
+    }
+
     pub(crate) fn filtered(&self) -> Option<&dyn Filtered> {
         match self {
             Params::Delay(p) => Some(p),
@@ -200,6 +215,16 @@ fn crossovers<const N: usize>(json: Option<&Json>, default: [f64; N], floor: f64
 pub const RATE_MIN_HZ: f64 = 0.05;
 pub const RATE_MAX_HZ: f64 = 32.0;
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Reacts {
+    pub input: bool,
+    pub signal: bool,
+}
+
+impl Reacts {
+    pub const NEVER: Reacts = Reacts { input: false, signal: false };
+}
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Slot {
     pub wet: f64,
@@ -259,6 +284,10 @@ impl Slot {
 
     pub fn forward(&self) -> Slot {
         Slot { wet: 1.0, bypass: false, ..self.blended(1.0, 0.0) }
+    }
+
+    pub fn reacts(&self, steady: bool) -> Reacts {
+        if self.bypass { Reacts::NEVER } else { self.params.reacts(steady) }
     }
 
     pub fn wiring(&self) -> Option<(Option<usize>, bool)> {

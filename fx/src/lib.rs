@@ -29,7 +29,7 @@ use sdk::schema::Fields;
 use sdk::division::Division;
 use sdk::json::Json;
 use sdk::param::{self, Knob, Patch};
-pub use params::Slot;
+pub use params::{Reacts, Slot};
 pub use picture::Picture;
 pub use face::Readings;
 pub use sidechain::{Heard, duck};

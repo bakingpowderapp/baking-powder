@@ -20,6 +20,16 @@ impl MotionBand {
         self.mode != MotionMode::None
     }
 
+    pub fn reacts(&self) -> bool {
+        self.on
+            && match self.mode {
+                MotionMode::None => false,
+                MotionMode::Chorus => self.chorus.mode == ChorusMode::Vintage,
+                MotionMode::Flanger => matches!(self.flanger.mode, FlangerMode::Vintage | FlangerMode::Tape),
+                MotionMode::Phaser => true,
+            }
+    }
+
     pub fn engaged(&self) -> bool {
         self.mute || self.solo || (self.on && (self.modulating() || self.input_db != 0.0 || self.output_db != 0.0))
     }

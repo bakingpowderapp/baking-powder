@@ -701,13 +701,19 @@ pub(super) fn tracked(track: &Json, document: &Json, steps: &[String]) -> Result
     let rows = track.get("rack").and_then(Json::as_array).map_or(&[][..], |rows| rows);
     let renumbered = sources(&project).into_iter().chain(placed.follows).chain(rows.iter().filter_map(raw_source)).filter(|source| *source >= at).count();
     project.add_track(at, placed);
-    if let Some(inside) = track.get("inGroup").and_then(Json::as_bool) {
+    let chosen = track.get("inGroup").and_then(Json::as_bool);
+    if let Some(inside) = chosen {
         project.tracks[at].inside = inside && !project.tracks[at].group;
     }
+    let joined = project.group_of(at).filter(|_| chosen.is_none()).map_or(String::new(), |group| {
+        let among = project.tracks.get(at + 1).is_some_and(|below| below.inside);
+        let leaving = if among { format!(", among its members: false written at tracks/{at}/inGroup moves it below them") } else { format!(": inGroup false in the inserted object keeps it out, and false written at tracks/{at}/inGroup takes it out now") };
+        format!("; without inGroup it joined the group {} at tracks/{group}{leaving}", project.tracks[group].name)
+    });
     let name = track.get("name").and_then(Json::as_str).map(str::trim).filter(|name| !name.is_empty()).map_or(String::new(), |name| format!(" {name}"));
     let said = listed([tally(tracks.len() - at, "track", " below it moved down one"), tally(renumbered, "track reference", " renumbered, sourceTrack and follows")], "nothing else moved");
     let marks = marks_of(document);
-    let mut out = edits(&project, document, Scope::Whole, marks, marks, &format!("Inserted{name} at tracks/{at}: {said}"))?;
+    let mut out = edits(&project, document, Scope::Whole, marks, marks, &format!("Inserted{name} at tracks/{at}: {said}{joined}"))?;
     let later = |source: usize| if source >= at { source + 1 } else { source };
     if let (Json::Object(fields), Some(edit)) = (track, out.first_mut())
         && let Json::Array(list) = &mut edit.sent

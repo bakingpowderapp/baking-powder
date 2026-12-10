@@ -21,7 +21,6 @@ const HEARD_LUFS: f64 = -70.0;
 const MOST_HITS: usize = 32;
 const MOST_RANGES: usize = 16;
 const REPLACED: &str = "The project was replaced in the app while this call waited; read it again before editing";
-const NEVER_SAVED: &str = "never saved";
 const MOST_PROMPTS: usize = 8;
 const PROMPTS_READ: &str = "read at folderPrompt lists each ask with its state: waiting, open, picked or cancelled";
 
@@ -691,8 +690,8 @@ impl App {
     }
 
     pub(super) fn session_manual(fields: &mut Fields) {
-        fields.push("projectPath", Json::from(format!("absolute path of the open project's file, or {NEVER_SAVED} while it has none; read only, and save with path sets it")));
-        fields.push("projectName", Json::from(format!("that file's name without its folder or .json, or {NEVER_SAVED}; read only")));
+        fields.push("projectPath", Json::from("absolute path of the open project's file, or null while it has never been saved; read only, and save with path sets it"));
+        fields.push("projectName", Json::from("that file's name without its folder or .json, or null while it has never been saved; read only"));
         fields.push("build",Json::from("debug when the app is a debug build; read only, left out for release"));
         fields.push("playing", Json::from("true or false, default false: the transport is running; read only"));
         fields.push("endBeat", Json::from("number: the beat where the last clip ends; read only, left out when empty"));
@@ -1124,8 +1123,8 @@ impl Host for App {
     fn document(&self) -> Json {
         let mut session = Fields::new();
         let file = self.disk.path.as_deref();
-        session.push("projectPath", Json::from(file.unwrap_or(NEVER_SAVED)));
-        session.push("projectName", Json::String(file.map_or_else(|| String::from(NEVER_SAVED), stem_of)));
+        session.push("projectPath", file.map_or(Json::Null, Json::from));
+        session.push("projectName", file.map_or(Json::Null, |file| Json::String(stem_of(file))));
         session.list("folders", self.browser.folders().into_iter().map(Json::String).collect());
         session.list("folderPrompt", self.agent.prompted.iter().map(Prompted::to_json).collect());
         self.session_fields(&mut session);

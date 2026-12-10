@@ -54,11 +54,12 @@ pub struct Held {
 pub struct Fetch {
     pub url: String,
     pub bytes: usize,
+    name: String,
 }
 
 impl Fetch {
-    pub fn told(&self, wanted: &str) -> String {
-        format!("held in the app, {} bytes: curl -o {} {} saves it, a plain GET of that URL, which works until newer held files displace it, {MOST_HELD} staying and {} GB in all", self.bytes, quoted(wanted), quoted(&self.url), MOST_HELD_BYTES / GIGABYTE)
+    pub fn told(&self) -> String {
+        format!("held in the app, {} bytes: curl -o {} {} saves it, a plain GET of that URL, which works until newer held files displace it, {MOST_HELD} staying and {} GB in all", self.bytes, quoted(&self.name), quoted(&self.url), MOST_HELD_BYTES / GIGABYTE)
     }
 }
 
@@ -70,21 +71,25 @@ impl Held {
         if !dropped.is_empty() {
             fields.push(("dropped", Json::Array(dropped.iter().map(|gone| Json::String(gone.id.clone())).collect())));
         }
-        fields.push(("next", Json::String(format!("import with upload {id} imports it and releases it; until then it is held in memory, {MOST_HELD} uploads at most and {} GB in all, the oldest dropped", MOST_HELD_BYTES / GIGABYTE))));
+        fields.push(("next", Json::String(format!("import with upload {id}, or a write with it as a clip's wave.upload, imports it and releases it; until then it is held in memory, {MOST_HELD} uploads at most and {} GB in all, the oldest dropped", MOST_HELD_BYTES / GIGABYTE))));
         object(fields)
+    }
+
+    pub fn waiting(&self, handle: &str) -> Result<(), String> {
+        open(&self.uploads).find(handle).map(|_| ()).ok_or_else(|| gone(handle))
     }
 
     pub fn uploaded(&self, handle: &str) -> Result<(String, Arc<Vec<u8>>), String> {
         let mut uploads = open(&self.uploads);
         let found = uploads.find(handle).and_then(|at| uploads.kept.remove(at));
-        found.map(|kept| (kept.name, kept.bytes)).ok_or_else(|| format!("No upload is held as {handle}: an upload stays in memory until it is imported once, {MOST_HELD} held at most and {} GB in all, the oldest dropped, and none outlives the app or its server; send the file again", MOST_HELD_BYTES / GIGABYTE))
+        found.map(|kept| (kept.name, kept.bytes)).ok_or_else(|| gone(handle))
     }
 
     pub fn export(&self, base: &str, name: &str, bytes: Vec<u8>) -> Fetch {
         let size = bytes.len();
         let (id, dropped) = open(&self.exports).push(String::from(name), bytes);
         drop(dropped);
-        Fetch { url: format!("{base}{FETCH}/{id}/{}", spelled(name)), bytes: size }
+        Fetch { url: format!("{base}{FETCH}/{id}/{}", spelled(name)), bytes: size, name: String::from(name) }
     }
 
     pub(super) fn fetch(&self, id: &str) -> Result<(String, Arc<Vec<u8>>), String> {
@@ -99,9 +104,14 @@ impl Held {
     }
 }
 
+fn gone(handle: &str) -> String {
+    format!("No upload is held as {handle}: an upload stays in memory until an import or a write takes it once, {MOST_HELD} held at most and {} GB in all, the oldest dropped, and none outlives the app or its server; send the file again", MOST_HELD_BYTES / GIGABYTE)
+}
+
 pub(super) fn named(asked: &str) -> Option<String> {
-    let name = asked.trim().rsplit('/').next().unwrap_or_default();
-    (!name.is_empty() && !name.starts_with('.') && !name.chars().any(char::is_control)).then(|| String::from(name))
+    let last: String = asked.rsplit(['/', '\\']).next().unwrap_or_default().chars().filter(|letter| !letter.is_control()).collect();
+    let name = last.trim();
+    (!name.is_empty() && !name.starts_with('.')).then(|| String::from(name))
 }
 
 pub(super) fn recipe(base: &str, path: &str) -> String {

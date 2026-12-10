@@ -14,6 +14,7 @@ pub trait Host {
     fn connected(&mut self, client: String);
     fn import(&mut self, path: &str) -> Result<Json, String>;
     fn import_upload(&mut self, handle: &str) -> Result<(String, Json), String>;
+    fn upload_waiting(&self, handle: &str) -> Result<(), String>;
     fn base(&self) -> String;
     fn play_from(&mut self, beat: Option<f64>, until: Option<f64>) -> Result<String, String>;
     fn stop_playing(&mut self) -> String;
@@ -256,7 +257,7 @@ fn since(host: &mut dyn Host, revision: u64, steps: &[String]) -> Result<String,
 
 pub(super) fn import(host: &mut dyn Host, path: &str) -> Result<Json, String> {
     let path = library::whole(&host.shelves(), path)?;
-    library::wave_in(&host.shelves(), &path, &host.base())?;
+    library::wave_in(&host.shelves(), &path, &host.base(), library::BY_IMPORT)?;
     host.import(&path)
 }
 
@@ -583,7 +584,7 @@ pub struct Mixdown {
 #[derive(Clone)]
 pub enum Sink {
     File(String),
-    Held { name: String, wanted: String },
+    Held { name: String },
 }
 
 impl Sink {
@@ -595,14 +596,13 @@ impl Sink {
             return library::whole(shelves, asked).map(|path| Some(Sink::File(path)));
         }
         let name = hold::named(asked).ok_or_else(|| format!("{asked} names no file; with fetch true, {key} gives the file's name, as loop.wav"))?;
-        let wanted = if std::path::Path::new(asked).is_absolute() { String::from(asked) } else { name.clone() };
-        Ok(Some(Sink::Held { name, wanted }))
+        Ok(Some(Sink::Held { name }))
     }
 
     pub fn key(&self) -> &str {
         match self {
             Sink::File(path) => path,
-            Sink::Held { name, .. } => name,
+            Sink::Held { name } => name,
         }
     }
 

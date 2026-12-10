@@ -15,6 +15,7 @@ const STRAYED: &str = "Paths read in the numbering earlier edits left:";
 const LABELS: [&str; 3] = ["name", "kind", "param"];
 const VALUE: &str = "value";
 const IMPORTING: &str = "importing ";
+const UPLOADED: &str = "importing upload ";
 const OPERATIONS: [&str; 18] = [VALUE, "scale", "transpose", "fit", "insert", "remove", "copy", "cut", "join", "duplicate", "move", "match", "flatten", "quantize", "double", "halve", "reverse", "chords"];
 
 #[derive(Default)]
@@ -30,6 +31,12 @@ struct Revision {
 }
 
 type Sounded = (i32, i32, Note);
+
+struct Sound {
+    asked: String,
+    held: String,
+    upload: bool,
+}
 
 pub(super) struct Edit {
     pub(super) steps: Vec<String>,
@@ -267,7 +274,7 @@ pub(super) fn written(host: &mut dyn Host, args: &Json) -> Result<String, String
             again.push((sounds.rewritten.len() > rewritten).then_some(steps));
             sounds.rewritten[rewritten..].iter().for_each(|owner| numbering.forget(owner));
             notes::patterned(&mut edit.sent, &edit.steps, &next, &mut patterns)?;
-            pending((&shelves, &base), &mut edit.sent, edit.steps.last().is_some_and(|step| step == "wave"), preview, &mut waves)?;
+            pending(&*host, (&shelves, &base), &mut edit.sent, edit.steps.last().is_some_and(|step| step == "wave"), preview, &mut waves)?;
             if !edit.steps.is_empty() {
                 path::opened(&mut next, &edit.steps, &manual);
                 numbering.follow(&edit, &next);
@@ -546,31 +553,41 @@ fn shown(value: Option<&Json>) -> String {
     }
 }
 
-fn pending(reach: (&[library::Shelf], &str), json: &mut Json, wave: bool, preview: bool, out: &mut Vec<(String, String)>) -> Result<(), String> {
+fn pending(host: &dyn Host, reach: (&[library::Shelf], &str), json: &mut Json, wave: bool, preview: bool, out: &mut Vec<Sound>) -> Result<(), String> {
     match json {
         Json::Object(fields) if wave => {
-            let Some(file) = fields.iter().find(|(key, _)| key == "path").and_then(|(_, value)| value.as_str()).map(String::from) else {
-                return Ok(());
+            let given = |key: &str| fields.iter().find(|(known, _)| known == key).and_then(|(_, value)| value.as_str()).map(String::from);
+            let (asked, upload) = match (given("path"), given("upload")) {
+                (None, None) => return Ok(()),
+                (Some(_), Some(_)) => return Err(String::from("A wave's path names a .wav in a browser folder and its upload a file sent to /upload; a wave takes one of the two")),
+                (Some(path), None) => (path, false),
+                (None, Some(handle)) => (String::from(handle.trim()), true),
             };
             if preview {
-                return Err(String::from("preview does not import waves; import first or write without preview"));
+                return Err(String::from(if upload { "preview does not import waves, and the upload stays held; import it first or write without preview" } else { "preview does not import waves; import first or write without preview" }));
             }
-            let path = library::whole(reach.0, &file)?;
-            library::wave_in(reach.0, &path, reach.1)?;
-            fields.retain(|(key, _)| key != "path" && key != "name");
-            fields.insert(0, (String::from("name"), Json::String(format!("{IMPORTING}{path}"))));
-            if !out.iter().any(|(known, _)| *known == file) {
-                out.push((file, path));
+            let held = if upload {
+                host.upload_waiting(&asked)?;
+                format!("{UPLOADED}{asked}")
+            } else {
+                let path = library::whole(reach.0, &asked)?;
+                library::wave_in(reach.0, &path, reach.1, library::BY_WRITE)?;
+                format!("{IMPORTING}{path}")
+            };
+            fields.retain(|(key, _)| key != "path" && key != "upload" && key != "name");
+            fields.insert(0, (String::from("name"), Json::String(held.clone())));
+            if !out.iter().any(|known| known.held == held) {
+                out.push(Sound { asked, held, upload });
             }
         }
         Json::Object(fields) => {
             for (key, value) in fields.iter_mut() {
-                pending(reach, value, key == "wave", preview, out)?;
+                pending(host, reach, value, key == "wave", preview, out)?;
             }
         }
         Json::Array(items) => {
             for item in items {
-                pending(reach, item, false, preview, out)?;
+                pending(host, reach, item, false, preview, out)?;
             }
         }
         _ => {}
@@ -578,13 +595,18 @@ fn pending(reach: (&[library::Shelf], &str), json: &mut Json, wave: bool, previe
     Ok(())
 }
 
-fn imported(host: &mut dyn Host, next: &mut Json, waves: &[(String, String)]) -> Result<Vec<String>, String> {
-    let mut lines = Vec::new();
-    for (file, path) in waves {
-        let found = import(host, file)?;
+fn imported(host: &mut dyn Host, next: &mut Json, sounds: &[Sound]) -> Result<Vec<String>, String> {
+    let (mut lines, mut released) = (Vec::new(), Vec::new());
+    for sound in sounds.iter().filter(|sound| !sound.upload).chain(sounds.iter().filter(|sound| sound.upload)) {
+        let read = if sound.upload { host.import_upload(&sound.asked).map(|(file, found)| (format!("upload {} of {file}", sound.asked), found)) } else { import(host, &sound.asked).map(|found| (sound.asked.clone(), found)) };
+        let (from, found) = read.map_err(|refusal| if released.is_empty() { refusal } else { format!("{refusal}. Nothing written; already imported and released, for a write by wave.name: {}", released.join("; ")) })?;
         let name = found.get("name").cloned().unwrap_or(Json::Null);
-        lines.push(format!("{file} as wave {}, {:.3} s", name.as_str().unwrap_or(""), found.get("seconds").and_then(Json::as_f64).unwrap_or(0.0)));
-        pooled(next, &format!("{IMPORTING}{path}"), &name, false);
+        let line = format!("{from} as wave {}, {:.3} s", name.as_str().unwrap_or(""), found.get("seconds").and_then(Json::as_f64).unwrap_or(0.0));
+        if sound.upload {
+            released.push(line.clone());
+        }
+        lines.push(line);
+        pooled(next, &sound.held, &name, false);
     }
     Ok(lines)
 }
@@ -682,7 +704,7 @@ fn silent(kept: &Json, changes: &[path::Change]) -> Vec<String> {
             if let Some(name) = clip.get("wave").and_then(|wave| wave.get("name")).and_then(Json::as_str)
                 && !pool.contains(&name)
             {
-                out.push(format!("{}: wave {name} is missing; set wave.path or import it", path::joined(&at)));
+                out.push(format!("{}: wave {name} is missing; set wave.path or wave.upload, or import it", path::joined(&at)));
             }
             let length = clip.get("lengthBeats").and_then(Json::as_f64).unwrap_or(notes::CLIP_BEATS);
             let start = clip.get("startBeat").and_then(Json::as_f64).unwrap_or(0.0);

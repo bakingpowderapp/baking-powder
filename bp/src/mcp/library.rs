@@ -20,6 +20,8 @@ const MOST_PEEK_BYTES: u64 = 256 << 10;
 const SNIFF_BYTES: usize = 512;
 const KINDS: [&str; 5] = ["folder", "wave", "midi", "preset", "project"];
 const MISSING: &str = "missing; the user must re-add it in the browser";
+pub(super) const BY_IMPORT: &str = "import with upload, that handle, imports it";
+pub(super) const BY_WRITE: &str = "the wave takes upload, that handle, in place of path";
 
 pub struct Shelf {
     pub name: String,
@@ -730,12 +732,12 @@ pub(super) fn landable(shelves: &[Shelf], path: &str) -> Result<(), String> {
     free(shelves, path)
 }
 
-pub(super) fn wave_in(shelves: &[Shelf], path: &str, base: &str) -> Result<(), String> {
+pub(super) fn wave_in(shelves: &[Shelf], path: &str, base: &str, taken: &str) -> Result<(), String> {
     if browser::kind(path, false) != Some(Kind::Wave) {
         return Err(format!("{path} is not a .wav file"));
     }
     if within(shelves, path, true)?.is_none() {
-        return Err(format!("{path} is outside the browser's folders; send the file itself, which needs no folder prompt: {} replies with a handle as upload, and import with upload, that handle, imports it. Or {}", hold::recipe(base, path), allowed(path)));
+        return Err(format!("{path} is outside the browser's folders; send the file itself, which needs no folder prompt: {} replies with a handle as upload, and {taken}. Or {}", hold::recipe(base, path), allowed(path)));
     }
     if !Path::new(path).is_file() {
         return Err(format!("{path} is not there"));

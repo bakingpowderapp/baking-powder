@@ -1186,9 +1186,9 @@ impl App {
                                 self.agent.timed(&path, export.frames());
                                 self.requests.push(Request::Exported { path, bytes });
                             }
-                            (Some(bytes), mcp::Sink::Held { name, wanted }) => {
+                            (Some(bytes), mcp::Sink::Held { name }) => {
                                 self.agent.timed(&name, export.frames());
-                                self.agent.shelve(&name, bytes, &wanted);
+                                self.agent.shelve(&name, bytes);
                                 self.exported(name, true);
                             }
                             (None, to) => self.exported(String::from(to.key()), false),

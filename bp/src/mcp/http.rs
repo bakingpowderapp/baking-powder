@@ -201,7 +201,7 @@ fn uploaded(request: &mut Request, held: &Held) -> Result<Response, Response> {
     if !matches!(head.method.as_str(), "POST" | "PUT") {
         return Err(Response { allow: "POST, PUT", ..Response::plain(405, "Method Not Allowed", "Baking Powder takes a file's bytes by POST, as curl --data-binary @vocals.wav with /upload?name=vocals.wav, or by PUT") });
     }
-    let name = asked(&head.target, "name").and_then(|name| hold::named(&name)).ok_or_else(|| Response::plain(400, "Bad Request", "An upload carries the file's name, percent-encoded, as /upload?name=vocals.wav"))?;
+    let name = asked(&head.target, "name").and_then(|name| hold::named(&name)).ok_or_else(|| Response::plain(400, "Bad Request", "An upload carries the file's name, percent-encoded and not hidden, as /upload?name=vocals.wav; folders before the name are dropped"))?;
     if browser::kind(&name, false) != Some(Kind::Wave) {
         return Err(Response::plain(415, "Unsupported Media Type", &format!("{name} is not a .wav file, the one kind import takes")));
     }

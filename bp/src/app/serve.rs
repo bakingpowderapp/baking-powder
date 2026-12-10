@@ -228,9 +228,9 @@ impl Agent {
         }
     }
 
-    pub(super) fn shelve(&mut self, name: &str, bytes: Vec<u8>, wanted: &str) {
+    pub(super) fn shelve(&mut self, name: &str, bytes: Vec<u8>) {
         let fetch = self.hold(name, bytes);
-        self.told(name, &fetch.told(wanted));
+        self.told(name, &fetch.told());
     }
 
     pub(super) fn rendered(&mut self, result: Result<String, String>) {
@@ -614,7 +614,7 @@ impl App {
                     self.requests.push(Request::Exported { path: path.clone(), bytes });
                     self.agent.landing.push(Landing { call: hearing.call, path, reply });
                 }
-                mcp::Sink::Held { name, .. } => {
+                mcp::Sink::Held { name } => {
                     let fetch = self.agent.hold(&name, bytes);
                     self.note_export(&name, true);
                     hearing.call.answer(told(Wrote { at: &fetch.url, difference, bytes: Some(fetch.bytes) }));
@@ -1130,6 +1130,10 @@ impl Host for App {
         self.pool.import_upload(&file, &bytes).map(|wave| (file, wave))
     }
 
+    fn upload_waiting(&self, handle: &str) -> Result<(), String> {
+        self.agent.held.waiting(handle)
+    }
+
     fn base(&self) -> String {
         self.agent.base()
     }
@@ -1358,7 +1362,7 @@ impl Host for App {
         if end <= start {
             return Err(format!("fromBeat and untilBeat lie outside {at}, which plays beats {} to {}", beats(clip.start), beats(clip.end())));
         }
-        let (wave, lowered) = self.bounced(std::slice::from_ref(&clip), start, end, str::to_owned).map_err(|reason| if reason == TOO_LONG { format!("{at} is too long to write as one wave") } else { format!("{at}: its wave is missing or empty; set wave.path or import it") })?;
+        let (wave, lowered) = self.bounced(std::slice::from_ref(&clip), start, end, str::to_owned).map_err(|reason| if reason == TOO_LONG { format!("{at} is too long to write as one wave") } else { format!("{at}: its wave is missing or empty; set wave.path or wave.upload, or import it") })?;
         let seconds = wave.seconds();
         let fitted = if lowered > 0.0 { format!(", lowered {lowered:.1} dB to stay under full scale") } else { String::new() };
         let header = if plain { ", under a plain PCM header" } else { "" };
@@ -1375,9 +1379,9 @@ impl App {
                 self.requests.push(Request::Exported { path: path.clone(), bytes });
                 Ok(format!("into {path}"))
             }
-            mcp::Sink::Held { name, wanted } => {
+            mcp::Sink::Held { name } => {
                 self.note_export(&name, true);
-                Ok(self.agent.hold(&name, bytes).told(&wanted))
+                Ok(self.agent.hold(&name, bytes).told())
             }
         }
     }

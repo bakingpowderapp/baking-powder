@@ -136,6 +136,7 @@ fn note() -> Json {
 fn wave(fields: &mut Fields) {
     fields.push("name", Json::from("wave-pool filename; saved projects embed the audio"));
     fields.push("path", Json::from("WAV path imported on write; replaced by name"));
+    fields.push("upload", Json::from("in place of path, the handle of a .wav sent to /upload, imported on write and released; replaced by name"));
     File::document(&File::new(String::new()), fields);
     let mut span = Fields::new();
     span.push("fromSeconds", Json::from("number 0 or more: span start in the file"));

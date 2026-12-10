@@ -108,7 +108,7 @@ impl Held {
     pub(super) fn fetch(&self, id: &str) -> Result<(String, Arc<Vec<u8>>), String> {
         let exports = open(&self.exports);
         let found = exports.find(id).map(|at| (exports.kept[at].name.clone(), Arc::clone(&exports.kept[at].bytes)));
-        found.ok_or_else(|| format!("No file is held at this URL: the app holds the last {MOST_HELD} written with fetch true, {} GB in all, until it quits or its server stops; export again", MOST_HELD_BYTES / GIGABYTE))
+        found.ok_or_else(|| format!("No file is held at this URL: the app holds the last {MOST_HELD} written with fetch true, {} GB in all, until it quits or its server stops; export or listen again", MOST_HELD_BYTES / GIGABYTE))
     }
 
     pub fn clear(&self) {

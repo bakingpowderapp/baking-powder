@@ -54,7 +54,7 @@ fn listed(about: &str, shape: Json) -> Json {
 fn track() -> Json {
     let blank = Track::blank();
     let mut fields = Fields::new();
-    fields.push("name", Json::from("the track's name, any text; left out, MIDI, AUDIO or GROUP by its kind"));
+    fields.push("name", Json::from("the track's name, any text; written without one, or empty, it is named as the app names a new track, as MIDI 3"));
     Track::words_document(&blank, &mut fields);
     fields.manual("kind", one_of(&["midi", "audio", "group"], "midi"), "midi plays notes through Cores; audio plays waves; group sums its members");
     fields.push("follows", Json::from(format!("whole number 0 to {}: also plays the notes leaving that MIDI track's last midi row, its arp's included, through this track's own rows; omit for none", TRACKS - 1)));

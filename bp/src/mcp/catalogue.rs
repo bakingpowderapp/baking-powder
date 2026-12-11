@@ -15,6 +15,7 @@ pub(super) fn instructions(asking: bool) -> String {
 enum Shape {
     Text,
     Number,
+    Whole,
     Flag,
     List,
     Pairs,
@@ -47,8 +48,8 @@ struct Tool {
 const PATH: Arg = Arg { name: "path", shape: Shape::Text, about: "Zero-based document path, e.g. tracks/2/clips/0. Omit for the whole project.", required: false };
 const NOTES: Arg = Arg { name: "notes", shape: Shape::Flag, about: "Expand notes; otherwise return folded references.", required: false };
 const OUTLINE: Arg = Arg { name: "outline", shape: Shape::Flag, about: "Also fold clips, racks, curves, LFOs and palette; notes true keeps clips and notes.", required: false };
-const SINCE: Arg = Arg { name: "since", shape: Shape::Number, about: "Return changes since this revision, optionally under path; the reply's now is the current revision.", required: false };
-const READ_REVISION: Arg = Arg { name: "revision", shape: Shape::Number, about: "Read path as it stood at this revision, among the last 32 kept; write the value back to restore it.", required: false };
+const SINCE: Arg = Arg { name: "since", shape: Shape::Whole, about: "Return changes since this revision, optionally under path; the reply's now is the current revision.", required: false };
+const READ_REVISION: Arg = Arg { name: "revision", shape: Shape::Whole, about: "Read path as it stood at this revision, among the last 32 kept; write the value back to restore it.", required: false };
 const READ_FROM: Arg = Arg { name: "fromBeat", shape: Shape::Number, about: "With untilBeat, sample the knob, gain or send at path across these beats: curves and LFOs combined.", required: false };
 const READ_UNTIL: Arg = Arg { name: "untilBeat", shape: Shape::Number, about: "End beat for sampling, after fromBeat.", required: false };
 const WRITE_PATH: Arg = Arg { name: "path", shape: Shape::Text, about: "Destination; end appends; omit for the whole project. Beat operations take tracks/N, or every track, return and master.", required: false };
@@ -56,7 +57,7 @@ const VALUE: Arg = Arg { name: "value", shape: Shape::Any, about: "Replacement J
 const EDITS: Arg = Arg { name: "edits", shape: Shape::List, about: "Ordered writes as one undo step. Each has one operation: value, scale, transpose, fit, insert, remove, copy, cut, join, duplicate, move, match, flatten, quantize, double, halve, reverse or chords, with its arguments. A later path, sourceTrack or follows uses the numbering earlier edits left; the reply warns where that changed which track, clip or list item it meant.", required: false };
 const WRITE_DETAILS: Arg = Arg { name: "details", shape: Shape::Flag, about: "Include paths, project totals and individual import/preset/pattern confirmations.", required: false };
 const SCALE: Arg = Arg { name: "scale", shape: Shape::Number, about: "Multiply curve values, or clip/track velocities and wave levels (factor above 0, clamped to 1–127 and ±24 dB).", required: false };
-const TRANSPOSE: Arg = Arg { name: "transpose", shape: Shape::Number, about: "Integer semitones for a clip, a track or, with no path, the whole song's notes, root moving too and waves left alone; refused past pitch 0–127 or wave ±24.", required: false };
+const TRANSPOSE: Arg = Arg { name: "transpose", shape: Shape::Whole, about: "Semitones for a clip, a track or, with no path, the whole song's notes, root moving too and waves left alone; refused past pitch 0–127 or wave ±24.", required: false };
 const FIT: Arg = Arg { name: "fit", shape: Shape::Pair, about: "[lowest, highest] pitches spanning twelve or more, for a clip, a track or, with no path, the whole song: notes outside move by octaves to the nearest pitch inside, pitch classes kept, doubles dropped.", required: false };
 const INSERT: Arg = Arg { name: "insert", shape: Shape::Any, about: "Beats of silence at fromBeat, splitting clips, shifting later content; or a track object at tracks/N, renumbering references; or a row object at a rack row, the rows below moving down with their lanes.", required: false };
 const REMOVE: Arg = Arg { name: "remove", shape: Shape::Number, about: "Beats to delete at fromBeat, splitting clips and shifting later content earlier.", required: false };
@@ -64,7 +65,7 @@ const COPY: Arg = Arg { name: "copy", shape: Shape::Number, about: "Beats from f
 const CUT: Arg = Arg { name: "cut", shape: Shape::Any, about: "A song beat, or a list of them: the clip under each splits in two at tracks/N, or on every track, as holding a clip does in the app.", required: false };
 const JOIN: Arg = Arg { name: "join", shape: Shape::Any, about: "Beats from fromBeat to merge into one clip per track, notes shifted; audio joins only when its clips play on from one wave. Or, with no path, a list of MIDI clip paths, one a track, stacked into one clip on the topmost.", required: false };
 const DUPLICATE: Arg = Arg { name: "duplicate", shape: Shape::Flag, about: "At tracks/N, insert a copy after the track, a group with its members, renumbering references; at tracks/N/clips/K, lay the clip again right after itself.", required: false };
-const MOVE: Arg = Arg { name: "move", shape: Shape::Number, about: "At tracks/N or a rack row, the index it moves to: a group takes its members, track references renumber, and a row's lanes follow it.", required: false };
+const MOVE: Arg = Arg { name: "move", shape: Shape::Whole, about: "At tracks/N or a rack row, the index it moves to: a group takes its members, track references renumber, and a row's lanes follow it.", required: false };
 const MATCH: Arg = Arg { name: "match", shape: Shape::Flag, about: "At an audio clip, give its fadeIn, fadeOut, level spans, ceilings, semitones and cents to every clip on its track that sounds like it; at a sidechain row, give its settings to every sidechain row taking the signal from the same track.", required: false };
 const FLATTEN: Arg = Arg { name: "flatten", shape: Shape::Flag, about: "At a midi row with its arp on, print the notes the row sends, as they play, into the track's clips and switch the arp off, as FLATTEN on the row's face; never refused.", required: false };
 const QUANTIZE: Arg = Arg { name: "quantize", shape: Shape::Number, about: "A grid in beats, as 0.25 for sixteenths: snap the start and end of each note of a MIDI clip, a track or, with no path, the whole song to it, as quantize in the piano roll.", required: false };
@@ -78,10 +79,10 @@ const ABOVE: Arg = Arg { name: "above", shape: Shape::Number, about: "With trans
 const BELOW: Arg = Arg { name: "below", shape: Shape::Number, about: "With transpose, scale, fit or quantize, only notes below this pitch.", required: false };
 const PICKED: Arg = Arg { name: "picked", shape: Shape::Flag, about: "With transpose, scale, fit or quantize at the open clip, only the notes picked in the app.", required: false };
 const WRITE_TO: Arg = Arg { name: "toBeat", shape: Shape::Number, about: "Destination beat for copy.", required: false };
-const COPIES: Arg = Arg { name: "copies", shape: Shape::Number, about: "Copies laid after the source passage: 1–1024, default 1.", required: false };
-const UNCHANGED: Arg = Arg { name: "unchangedSince", shape: Shape::Number, about: "Refuse if the written paths, or what a preset loaded or a rack, row or kind written there replaces, changed since this revision; changes elsewhere are counted in the reply. A revision not kept, as one from before the app reopened, refuses too.", required: false };
+const COPIES: Arg = Arg { name: "copies", shape: Shape::Whole, about: "Copies laid after the source passage: 1–1024, default 1.", required: false };
+const UNCHANGED: Arg = Arg { name: "unchangedSince", shape: Shape::Whole, about: "Refuse if the written paths, or what a preset loaded or a rack, row or kind written there replaces, changed since this revision; changes elsewhere are counted in the reply. A revision not kept, as one from before the app reopened, refuses too.", required: false };
 const PREVIEW: Arg = Arg { name: "preview", shape: Shape::Flag, about: "Report what the write would do, up to 40 changed paths with their values before and after, and the revision to guard it, without writing.", required: false };
-const REVISION: Arg = Arg { name: "revision", shape: Shape::Number, about: "Undo only this write; omit to undo the last edit by anyone.", required: false };
+const REVISION: Arg = Arg { name: "revision", shape: Shape::Whole, about: "Undo only this write; omit to undo the last edit by anyone.", required: false };
 const ROW: Arg = Arg { name: "row", shape: Shape::Text, about: "Rack kind, e.g. midi, core, compressor or eq; path then addresses keys within that kind.", required: false };
 const MANUAL_PATH: Arg = Arg { name: "path", shape: Shape::Text, about: "Document path, path within row, or guide for conventions. Omit for all keys.", required: false };
 const SIFT: Arg = Arg { name: "find", shape: Shape::Text, about: "Match every word against keys or lines, case-insensitively; a rack row's keys are searched with row or a row's path.", required: false };
@@ -89,7 +90,7 @@ const BEAT: Arg = Arg { name: "beat", shape: Shape::Number, about: "Start beat; 
 const UNTIL: Arg = Arg { name: "untilBeat", shape: Shape::Number, about: "Set loop from beat to this beat. Omit to retain the loop.", required: false };
 const FOLDER: Arg = Arg { name: "path", shape: Shape::Text, about: "Browser folder or file, absolute or folder-prefixed, e.g. Instruments/Sequences. Omit to list roots or search all.", required: false };
 const DEEP: Arg = Arg { name: "deep", shape: Shape::Flag, about: "Include subfolders' entries at every level, shallowest first.", required: false };
-const DEPTH: Arg = Arg { name: "depth", shape: Shape::Number, about: "Levels to list or search below path, or below each browser folder: 1 is the top level alone. Default 1, or every level with deep, find or kind. The reply's deeper counts last-level folders with more inside.", required: false };
+const DEPTH: Arg = Arg { name: "depth", shape: Shape::Whole, about: "Levels to list or search below path, or below each browser folder: 1 is the top level alone. Default 1, or every level with deep, find or kind. The reply's deeper counts last-level folders with more inside.", required: false };
 const FIND: Arg = Arg { name: "find", shape: Shape::Text, about: "Match every word in names/descriptions at every level, case-insensitively, shallowest first; folder names are matched however many files there are.", required: false };
 const KIND: Arg = Arg { name: "kind", shape: Shape::Text, about: "Filter at every level: wave, midi, preset, project or folder; folder walks folders alone and reads no file.", required: false };
 const HEARTED: Arg = Arg { name: "hearted", shape: Shape::Flag, about: "List only the hearted files, everywhere or under path; find and kind narrow them.", required: false };
@@ -115,17 +116,17 @@ const CLIP: Arg = Arg { name: "clip", shape: Shape::Any, about: "For MIDI: a cli
 const BPM: Arg = Arg { name: "bpm", shape: Shape::Number, about: "Tempo written into the .mid; defaults to the song's.", required: false };
 const KEEP: Arg = Arg { name: "track", shape: Shape::Any, about: "For a WAV of the song: the tracks to keep, an index, a path like tracks/3 or a list of them, exactly as soloing them in the app: a group keeps its members, a member is heard through its group's rack and fader with the group's other members silent, and a track muted in the song stays silent. Every other track is left out as exclude leaves one out, still keying any gate, sidechain or space row that takes its signal; the reply names each that does. The song stays as it is.", required: false };
 const EXCLUDE: Arg = Arg { name: "exclude", shape: Shape::Any, about: "Tracks to leave out of this render, an index, a path like tracks/3 or a list of them, exactly as muting them in the app: leaving out a group leaves out its members, and a member left out is gone from its group's sound. A track left out reaches neither the master, its group nor its sends, yet a gate, sidechain or space row taking its signal still hears all of it, so a pump it drives stays; the reply names each that does. The song stays as it is. Never with track.", required: false };
-const REPEAT: Arg = Arg { name: "repeat", shape: Shape::Number, about: "For a WAV of the song: play the span this many times end to end in one file, as the app loops it, tails ringing over each join, the export's own ending once after the last. Without fromBeat and untilBeat it repeats the loop, else the whole song. Default 1; a long render nears the 600 s reply limit.", required: false };
+const REPEAT: Arg = Arg { name: "repeat", shape: Shape::Whole, about: "For a WAV of the song: play the span this many times end to end in one file, as the app loops it, tails ringing over each join, the export's own ending once after the last. Without fromBeat and untilBeat it repeats the loop, else the whole song. Default 1; a long render nears the 600 s reply limit.", required: false };
 const PCM: Arg = Arg { name: "pcm", shape: Shape::Flag, about: "For a .wav: the same 24-bit samples under a plain PCM header, for readers that refuse WAVE_FORMAT_EXTENSIBLE, as Python's wave does.", required: false };
 const SWELL_CLIP: Arg = Arg { name: "clip", shape: Shape::Text, about: "The clip to swell, a path like tracks/0/clips/2; omit for the app's one selected clip.", required: false };
 const LISTEN_FROM: Arg = Arg { name: "fromBeat", shape: Shape::Number, about: "Start beat; requires untilBeat. Omit both for the whole song.", required: false };
 const LISTEN_UNTIL: Arg = Arg { name: "untilBeat", shape: Shape::Number, about: "End beat, greater than fromBeat.", required: false };
 const ALONE: Arg = Arg { name: "track", shape: Shape::Any, about: "Tracks to solo, exactly as in the app: an index, a path like tracks/3 or a list of them; a group keeps its members, a member is heard through its group's rack and fader with the group's other members silent. Every other track is left out as exclude leaves one out, still keying any gate, sidechain or space row that takes its signal; flags names each that does. Omit for the mix and per-track measurements.", required: false };
-const CORE: Arg = Arg { name: "row", shape: Shape::Number, about: "With track naming one track, hear one Core row of that track alone, as soloing a Core in the rack: its number in the track's rack, the track's effects passed over.", required: false };
+const CORE: Arg = Arg { name: "row", shape: Shape::Whole, about: "With track naming one track, hear one Core row of that track alone, as soloing a Core in the rack: its number in the track's rack, the track's effects passed over.", required: false };
 const CORE_EFFECTS: Arg = Arg { name: "effects", shape: Shape::Flag, about: "With row, keep the track's effects after the Core heard alone.", required: false };
-const RETURN: Arg = Arg { name: "return", shape: Shape::Number, about: "Solo one return, 0–15, fed by every send; nothing else sounds. Omit for the mix.", required: false };
+const RETURN: Arg = Arg { name: "return", shape: Shape::Whole, about: "Solo one return, 0–15, fed by every send; nothing else sounds. Omit for the mix.", required: false };
 const SPANS: Arg = Arg { name: "spans", shape: Shape::Pairs, about: "Up to 64 [fromBeat, untilBeat] pairs, e.g. [[0,8],[8,16]], inside the render, reported in this order; edges fall on 10 ms hops, so a slice or a gap measures alone.", required: false };
-const AGAINST: Arg = Arg { name: "against", shape: Shape::Number, about: "Also render this revision, among the last 32 kept, and subtract it sample by sample; null reports the difference, peakDb -120 a full null.", required: false };
+const AGAINST: Arg = Arg { name: "against", shape: Shape::Whole, about: "Also render this revision, among the last 32 kept, and subtract it sample by sample; null reports the difference, peakDb -120 a full null.", required: false };
 const LISTEN_DETAILS: Arg = Arg { name: "details", shape: Shape::Flag, about: "Include bars even with spans, and dynamics with no reduction.", required: false };
 const LISTEN_TO: Arg = Arg { name: "path", shape: Shape::Text, about: "Also keep the render as a new .wav in a browser folder, for the user to hear; with fetch true, its name alone.", required: false };
 const LISTEN_FETCH: Arg = Arg { name: "fetch", shape: Shape::Flag, about: "Hold the .wav that path or difference names in the app instead of writing it to disk, as export's fetch does: the reply's wav is then its URL on this server, wavBytes its size, and a plain GET saves it anywhere, as curl -o ~/Desktop/mix.wav 'http://127.0.0.1:9393/fetch/5d0c93ab17e2/mix.wav'.", required: false };
@@ -181,6 +182,7 @@ fn shape(arg: &Arg) -> Json {
     let mut fields = match arg.shape {
         Shape::Text => vec![("type", text("string"))],
         Shape::Number => vec![("type", text("number"))],
+        Shape::Whole => vec![("type", text("integer"))],
         Shape::Flag => vec![("type", text("boolean"))],
         Shape::List => vec![("type", text("array")), ("items", object(vec![("type", text("object"))]))],
         Shape::Pairs => vec![("type", text("array")), ("items", object(vec![("type", text("array")), ("items", object(vec![("type", text("number"))])), ("minItems", Json::Number(2.0)), ("maxItems", Json::Number(2.0))]))],

@@ -37,6 +37,7 @@ pub trait Host {
     fn ask_folder(&mut self, at: Option<String>) -> String;
     fn sampled(&self, steps: &[String], beats: &[f64]) -> Result<Vec<f64>, String>;
     fn sent(&self, project: &Project) -> Sent;
+    fn fresh_row(&self, kind: fx::Kind) -> Row;
     fn alike(&self, _clips: &[Clip], _like: usize) -> Vec<usize> {
         Vec::new()
     }

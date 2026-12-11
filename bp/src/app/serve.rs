@@ -1402,6 +1402,10 @@ impl Host for App {
         audio::sent(project)
     }
 
+    fn fresh_row(&self, kind: fx::Kind) -> Row {
+        self.fresh_effect(kind)
+    }
+
     fn keep(&mut self, path: String, text: String) {
         self.requests.push(Request::Exported { path, bytes: text.into_bytes() });
     }

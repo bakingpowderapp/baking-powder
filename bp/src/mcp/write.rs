@@ -915,7 +915,7 @@ fn edit(host: &dyn Host, args: &Json, steps: Vec<String>, document: &Json, missi
         && let Some(given @ Json::Object(_)) = args.get("insert")
     {
         let row = steps.iter().rev().nth(1).is_some_and(|step| step == "rack");
-        return if row { arrange::racked(given, document, &steps) } else { arrange::tracked(given, document, &steps) };
+        return if row { arrange::racked(&arrange::fresh(host, given), document, &steps) } else { arrange::tracked(given, document, &steps) };
     }
     if operation == "move" {
         return arrange::relocated(args.get("move").unwrap_or(&Json::Null), document, &steps);
@@ -954,6 +954,7 @@ fn edit(host: &dyn Host, args: &Json, steps: Vec<String>, document: &Json, missi
         _ if filter.any() => return Err(String::from("fromBeat, untilBeat, above, below and picked choose notes for transpose, scale, fit or quantize; value takes none")),
         _ => match arrange::regrouped(given, document, &steps)? {
             Some(edits) => return Ok(edits),
+            None if arrange::added(document, &steps) => (arrange::fresh(host, given), None),
             None => (given.clone(), None),
         },
     };

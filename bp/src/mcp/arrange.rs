@@ -595,6 +595,29 @@ pub(super) fn racked(row: &Json, document: &Json, steps: &[String]) -> Result<Ve
     Ok(renumbering(edits, &steps[..steps.len() - 1], vec![Shift::Insert(index)]))
 }
 
+pub(super) fn added(document: &Json, steps: &[String]) -> bool {
+    let Some((row, list)) = steps.split_last().filter(|(_, list)| list.last().is_some_and(|step| step == "rack")) else {
+        return false;
+    };
+    row.parse::<usize>().ok() == Some(path::locate(document, list).and_then(Json::as_array).map_or(0, <[Json]>::len))
+}
+
+pub(super) fn fresh(app: &dyn tools::Host, row: &Json) -> Json {
+    let (Json::Object(written), None, Some(kind)) = (row, row.get("preset"), row.get("kind").and_then(Json::as_str).and_then(fx::Kind::from_name)) else {
+        return row.clone();
+    };
+    let Json::Object(mut fields) = app.fresh_row(kind).to_json() else {
+        return row.clone();
+    };
+    for (key, value) in written {
+        match fields.iter_mut().find(|(known, _)| known == key) {
+            Some((_, kept)) => *kept = value.clone(),
+            None => fields.push((key.clone(), value.clone())),
+        }
+    }
+    Json::Object(fields)
+}
+
 fn seeded(entry: &Json, row: Option<&Row>) -> Json {
     match (entry, row) {
         (Json::Object(fields), Some(Row::Core(layer))) if entry.get("seed").is_none() => Json::Object(fields.iter().cloned().chain(std::iter::once((String::from("seed"), Json::Number(layer.seed as f64)))).collect()),

@@ -56,7 +56,7 @@ pub use gate::Gate;
 pub use motion::{Motion, MotionMode};
 pub use phaser::{Phaser, PhaserShape, Routing, STAGES, STAGE_LABELS};
 pub use repeat::{Repeat, RepeatStyle};
-pub use reverb::{Age, EarlyPattern, Reverb, Tank};
+pub use reverb::{Reverb, Tank};
 pub use sidechain::Sidechain;
 pub use space::Space;
 pub use suppressor::{Suppressor, SuppressorBand};
@@ -138,7 +138,7 @@ impl Params {
         match self {
             Params::Compressor(_) | Params::Freak(_) | Params::Transient(_) => input(true),
             Params::Delay(p) => input(!steady || p.mode != DelayMode::Clean || p.ducking != 0.0 || p.following() || p.input_drive > 0.0 || p.wet_drive > 0.0 || p.loop_soft || p.feedback_ceiling > Delay::FEEDBACK_CEILING || p.filters().iter().any(Filter::rings)),
-            Params::Reverb(p) => input(!steady || p.ducking != 0.0 || p.shimmer > 0.0),
+            Params::Reverb(p) => input(!steady || p.shimmer > 0.0),
             Params::Motion(p) => input(!steady || p.bands[..p.count()].iter().any(motion::MotionBand::reacts)),
             Params::Utility(p) => input(p.limit),
             Params::Gate(p) => Reacts { input: !p.signalled(), signal: p.signalled() },
@@ -154,7 +154,6 @@ impl Params {
             Params::Delay(p) => Some(p),
             Params::Freak(p) => Some(p),
             Params::Motion(p) => Some(p),
-            Params::Reverb(p) => Some(p),
             _ => None,
         }
     }
@@ -164,7 +163,6 @@ impl Params {
             Params::Delay(p) => Some(p),
             Params::Freak(p) => Some(p),
             Params::Motion(p) => Some(p),
-            Params::Reverb(p) => Some(p),
             _ => None,
         }
     }
@@ -211,6 +209,13 @@ fn crossovers<const N: usize>(json: Option<&Json>, default: [f64; N], floor: f64
     hz
 }
 
+fn starting_wet(kind: Kind) -> f64 {
+    match kind {
+        Kind::Reverb => Reverb::STARTING_WET,
+        _ => 1.0,
+    }
+}
+
 pub const RATE_MIN_HZ: f64 = 0.05;
 pub const RATE_MAX_HZ: f64 = 32.0;
 
@@ -234,7 +239,7 @@ pub struct Slot {
 
 impl Slot {
     pub fn new(kind: Kind) -> Slot {
-        Slot { wet: 1.0, bypass: false, times: 1, params: Params::default_for(kind) }
+        Slot { wet: starting_wet(kind), bypass: false, times: 1, params: Params::default_for(kind) }
     }
 
     pub fn kind(&self) -> Kind {
@@ -274,7 +279,7 @@ impl Slot {
 
     pub fn blended(&self, forward: f64, reverse: f64) -> Slot {
         let params = match self.params {
-            Params::Reverb(p) => Params::Reverb(Reverb { forward, reverse, dry: 0.0, ..p }),
+            Params::Reverb(p) => Params::Reverb(Reverb { forward, reverse, ..p }),
             Params::Delay(p) => Params::Delay(Delay { forward, reverse, dry: 0.0, follow_dry: 0.0, ..p }),
             other => other,
         };

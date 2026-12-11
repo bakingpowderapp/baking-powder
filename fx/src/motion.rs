@@ -45,18 +45,16 @@ impl BandLevels {
 
 #[derive(Clone, Copy)]
 struct Levels {
-    output: f32,
     bands: [BandLevels; BANDS],
 }
 
 impl Levels {
     fn target(params: &params::Motion) -> Levels {
         let soloing = params.bands[..params.count()].iter().any(|band| band.solo);
-        Levels { output: db_to_gain(params.output_db) as f32, bands: params.bands.each_ref().map(|band| BandLevels::target(band, soloing)) }
+        Levels { bands: params.bands.each_ref().map(|band| BandLevels::target(band, soloing)) }
     }
 
     fn toward(&mut self, target: &Levels, a: f32) {
-        self.output = settle(self.output, target.output, a);
         for (band, t) in self.bands.iter_mut().zip(&target.bands) {
             band.toward(t, a);
         }
@@ -69,7 +67,7 @@ impl Levels {
     }
 
     fn bits(&self) -> impl Iterator<Item = u32> {
-        [self.output].into_iter().chain(self.bands.into_iter().flat_map(BandLevels::values)).map(f32::to_bits)
+        self.bands.into_iter().flat_map(BandLevels::values).map(f32::to_bits)
     }
 }
 
@@ -182,11 +180,7 @@ impl Motion {
         }
         let plain_len = ((PLAIN_FADE_SECONDS * sr) as usize).max(1);
         let mut plain_fade = *self.plain_fade.get_or_insert(if engaged { plain_len } else { 0 });
-        let mut trim = start.output;
         for i in 0..n {
-            if level_moves {
-                trim = settle(trim, target.output, smooth);
-            }
             let x = [l[i], r[i]];
             let mut plain = [0.0f32; 2];
             for (line, (slot, x)) in self.line.iter_mut().zip(plain.iter_mut().zip(x)) {
@@ -199,20 +193,18 @@ impl Motion {
                 sum[0] += signal[0][i];
                 sum[1] += signal[1][i];
             }
-            let out = [sum[0] * trim, sum[1] * trim];
             plain_fade = if engaged { (plain_fade + 1).min(plain_len) } else { plain_fade.saturating_sub(1) };
             let out = if plain_fade >= plain_len {
-                out
+                sum
             } else if plain_fade == 0 {
                 plain
             } else {
                 let m = plain_fade as f32 / plain_len as f32;
-                [plain[0] + m * (out[0] - plain[0]), plain[1] + m * (out[1] - plain[1])]
+                [plain[0] + m * (sum[0] - plain[0]), plain[1] + m * (sum[1] - plain[1])]
             };
             l[i] = out[0];
             r[i] = out[1];
         }
-        level.output = trim;
         self.level = Some(level);
         self.level_settled_for = (!level_moves).then_some(target);
         self.plain_fade = Some(plain_fade);

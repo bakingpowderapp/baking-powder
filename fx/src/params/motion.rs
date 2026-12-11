@@ -124,7 +124,6 @@ params!(Motion {
         hz
     };
     choice slope: FreakSlope = FreakSlope::Linkwitz, "crossoverSlope";
-    number output_db = 0.0, "outputDb", -24.0..=12.0;
     custom bands: [MotionBand; MOTION_BANDS] = [MotionBand::DEFAULT; MOTION_BANDS], "bands", bands_manual(), |p, d, f| if p.bands != d.bands { f.push("bands", Json::Array(p.bands.iter().zip(&d.bands).map(|(band, default)| nested(|fields| band.fields(default, fields))).collect())) }, |json, d| {
         let mut bands = d.bands;
         for (slot, item) in bands.iter_mut().zip(items(json, "bands")) {
@@ -145,7 +144,7 @@ impl Motion {
     }
 
     pub fn engaged(&self) -> bool {
-        self.output_db != 0.0 || self.bands[..self.count()].iter().any(MotionBand::engaged)
+        self.bands[..self.count()].iter().any(MotionBand::engaged)
     }
 
     pub fn latency(&self, sample_rate: f64) -> usize {
@@ -272,9 +271,8 @@ table! {
         BAND_2_CROSSOVER = "BAND 2", "CROSSOVER", field!(crossovers_hz[0]), log(Motion::MIN_CROSSOVER_HZ, Motion::MAX_CROSSOVER_HZ);
         BAND_3_CROSSOVER = "BAND 3", "CROSSOVER", field!(crossovers_hz[1]), log(Motion::MIN_CROSSOVER_HZ, Motion::MAX_CROSSOVER_HZ);
         BAND_4_CROSSOVER = "BAND 4", "CROSSOVER", field!(crossovers_hz[2]), log(Motion::MIN_CROSSOVER_HZ, Motion::MAX_CROSSOVER_HZ);
-        OUTPUT = "MASTER", "OUTPUT", field!(output_db), linear(-24.0, 12.0);
     }
 }
 
-static FLAT: [Param<Motion>; 172] = flat(&[&CHORUS1.all(), &CHORUS2.all(), &CHORUS3.all(), &CHORUS4.all(), &FLANGER1.all(), &FLANGER2.all(), &FLANGER3.all(), &FLANGER4.all(), &PHASER1.all(), &PHASER2.all(), &PHASER3.all(), &PHASER4.all(), &BAND1.all(), &BAND2.all(), &BAND3.all(), &BAND4.all(), LISTED, &FILTERS1[0].all(), &FILTERS1[1].all(), &FILTERS2[0].all(), &FILTERS2[1].all(), &FILTERS3[0].all(), &FILTERS3[1].all(), &FILTERS4[0].all(), &FILTERS4[1].all()]);
+static FLAT: [Param<Motion>; 171] = flat(&[&CHORUS1.all(), &CHORUS2.all(), &CHORUS3.all(), &CHORUS4.all(), &FLANGER1.all(), &FLANGER2.all(), &FLANGER3.all(), &FLANGER4.all(), &PHASER1.all(), &PHASER2.all(), &PHASER3.all(), &PHASER4.all(), &BAND1.all(), &BAND2.all(), &BAND3.all(), &BAND4.all(), LISTED, &FILTERS1[0].all(), &FILTERS1[1].all(), &FILTERS2[0].all(), &FILTERS2[1].all(), &FILTERS3[0].all(), &FILTERS3[1].all(), &FILTERS4[0].all(), &FILTERS4[1].all()]);
 pub static PARAMS: &[Param<Motion>] = &FLAT;

@@ -208,7 +208,6 @@ impl Slot {
         match self.params {
             Params::Delay(_) => 3,
             Params::Freak(_) => 3,
-            Params::Motion(_) => 2,
             Params::Reverb(_) => 2,
             _ => 1,
         }
@@ -218,7 +217,7 @@ impl Slot {
         match self.params {
             Params::Eq(_) if cell < EQ_BANDS * eq::BAND_CELLS => Some(cell / eq::BAND_CELLS),
             Params::Freak(_) => freak::CELLS.get(cell).and_then(|cell| cell.page).map(|page| page / self.views()),
-            Params::Motion(_) => motion::CELLS.get(cell).and_then(|cell| cell.page).map(|page| page / self.views()),
+            Params::Motion(_) => motion::CELLS.get(cell).and_then(|cell| cell.page),
             Params::Suppressor(_) => suppressor::CELLS.get(cell).and_then(|cell| cell.page),
             _ => None,
         }
@@ -228,7 +227,7 @@ impl Slot {
         let views = self.views();
         match &self.params {
             Params::Freak(p) => picture.band.unwrap_or(0).min(p.count() - 1) * views + page % views,
-            Params::Motion(p) => picture.band.unwrap_or(0).min(p.count() - 1) * views + page % views,
+            Params::Motion(p) => picture.band.unwrap_or(0).min(p.count() - 1),
             Params::Suppressor(p) => picture.band.unwrap_or(0).min(p.count() - 1),
             Params::Eq(_) => page,
             _ => 0,

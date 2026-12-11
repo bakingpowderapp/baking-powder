@@ -89,12 +89,15 @@
       "kind": "reverb",
       "wet": 0.107,
       "preDelayMs": 152,
-      "decayS": 1.4,
+      "inputGainDb": 0.2,
+      "stereoInput": 0,
+      "decayS": 1.47,
       "sizeTimes": 1,
-      "dampingHz": 2500,
+      "dampingHz": 15700,
       "modDepthMs": 0.0208333333333,
       "modRateHz": 0.7,
       "filter1": {"cutoffHz": 20},
+      "filter2": {"cutoffHz": 17000},
       "forwardLevel": 0.71
     },
     {"kind": "utility", "gainDb": 8.7, "limiterOn": false, "ceilingDb": -1}

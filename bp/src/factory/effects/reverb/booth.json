@@ -4,11 +4,13 @@
   "wet": 0.5,
   "tank": "hall",
   "preDelayMs": 0,
+  "inputGainDb": -0.3,
   "stereoInput": 1,
   "decayS": 1.13,
-  "sizeTimes": 0.333,
+  "sizeTimes": 0.299,
   "diffusion": 0.25,
-  "dampingHz": 20000,
+  "lowDampHz": 94.8,
+  "dampingHz": 12700,
   "modDepthMs": 0,
   "modRateHz": 1,
   "filter1": {"cutoffHz": 20},
@@ -27,5 +29,7 @@
   "tap4Level": 0.2799,
   "tap4Side": -1,
   "tap3Cross": 1,
-  "tap4Cross": 1
+  "tap4Cross": 1,
+  "tapGainDb": -0.3,
+  "tapHighCutHz": 19200
 }

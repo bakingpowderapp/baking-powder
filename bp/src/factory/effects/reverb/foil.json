@@ -3,11 +3,12 @@
   "description": "Short dark dense plate to thicken snares, percussion and vocals",
   "wet": 0.5,
   "tank": "plate",
-  "preDelayMs": 0,
+  "preDelayMs": 5.7,
+  "inputGainDb": 0.8,
   "stereoInput": 1,
-  "decayS": 1.04,
-  "sizeTimes": 0.34,
-  "dampingHz": 9000,
+  "decayS": 1.13,
+  "sizeTimes": 0.312,
+  "dampingHz": 17000,
   "modDepthMs": 0,
   "modRateHz": 0.3,
   "filter1": {"cutoffHz": 20},
@@ -24,5 +25,7 @@
   "tap3Side": -1,
   "tap4Ms": 18,
   "tap4Level": 0.0913,
-  "tap4Side": 1
+  "tap4Side": 1,
+  "tapGainDb": 1.4,
+  "tapHighCutHz": 8460
 }

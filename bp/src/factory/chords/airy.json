@@ -52,12 +52,15 @@
       "wet": 0.36,
       "tank": "plate",
       "preDelayMs": 20,
-      "decayS": 3.75,
-      "sizeTimes": 1,
-      "dampingHz": 10500,
+      "inputGainDb": -0.7,
+      "stereoInput": 0,
+      "decayS": 4.04,
+      "sizeTimes": 0.981,
+      "lowDampHz": 20.1,
+      "dampingHz": 12400,
       "modRateHz": 0.7,
-      "filter1": {"cutoffHz": 200},
-      "filter2": {"cutoffHz": 5100}
+      "filter1": {"cutoffHz": 165},
+      "filter2": {"cutoffHz": 7290}
     },
     {
       "kind": "freak",

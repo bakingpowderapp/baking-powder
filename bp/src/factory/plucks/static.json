@@ -45,15 +45,17 @@
   },
   {
    "kind": "reverb",
-   "wet": 0.12,
-   "preDelayMs": 20,
-   "decayS": 0.9,
-   "sizeTimes": 0.8,
+   "wet": 0.1071,
+   "preDelayMs": 38.2,
+   "inputGainDb": -0.4,
+   "stereoInput": 0,
+   "decayS": 1.05,
+   "sizeTimes": 0.584,
    "diffusion": 0.6,
    "dampingHz": 20000,
    "modRateHz": 0.7,
-   "filter1": {"cutoffHz": 20},
-   "filter2": {"cutoffHz": 20000}
+   "filter1": {"cutoffHz": 98.9},
+   "filter2": {"cutoffHz": 6910}
   },
   {
    "kind": "delay",

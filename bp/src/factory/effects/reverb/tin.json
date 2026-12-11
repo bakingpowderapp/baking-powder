@@ -4,14 +4,15 @@
   "wet": 0.48,
   "tank": "plate",
   "preDelayMs": 0,
+  "inputGainDb": 0.7,
   "stereoInput": 1,
-  "decayS": 1.56,
+  "decayS": 1.79,
   "sizeTimes": 0.53,
-  "dampingHz": 8625,
+  "dampingHz": 8630,
   "modDepthMs": 0,
   "modRateHz": 0.5,
-  "filter1": {"cutoffHz": 236},
-  "filter2": {"cutoffHz": 5890},
+  "filter1": {"cutoffHz": 171},
+  "filter2": {"cutoffHz": 9110},
   "forwardLevel": 0.395,
   "tap1Ms": 4.5,
   "tap1Level": 0.3273,
@@ -24,5 +25,7 @@
   "tap3Side": -1,
   "tap4Ms": 9.5,
   "tap4Level": 0.2065,
-  "tap4Side": 1
+  "tap4Side": 1,
+  "tapGainDb": -1.6,
+  "tapHighCutHz": 7450
 }

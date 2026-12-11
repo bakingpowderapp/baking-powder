@@ -51,13 +51,16 @@
       "kind": "reverb",
       "wet": 0.11,
       "tank": "plate",
-      "preDelayMs": 10,
-      "decayS": 1.4,
-      "sizeTimes": 1,
-      "dampingHz": 3000,
+      "preDelayMs": 13.6,
+      "inputGainDb": -1.4,
+      "stereoInput": 0,
+      "decayS": 1.99,
+      "sizeTimes": 0.757,
+      "lowDampHz": 212,
+      "dampingHz": 5260,
       "modRateHz": 0.7,
-      "filter1": {"cutoffHz": 500},
-      "filter2": {"cutoffHz": 6000}
+      "filter1": {"cutoffHz": 261},
+      "filter2": {"cutoffHz": 8940}
     },
     {"kind": "utility", "width": 1.45, "limiterOn": true, "ceilingDb": -1}
   ]

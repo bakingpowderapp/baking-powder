@@ -211,12 +211,16 @@
       "wet": 0.05,
       "tank": "plate",
       "preDelayMs": 0,
-      "decayS": 0.3,
+      "inputGainDb": -1,
+      "stereoInput": 0,
+      "decayS": 0.455,
       "sizeTimes": 0.3,
       "diffusion": 0.7,
-      "dampingHz": 9000,
+      "lowDampHz": 20.1,
+      "dampingHz": 19900,
       "modRateHz": 0.7,
-      "filter1": {"cutoffHz": 300}
+      "filter1": {"cutoffHz": 188},
+      "filter2": {"cutoffHz": 17300}
     },
     {"kind": "utility", "gainDb": 12.68, "limiterOn": true, "hardClip": true, "ceilingDb": -1}
   ]

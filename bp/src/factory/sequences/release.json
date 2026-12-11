@@ -123,13 +123,16 @@
       "kind": "reverb",
       "wet": 0.1,
       "preDelayMs": 174,
-      "decayS": 5.6,
+      "inputGainDb": -0.1,
+      "stereoInput": 0,
+      "decayS": 6.03,
       "sizeTimes": 1,
-      "dampingHz": 2500,
+      "lowDampHz": 20.3,
+      "dampingHz": 2930,
       "modDepthMs": 0,
       "modRateHz": 0.7,
       "filter1": {"cutoffHz": 20},
-      "filter2": {"cutoffHz": 10000}
+      "filter2": {"cutoffHz": 13800}
     },
     {
       "kind": "delay",

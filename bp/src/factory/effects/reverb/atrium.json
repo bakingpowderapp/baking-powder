@@ -1,15 +1,17 @@
 {
   "kind": "reverb",
-  "description": "Smooth wide modulated medium hall for leads and vocals",
+  "description": "Smooth wide medium hall for leads and vocals",
   "wet": 0.5,
   "tank": "hall",
-  "preDelayMs": 20,
+  "preDelayMs": 27.4,
+  "inputGainDb": 2.7,
   "stereoInput": 1,
-  "decayS": 1.08,
-  "sizeTimes": 1.19,
-  "dampingHz": 6000,
+  "decayS": 1.17,
+  "sizeTimes": 1.32,
+  "diffusion": 0.55,
+  "dampingHz": 11800,
   "modDepthMs": 0,
   "modRateHz": 0.7,
-  "filter2": {"cutoffHz": 4850},
+  "filter2": {"cutoffHz": 4550},
   "forwardLevel": 0.4144
 }

@@ -105,13 +105,16 @@
       "wet": 0.08,
       "tank": "plate",
       "preDelayMs": 12,
-      "decayS": 2,
+      "inputGainDb": -0.2,
+      "stereoInput": 0,
+      "decayS": 2.43,
       "sizeTimes": 0.1,
       "diffusion": 0.7,
-      "dampingHz": 6000,
+      "lowDampHz": 35.1,
+      "dampingHz": 2090,
       "modRateHz": 0.7,
       "filter1": {"cutoffHz": 40},
-      "filter2": {"cutoffHz": 12000}
+      "filter2": {"cutoffHz": 9430}
     },
     {
       "kind": "eq",

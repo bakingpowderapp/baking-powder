@@ -1402,8 +1402,8 @@ impl Host for App {
         audio::sent(project)
     }
 
-    fn fresh_row(&self, kind: fx::Kind) -> Row {
-        self.fresh_effect(kind)
+    fn fresh_row(&self, kind: &str) -> Option<Row> {
+        fx::Kind::from_name(kind).map(|kind| self.fresh_effect(kind))
     }
 
     fn keep(&mut self, path: String, text: String) {

@@ -603,10 +603,10 @@ pub(super) fn added(document: &Json, steps: &[String]) -> bool {
 }
 
 pub(super) fn fresh(app: &dyn tools::Host, row: &Json) -> Json {
-    let (Json::Object(written), None, Some(kind)) = (row, row.get("preset"), row.get("kind").and_then(Json::as_str).and_then(fx::Kind::from_name)) else {
+    let (Json::Object(written), None, Some(fresh)) = (row, row.get("preset"), row.get("kind").and_then(Json::as_str).and_then(|kind| app.fresh_row(kind))) else {
         return row.clone();
     };
-    let Json::Object(mut fields) = app.fresh_row(kind).to_json() else {
+    let Json::Object(mut fields) = fresh.to_json() else {
         return row.clone();
     };
     for (key, value) in written {

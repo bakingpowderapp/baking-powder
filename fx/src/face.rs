@@ -179,7 +179,7 @@ impl Faced for Slot {
         each!(&self.params, |cells, _p| face::automatable_of(cells, band, param))
     }
 
-    fn spelling(&self, band: &str, param: &str, travel: f64) -> Option<(String, &'static str)> {
+    fn spelling(&self, band: &str, param: &str, travel: f64) -> Option<String> {
         each!(&self.params, |cells, _p| face::spelling(cells, band, param, travel))
     }
 

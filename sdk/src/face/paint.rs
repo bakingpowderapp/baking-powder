@@ -83,10 +83,14 @@ pub fn show_sound(list: &mut DrawList, rows: i32, name: &str, description: &str)
     }
 }
 
-pub fn show_readout(list: &mut DrawList, rows: i32, band: &str, param: &str, value: &str, desc: &str) {
+pub fn show_value(list: &mut DrawList, rows: i32, band: &str, param: &str, value: &str) {
     let lines = readout_lines(list, rows, band, param);
     list.text(lines.x, lines.value_y, &font::shortened(value, lines.room), Tone::Ink100, VALUE_SCALE);
-    show_hint(list, &lines, desc);
+}
+
+pub fn show_readout(list: &mut DrawList, rows: i32, band: &str, param: &str, value: &str, hint: &str) {
+    show_value(list, rows, band, param, value);
+    show_hint(list, &lines(rows), hint);
 }
 
 pub fn pictured_rect(rows: i32) -> Rect {
@@ -95,10 +99,10 @@ pub fn pictured_rect(rows: i32) -> Rect {
     Rect::new(lines.x, lines.top, inner.w - 2 * READOUT_PAD, lines.hint_y - lines.top - READOUT_PAD)
 }
 
-pub fn show_pictured(list: &mut DrawList, rows: i32, band: &str, param: &str, desc: &str, picture: impl FnOnce(&mut DrawList, Rect)) {
+pub fn show_pictured(list: &mut DrawList, rows: i32, band: &str, param: &str, hint: &str, picture: impl FnOnce(&mut DrawList, Rect)) {
     let lines = readout_lines(list, rows, band, param);
     picture(list, pictured_rect(rows));
-    show_hint(list, &lines, desc);
+    show_hint(list, &lines, hint);
 }
 
 pub fn show_entry(list: &mut DrawList, rows: i32, band: &str, param: &str, text: &str, unit: &str, hint: &str) {

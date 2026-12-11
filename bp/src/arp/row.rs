@@ -307,7 +307,7 @@ impl Faced for MidiRow {
         face::automatable_of(&CELLS, band, param)
     }
 
-    fn spelling(&self, band: &str, param: &str, travel: f64) -> Option<(String, &'static str)> {
+    fn spelling(&self, band: &str, param: &str, travel: f64) -> Option<String> {
         face::spelling(&CELLS, band, param, travel)
     }
 

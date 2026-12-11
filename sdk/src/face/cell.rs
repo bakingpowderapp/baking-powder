@@ -402,8 +402,8 @@ pub fn automatable_of<P>(cells: &[Cell<P>], band: &str, param: &str) -> Option<(
     index_of(cells, cell.param.band, cell.param.name).map(|index| (index, cell.param.band, cell.param.name))
 }
 
-pub fn spelling<P>(cells: &[Cell<P>], band: &str, param: &str, travel: f64) -> Option<(String, &'static str)> {
-    automatable(cells, band, param).map(|cell| (spelled_value(cell, cell.param.scale.value(travel)), cell.desc))
+pub fn spelling<P>(cells: &[Cell<P>], band: &str, param: &str, travel: f64) -> Option<String> {
+    automatable(cells, band, param).map(|cell| spelled_value(cell, cell.param.scale.value(travel)))
 }
 
 pub fn automated_rect<P>(cells: &[Cell<P>], rows: i32, band: &str, param: &str, view: View) -> Option<Rect> {

@@ -191,14 +191,6 @@ impl Row {
         }
     }
 
-    pub fn mix_desc(&self) -> &'static str {
-        match self {
-            Row::Midi(_) | Row::Bus(_) => "",
-            Row::Core(_) => "The Core's level into the rack",
-            Row::Effect(_) => "The effect's blend, dry to wet",
-        }
-    }
-
     pub fn automatable(&self, band: &str, param: &str) -> bool {
         match self {
             Row::Midi(_) => MidiRow::automatable(band, param),

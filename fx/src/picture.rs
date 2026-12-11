@@ -60,11 +60,11 @@ fn plot_over_caption(inner: Rect) -> Rect {
 }
 
 fn captioned<P>(list: &mut DrawList, inner: Rect, cell: &Cell<P>, value: &str) -> Rect {
-    labelled(list, inner, [cell.param.band, cell.param.name], value, cell.desc)
+    labelled(list, inner, [cell.param.band, cell.param.name], value)
 }
 
-fn labelled(list: &mut DrawList, inner: Rect, names: [&str; 2], value: &str, about: &str) -> Rect {
-    let (foot, line, plot) = (caption_foot(inner), caption_line(inner), plot_over_caption(inner));
+fn labelled(list: &mut DrawList, inner: Rect, names: [&str; 2], value: &str) -> Rect {
+    let (line, plot) = (caption_line(inner), plot_over_caption(inner));
     let base = line + font::GLYPH_H * (READOUT_SCALE - LABEL_SCALE);
     let mut x = plot.x;
     for (text, tone) in names.into_iter().zip([Tone::Ink50, Tone::Ink75]) {
@@ -73,8 +73,12 @@ fn labelled(list: &mut DrawList, inner: Rect, names: [&str; 2], value: &str, abo
     }
     x += GAP;
     list.text(x, line, &font::shortened(value, font::glyphs_in(plot.x + plot.w - x, READOUT_SCALE)), Tone::Ink100, READOUT_SCALE);
-    list.text(plot.x, foot, &font::shortened(about, font::glyphs_in(plot.w, LABEL_SCALE)), Tone::Ink75, LABEL_SCALE);
     plot
+}
+
+fn footed(list: &mut DrawList, inner: Rect, about: &str) {
+    let plot = plot_over_caption(inner);
+    list.text(plot.x, caption_foot(inner), &font::shortened(about, font::glyphs_in(plot.w, LABEL_SCALE)), Tone::Ink75, LABEL_SCALE);
 }
 
 pub(crate) fn draw_reduction(list: &mut DrawList, inner: Rect, reduction_db: f32) {

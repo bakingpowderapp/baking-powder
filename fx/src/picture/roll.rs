@@ -5,7 +5,7 @@ use sdk::face::Cell;
 use crate::params::Repeat;
 use crate::params::repeat::POSITION;
 use crate::repeat::{Pass, Window, passes, sliced};
-use super::labelled;
+use super::{footed, labelled};
 
 const GUTTER: i32 = 12;
 const RIM: f64 = 6.0;
@@ -157,8 +157,11 @@ pub(crate) fn draw_roll(list: &mut DrawList, inner: Rect, p: &Repeat, caption: O
     let window = Window::of(p);
     let slot = format!("{} OF {}", window.slots - window.back, window.slots);
     let area = match caption {
-        Some((cell, value)) => labelled(list, inner, [cell.param.band, cell.param.name], if cell.param.name == POSITION.name { &slot } else { value }, cell.desc),
-        None => labelled(list, inner, [POSITION.band, POSITION.name], &slot, &format!("EVERY {}  LENGTH {}  RATE {}", p.every.name(), named(window.length), named(sliced(p, window.length).0))),
+        Some((cell, value)) => labelled(list, inner, [cell.param.band, cell.param.name], if cell.param.name == POSITION.name { &slot } else { value }),
+        None => {
+            footed(list, inner, &format!("EVERY {}  LENGTH {}  RATE {}", p.every.name(), named(window.length), named(sliced(p, window.length).0)));
+            labelled(list, inner, [POSITION.band, POSITION.name], &slot)
+        }
     };
     let passes: Vec<Pass> = passes(p).collect();
     let playing = phase.is_finite().then_some(phase);

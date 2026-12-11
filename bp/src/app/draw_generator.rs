@@ -132,13 +132,13 @@ impl App {
                 }
                 self.draw_automated_marks(host, row);
                 if let Some(Drag::Auto { host, armed, drag, .. }) = &self.drag
-                    && let Some((value, desc)) = self.armed_spelling(*host, armed, self.dragged_travel(*host, *drag, armed))
+                    && let Some(value) = self.armed_spelling(*host, armed, self.dragged_travel(*host, *drag, armed))
                 {
                     let (band, param) = armed.aim.words();
                     let (band, param) = (String::from(band), String::from(param));
                     match armed.lfo {
-                        Some(field) => face::show_readout(&mut self.list, rows, &format!("{band} {param}"), &format!("LFO {}", field.label()), &value, desc),
-                        None => face::show_readout(&mut self.list, rows, &band, &param, &value, desc),
+                        Some(field) => face::show_value(&mut self.list, rows, &format!("{band} {param}"), &format!("LFO {}", field.label()), &value),
+                        None => face::show_value(&mut self.list, rows, &band, &param, &value),
                     }
                 }
                 if let Some(lane) = self.lfo_strip
@@ -148,7 +148,7 @@ impl App {
                 {
                     let entry = self.lane_lfo(host, &armed);
                     let cell = &lfo_band(&entry)[index];
-                    face::show_readout(&mut self.list, rows, cell.param.band, cell.param.name, &face::spelled(cell, &entry), cell.desc);
+                    face::show_value(&mut self.list, rows, cell.param.band, cell.param.name, &face::spelled(cell, &entry));
                 }
             }
             None => self.face.draw(&mut self.list, rows, &face::EMPTY, &(), |_, _| {}),
@@ -157,7 +157,7 @@ impl App {
             && let Some(file) = self.shown_file().cloned()
         {
             let cell = &FILE_BAND[index];
-            face::show_readout(&mut self.list, rows, cell.param.band, cell.param.name, &face::spelled(cell, &file), cell.desc);
+            face::show_value(&mut self.list, rows, cell.param.band, cell.param.name, &face::spelled(cell, &file));
         }
         if (matches!(self.drag, Some(Drag::Head)) || self.hover == Hover::WaveHead)
             && let Some(entry) = self.shown_file().map(File::entry)
@@ -171,7 +171,7 @@ impl App {
         if let Some(notice) = &self.notice {
             let inner = face::interior(face::readout_rect(rows));
             self.list.clip(Some(Rect::new(rect.x + inner.x, rect.y + inner.y, inner.w, inner.h)));
-            face::show_readout(&mut self.list, rows, notice.band, &notice.name, notice.reason, "");
+            face::show_value(&mut self.list, rows, notice.band, &notice.name, notice.reason);
             self.list.clip(None);
         }
         self.list.transform((0, 0), 1.0);

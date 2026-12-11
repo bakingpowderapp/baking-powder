@@ -385,15 +385,15 @@ impl Tv {
         self.drag.take().is_some()
     }
 
-    pub fn draw(&self, list: &mut DrawList, inner: Rect, p: &Params, shown: Shown, preview: Option<Wave>, desc: &str) {
+    pub fn draw(&self, list: &mut DrawList, inner: Rect, p: &Params, shown: Shown, preview: Option<Wave>) {
         match shown {
-            Shown::Envelope(which, stage) => self.draw_envelope(list, inner, p, which, stage, desc),
-            Shown::Lfo(index) => draw_lfo(list, inner, p, index, desc, self.node(shown)),
-            Shown::Wave(osc, slot) => draw_wave(list, inner, p, osc, slot, preview, desc, self.node(shown)),
+            Shown::Envelope(which, stage) => self.draw_envelope(list, inner, p, which, stage),
+            Shown::Lfo(index) => draw_lfo(list, inner, p, index, self.node(shown)),
+            Shown::Wave(osc, slot) => draw_wave(list, inner, p, osc, slot, preview, self.node(shown)),
         }
     }
 
-    fn draw_envelope(&self, list: &mut DrawList, inner: Rect, p: &Params, which: Which, stage: Stage, desc: &str) {
+    fn draw_envelope(&self, list: &mut DrawList, inner: Rect, p: &Params, which: Which, stage: Stage) {
         let env = which.envelope(p);
         let plot = plot(inner);
         let graph = Graph::new(plot, env);
@@ -431,11 +431,9 @@ impl Tv {
             let text = if font::width(&labelled, LABEL_SCALE) + GAP > column { value } else { labelled };
             list.text(plot.x + (index as i32 + 1) * column, values, &text, tone, LABEL_SCALE);
         }
-        let hint = match self.lit() {
-            Some(stage) => stage.hint(),
-            None => desc,
-        };
-        draw_hint(list, plot, values, hint);
+        if let Some(stage) = self.lit() {
+            draw_hint(list, plot, values, stage.hint());
+        }
     }
 }
 
@@ -453,7 +451,7 @@ fn sketchable(p: &mut Params, shown: Shown) -> Option<&mut Drawn> {
     }
 }
 
-fn draw_lfo(list: &mut DrawList, inner: Rect, p: &Params, index: usize, desc: &str, selected: Option<usize>) {
+fn draw_lfo(list: &mut DrawList, inner: Rect, p: &Params, index: usize, selected: Option<usize>) {
     let lfo = p.motion.lfos()[index];
     let plot = plot(inner);
     for level in GUIDES {
@@ -488,7 +486,9 @@ fn draw_lfo(list: &mut DrawList, inner: Rect, p: &Params, index: usize, desc: &s
         };
         list.text(plot.x + (slot as i32 + 1) * column, values, &font::shortened(&face::spelled(cell, p), room), Tone::Ink100, LABEL_SCALE);
     }
-    draw_hint(list, plot, values, if drawn { DRAWN_HINT } else { desc });
+    if drawn {
+        draw_hint(list, plot, values, DRAWN_HINT);
+    }
 }
 
 fn pictured(wave: Wave, phase: f64, pulse_width: f64, cycle: &Cycle) -> f64 {
@@ -525,7 +525,7 @@ fn draw_mix(list: &mut DrawList, plot: Rect, osc: &Osc, slot: usize) {
     }
 }
 
-fn draw_wave(list: &mut DrawList, inner: Rect, p: &Params, index: usize, slot: usize, preview: Option<Wave>, desc: &str, selected: Option<usize>) {
+fn draw_wave(list: &mut DrawList, inner: Rect, p: &Params, index: usize, slot: usize, preview: Option<Wave>, selected: Option<usize>) {
     let mut osc = p.oscs()[index];
     if let Some(wave) = preview {
         osc.shapes[slot] = wave;
@@ -552,5 +552,7 @@ fn draw_wave(list: &mut DrawList, inner: Rect, p: &Params, index: usize, slot: u
         let tone = if k == slot { Tone::Ink100 } else { Tone::Ink50 };
         list.text(plot.x + (k as i32 + 1) * column, values, &font::shortened(&format!("{} {}", osc.shapes[k].short(), face::spelled(cell, p)), room), tone, LABEL_SCALE);
     }
-    draw_hint(list, plot, values, if drawn { DRAWN_HINT } else { desc });
+    if drawn {
+        draw_hint(list, plot, values, DRAWN_HINT);
+    }
 }

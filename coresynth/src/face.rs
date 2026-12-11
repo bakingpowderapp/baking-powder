@@ -413,7 +413,7 @@ impl Faced for Params {
         face::automatable_of(&CORE, band, param)
     }
 
-    fn spelling(&self, band: &str, param: &str, travel: f64) -> Option<(String, &'static str)> {
+    fn spelling(&self, band: &str, param: &str, travel: f64) -> Option<String> {
         face::spelling(&CORE, band, param, travel)
     }
 
@@ -426,9 +426,8 @@ impl Params {
     pub fn draw(&self, face: &Face, list: &mut DrawList, tv: Option<(&Tv, Shown)>, idle: impl FnOnce(&mut DrawList, Rect)) {
         match tv {
             Some((tv, shown)) => {
-                let desc = face.shown_cell().or_else(|| face.picked()).map_or("", |index| CORE[index].desc);
                 let preview = face.shown_value(&CORE, self).and_then(|(_, value)| Wave::LABELS.iter().position(|label| *label == value)).map(|option| Wave::ALL[option]);
-                face.draw_pictured(list, READOUT_ROWS, &CORE, self, |list, inner| tv.draw(list, inner, self, shown, preview, desc));
+                face.draw_pictured(list, READOUT_ROWS, &CORE, self, |list, inner| tv.draw(list, inner, self, shown, preview));
             }
             None => face.draw(list, READOUT_ROWS, &CORE, self, idle),
         }

@@ -95,7 +95,7 @@ pub trait Faced {
 
     fn automatable_of(&self, band: &str, param: &str) -> Option<(usize, &'static str, &'static str)>;
 
-    fn spelling(&self, band: &str, param: &str, travel: f64) -> Option<(String, &'static str)>;
+    fn spelling(&self, band: &str, param: &str, travel: f64) -> Option<String>;
 
     fn automated_rect(&self, band: &str, param: &str, view: View) -> Option<Rect>;
 }
@@ -168,7 +168,7 @@ impl Faced for Blank {
         None
     }
 
-    fn spelling(&self, _: &str, _: &str, _: f64) -> Option<(String, &'static str)> {
+    fn spelling(&self, _: &str, _: &str, _: f64) -> Option<String> {
         None
     }
 
@@ -775,7 +775,10 @@ impl Face {
         match self.shown_value(cells, patch) {
             Some((index, value)) => {
                 let cell = &cells[index];
-                show_readout(list, rows, cell.param.band, cell.name_of(patch), &value, self.sleeping(cell).unwrap_or(cell.desc));
+                match self.sleeping(cell) {
+                    Some(reason) => show_readout(list, rows, cell.param.band, cell.name_of(patch), &value, reason),
+                    None => show_value(list, rows, cell.param.band, cell.name_of(patch), &value),
+                }
             }
             None => {
                 let rect = readout_rect(rows);

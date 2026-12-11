@@ -156,22 +156,15 @@ impl App {
         }
     }
 
-    pub(super) fn armed_spelling(&self, host: Host, armed: &Armed, travel: f64) -> Option<(String, &'static str)> {
+    pub(super) fn armed_spelling(&self, host: Host, armed: &Armed, travel: f64) -> Option<String> {
         if let Some(field) = armed.lfo {
-            return face::automatable(&LFO_BAND, "LFO", field.label()).map(|cell| (face::spell(cell.format, cell.param.scale.value(travel)), cell.desc));
+            return face::automatable(&LFO_BAND, "LFO", field.label()).map(|cell| face::spell(cell.format, cell.param.scale.value(travel)));
         }
         let percent = face::spell(Format::Percent, travel);
         match &armed.aim {
-            Aim::Gain => {
-                let desc = match host {
-                    Host::Master => "The master's volume",
-                    Host::Send(_) => "The return's volume",
-                    Host::Track(_) => "The track's volume",
-                };
-                Some((decibels(position_to_gain(travel as f32)), desc))
-            }
-            Aim::Send(_) => Some((percent, "How much of the track feeds the return")),
-            Aim::Level(row) | Aim::Wet(row) => Some((percent, self.project.rack(host).get(*row)?.mix_desc())),
+            Aim::Gain => Some(decibels(position_to_gain(travel as f32))),
+            Aim::Send(_) => Some(percent),
+            Aim::Level(row) | Aim::Wet(row) => self.project.rack(host).get(*row).map(|_| percent),
             Aim::Knob { row, band, name } => self.project.rack(host).get(*row)?.faced().spelling(band, name, travel),
         }
     }

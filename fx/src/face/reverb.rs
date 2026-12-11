@@ -49,7 +49,7 @@ const MAIN: [Cell<Reverb>; 19] = viewed(
         desc(wide(value(Rise, 1, 7, "STEREO", params::reverb::STEREO, Percent), 3), "Share of the input's left-right difference entering the tank; 0 mono"),
         desc(wide(value(Rise, 1, 10, "LOW CUT", params::reverb::LOW_CUT, HertzOffAt20), 3), "Low cut on the tank's input, 12 dB per octave; off at the bottom"),
         desc(wide(value(Rise, 1, 13, "HIGH CUT", params::reverb::HIGH_CUT, HertzOffAt20k), 3), "High cut on the tank's input, 12 dB per octave; off at the top"),
-        desc(pick(2, 0, 4, "SPACE", "TANK", choose!(Tank::ALL, tank), Tank::LABELS), "Plate builds slowly; Hall starts quickly"),
+        desc(pick(2, 0, 4, "SPACE", "TANK", choose!(Tank::ALL, tank), Tank::LABELS), "Plate: Dattorro's two cross-fed arms; Hall: a 16-line feedback delay network"),
         desc(wide(value(Rise, 2, 4, "SIZE", params::reverb::SIZE, Times), 4), "Tank size, scaling its delays"),
         desc(wide(value(Rise, 2, 8, "DECAY", params::reverb::DECAY, Seconds), 4), "Time for the tail to fall 60 dB in the mid band"),
         desc(wide(value(Rise, 2, 12, "DIFFUSE", params::reverb::DIFFUSE, Percent), 4), "Echo density in the tank"),

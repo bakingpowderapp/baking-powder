@@ -64,10 +64,10 @@ impl Take {
 }
 
 #[derive(Clone, Copy)]
-struct Shape {
+pub(crate) struct Shape {
     rate: f64,
-    reversed: bool,
-    level: f32,
+    pub(crate) reversed: bool,
+    pub(crate) level: f32,
     dark: Option<f64>,
 }
 
@@ -117,22 +117,34 @@ struct Roll {
     end: f64,
     slice: f64,
     style: RepeatStyle,
-    take: usize,
     pass: u32,
     until: f64,
 }
 
 impl Roll {
+    fn new((start, end): (f64, f64), slice: f64, style: RepeatStyle) -> Roll {
+        Roll { start, end, slice, style, pass: 0, until: (start + slice).min(end) }
+    }
+
     fn length(&self) -> f64 {
         self.end - self.start
     }
 
+    fn share(&self, beat: f64) -> f64 {
+        (beat - self.start) / self.length()
+    }
+
     fn stage(&self, from: f64) -> u32 {
-        let stage = ((from - self.start) / self.length() * f64::from(STAGES) + EDGE).floor();
+        let stage = (self.share(from) * f64::from(STAGES) + EDGE).floor();
         (stage.max(0.0) as u32).min(STAGES - 1)
     }
 
-    fn pass(&self, from: f64) -> (f64, Option<Shape>) {
+    fn step(&mut self) -> Option<Option<Shape>> {
+        if self.until >= self.end - EDGE {
+            return None;
+        }
+        let from = self.until;
+        self.pass += 1;
         let turn = self.pass as i32;
         let (span, shape) = match self.style {
             RepeatStyle::Stutter => (self.slice, Some(Shape::FLAT)),
@@ -145,35 +157,66 @@ impl Roll {
                 (staged(self.slice, stage).min(ends - from), Some(Shape::FLAT))
             }
             RepeatStyle::Drop => {
-                let rate = (1.0 - DROP_DEPTH * (from - self.start) / self.length()).max(DROP_FLOOR);
+                let rate = (1.0 - DROP_DEPTH * self.share(from)).max(DROP_FLOOR);
                 (self.slice / rate, Some(Shape { rate, ..Shape::FLAT }))
             }
         };
-        ((from + span).min(self.end), shape)
+        self.until = (from + span).min(self.end);
+        Some(shape)
     }
+}
+
+pub(crate) struct Pass {
+    pub(crate) from: f64,
+    pub(crate) until: f64,
+    pub(crate) live: bool,
+    pub(crate) shape: Option<Shape>,
+}
+
+pub(crate) fn passes(p: &params::Repeat) -> impl Iterator<Item = Pass> {
+    let window = Window::of(p);
+    let mut roll = Roll::new(window.span(1), sliced(p, window.length).0, p.style);
+    let mut next = Some((roll.start, Some(Shape::FLAT)));
+    std::iter::from_fn(move || {
+        let (from, shape) = next.take()?;
+        let (until, live) = (roll.until, roll.pass == 0);
+        next = roll.step().map(|shape| (until, shape));
+        Some(Pass { from: roll.share(from), until: roll.share(until), live, shape })
+    })
+}
+
+pub(crate) fn sliced(p: &params::Repeat, length: f64) -> (f64, f64) {
+    let parts = if p.style == RepeatStyle::Build { f64::from(STAGES) } else { 2.0 };
+    let cap = (length / parts).min(LONGEST_SLICE_BEATS);
+    (p.rate.beats().min(cap), cap)
 }
 
 #[derive(Clone, Copy)]
-struct Window {
-    period: f64,
-    length: f64,
-    back: f64,
+pub(crate) struct Window {
+    pub(crate) period: f64,
+    pub(crate) length: f64,
+    pub(crate) slots: usize,
+    pub(crate) back: usize,
 }
 
 impl Window {
-    fn of(p: &params::Repeat) -> Window {
+    pub(crate) fn of(p: &params::Repeat) -> Window {
         let period = p.every.beats();
         let length = p.length.beats().min(period);
-        let slots = (period / length + EDGE).floor().max(1.0);
-        Window { period, length, back: (p.offset as f64).min(slots - 1.0) * length }
+        let slots = (period / length + EDGE).floor().max(1.0) as usize;
+        Window { period, length, slots, back: ((1.0 - p.position) * (slots - 1) as f64).round() as usize }
+    }
+
+    fn shift(&self) -> f64 {
+        self.back as f64 * self.length
     }
 
     fn slot(&self, beat: f64) -> i64 {
-        ((beat + self.back + self.length) / self.period).floor() as i64
+        ((beat + self.shift() + self.length) / self.period).floor() as i64
     }
 
-    fn span(&self, slot: i64) -> (f64, f64) {
-        let end = slot as f64 * self.period - self.back;
+    pub(crate) fn span(&self, slot: i64) -> (f64, f64) {
+        let end = slot as f64 * self.period - self.shift();
         (end - self.length, end)
     }
 }
@@ -184,11 +227,14 @@ pub struct Repeat {
     takes: [Take; TAKES],
     voices: [Voice; VOICES],
     roll: Option<Roll>,
+    take: usize,
     spare: usize,
     gate: f32,
     shut: bool,
     ramp: f32,
     last: Option<f64>,
+    phase: f32,
+    through: f32,
 }
 
 fn drawn(slot: i64, turn: i64) -> f64 {
@@ -224,25 +270,23 @@ impl Repeat {
 
     fn begin(&mut self, p: &params::Repeat, window: Window, slot: i64, frames_per_beat: f64) {
         self.release();
-        let build = p.style == RepeatStyle::Build;
-        let cap = (window.length / if build { f64::from(STAGES) } else { 2.0 }).min(LONGEST_SLICE_BEATS);
-        let Some(slice) = diced(p.rate.beats().min(cap), cap, slot, p.dice) else {
+        let (slice, cap) = sliced(p, window.length);
+        let Some(slice) = diced(slice, cap, slot, p.dice) else {
             return;
         };
-        let shortest = if build { staged(slice, STAGES - 1) } else { slice };
+        let shortest = if p.style == RepeatStyle::Build { staged(slice, STAGES - 1) } else { slice };
         let crossfade = (CROSSFADE_SECONDS * self.sample_rate).min(shortest * frames_per_beat / 2.0).max(1.0);
         self.ramp = (1.0 / crossfade) as f32;
-        let take = self.spare;
-        self.spare = (take + 1) % TAKES;
-        self.takes[take].begin(&self.history);
-        let (start, end) = window.span(slot);
-        self.roll = Some(Roll { start, end, slice, style: p.style, take, pass: 0, until: (start + slice).min(end) });
+        self.take = self.spare;
+        self.spare = (self.take + 1) % TAKES;
+        self.takes[self.take].begin(&self.history);
+        self.roll = Some(Roll::new(window.span(slot), slice, p.style));
     }
 
-    fn sound(&mut self, roll: &Roll, shape: Shape, frames_per_beat: f64) {
-        let (origin, step) = if shape.reversed { (roll.slice * frames_per_beat - 1.0, -1.0) } else { (0.0, shape.rate) };
+    fn sound(&mut self, slice: f64, shape: Shape, frames_per_beat: f64) {
+        let (origin, step) = if shape.reversed { (slice * frames_per_beat - 1.0, -1.0) } else { (0.0, shape.rate) };
         let quietest = (0..VOICES).min_by(|a, b| self.voices[*a].gain.total_cmp(&self.voices[*b].gain)).unwrap_or(0);
-        self.voices[quietest] = Voice { take: roll.take, origin, step, age: 0.0, level: shape.level, gain: 0.0, held: true, dark: shape.dark.map(|hz| lp_coeff(hz, self.sample_rate)), state: [0.0; 2] };
+        self.voices[quietest] = Voice { take: self.take, origin, step, age: 0.0, level: shape.level, gain: 0.0, held: true, dark: shape.dark.map(|hz| lp_coeff(hz, self.sample_rate)), state: [0.0; 2] };
     }
 
     fn advance(&mut self, now: f64, frames_per_beat: f64) {
@@ -250,28 +294,24 @@ impl Repeat {
             return;
         };
         while now >= roll.until - EDGE {
-            if roll.until >= roll.end - EDGE {
+            let Some(shape) = roll.step() else {
                 self.release();
                 return;
-            }
-            let from = roll.until;
-            roll.pass += 1;
-            let (until, shape) = roll.pass(from);
-            roll.until = until;
+            };
             self.shut = true;
             for voice in &mut self.voices {
                 voice.held = false;
             }
             if let Some(shape) = shape {
-                self.sound(&roll, shape, frames_per_beat);
+                self.sound(roll.slice, shape, frames_per_beat);
             }
         }
         self.roll = Some(roll);
     }
 
     fn mix(&mut self, dry: (f32, f32)) -> (f32, f32) {
-        if let Some(roll) = &self.roll {
-            self.takes[roll.take].push(dry.0, dry.1);
+        if self.roll.is_some() {
+            self.takes[self.take].push(dry.0, dry.1);
         }
         self.history[0].push(dry.0);
         self.history[1].push(dry.1);
@@ -293,12 +333,20 @@ impl Unit for Repeat {
         let crossfade = (CROSSFADE_SECONDS * sample_rate).max(1.0);
         let lead = crossfade.ceil() as usize + 2;
         let room = (LONGEST_SLICE_BEATS * 60.0 / LEAST_BPM * sample_rate).ceil() as usize + lead;
-        Repeat { sample_rate, history: [Ring::new(lead), Ring::new(lead)], takes: [Take::new(lead, room), Take::new(lead, room)], voices: [Voice::IDLE; VOICES], roll: None, spare: 0, gate: 1.0, shut: false, ramp: (1.0 / crossfade) as f32, last: None }
+        Repeat { sample_rate, history: [Ring::new(lead), Ring::new(lead)], takes: [Take::new(lead, room), Take::new(lead, room)], voices: [Voice::IDLE; VOICES], roll: None, take: 0, spare: 0, gate: 1.0, shut: false, ramp: (1.0 / crossfade) as f32, last: None, phase: f32::NEG_INFINITY, through: -1.0 }
     }
 
     fn restart(&mut self) {
         self.release();
         self.last = None;
+    }
+
+    fn gauge(&self) -> f32 {
+        self.through
+    }
+
+    fn signal(&self) -> f32 {
+        self.phase
     }
 
     fn process(&mut self, l: &mut [f32], r: &mut [f32], p: &params::Repeat, wet: f32, clock: &Clock) {
@@ -328,5 +376,7 @@ impl Unit for Repeat {
             l[i] = dry.0 + (out.0 - dry.0) * wet;
             r[i] = dry.1 + (out.1 - dry.1) * wet;
         }
+        self.phase = self.last.map_or(f32::NEG_INFINITY, |now| (now / window.period).rem_euclid(1.0) as f32);
+        self.through = self.last.zip(self.roll).map_or(-1.0, |(now, roll)| roll.share(now).clamp(0.0, 1.0) as f32);
     }
 }

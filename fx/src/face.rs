@@ -5,7 +5,7 @@ use crate::Params;
 use sdk::keyboard::Key;
 use sdk::param::{self, Param};
 use crate::params::{self as params, FREAK_BANDS, Age, BandStereo, Channel, ChorusMode, Compressor, Curve, DelayMode, Delay, EarlyPattern, Eq, EqBand, Filtered, FlangerMode, FlangerShape, Freak, FreakSlope, Gate, Lookahead, LookaheadCurve, DetectMode, DetectSlope, DetectStereo, Motion, MotionMode, Pass, PhaserShape, Repeat, RepeatStyle, Reverb, RippleShape, Routing, STAGES, STAGE_LABELS, Shape, Sidechain, Signal, Slope, Slot, Space, Suppressor, Tank, Time, Transient, Utility, VolumeLfo, EQ_BANDS, PASS_BANDS, FLIP_LABELS};
-use crate::picture::{draw_banded, draw_curve, draw_duck, draw_filter, draw_duck_tv, draw_ramp, draw_reduction, draw_shape, draw_space, draw_suppress};
+use crate::picture::{draw_banded, draw_curve, draw_duck, draw_filter, draw_duck_tv, draw_ramp, draw_reduction, draw_roll, draw_shape, draw_space, draw_suppress};
 use crate::picture::Picture;
 use sdk::spectrum::{CURVE, Spectrum};
 
@@ -342,6 +342,11 @@ impl Slot {
                 let shown = face.shown_value(&time::CELLS, p);
                 let caption = shown.as_ref().map(|(index, value)| (&time::CELLS[*index], value.as_str()));
                 face.draw_pictured(list, rows, &time::CELLS, p, |list, inner| draw_ramp(list, inner, caption, p, gauge, signal));
+            }
+            Params::Repeat(p) => {
+                let shown = face.shown_value(&repeat::CELLS, p);
+                let caption = shown.as_ref().map(|(index, value)| (&repeat::CELLS[*index], value.as_str()));
+                face.draw_pictured(list, rows, &repeat::CELLS, p, |list, inner| draw_roll(list, inner, p, caption, signal, gauge));
             }
             _ => self.draw_plain(face, list, picture),
         }

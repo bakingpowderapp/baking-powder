@@ -5,6 +5,7 @@ mod freak;
 mod lfo;
 mod motion;
 mod ramp;
+mod roll;
 mod space;
 mod suppress;
 
@@ -21,6 +22,7 @@ pub(crate) use filter::draw_filter;
 pub(crate) use freak::draw_banded;
 pub(crate) use lfo::draw_shape;
 pub(crate) use ramp::draw_ramp;
+pub(crate) use roll::draw_roll;
 pub(crate) use space::draw_space;
 pub(crate) use suppress::draw_suppress;
 
@@ -58,16 +60,20 @@ fn plot_over_caption(inner: Rect) -> Rect {
 }
 
 fn captioned<P>(list: &mut DrawList, inner: Rect, cell: &Cell<P>, value: &str) -> Rect {
+    labelled(list, inner, [cell.param.band, cell.param.name], value, cell.desc)
+}
+
+fn labelled(list: &mut DrawList, inner: Rect, names: [&str; 2], value: &str, about: &str) -> Rect {
     let (foot, line, plot) = (caption_foot(inner), caption_line(inner), plot_over_caption(inner));
     let base = line + font::GLYPH_H * (READOUT_SCALE - LABEL_SCALE);
     let mut x = plot.x;
-    for (text, tone) in [(cell.param.band, Tone::Ink50), (cell.param.name, Tone::Ink75)] {
+    for (text, tone) in names.into_iter().zip([Tone::Ink50, Tone::Ink75]) {
         list.text(x, base, text, tone, LABEL_SCALE);
         x += font::width(text, LABEL_SCALE) + GAP;
     }
     x += GAP;
     list.text(x, line, &font::shortened(value, font::glyphs_in(plot.x + plot.w - x, READOUT_SCALE)), Tone::Ink100, READOUT_SCALE);
-    list.text(plot.x, foot, &font::shortened(cell.desc, font::glyphs_in(plot.w, LABEL_SCALE)), Tone::Ink75, LABEL_SCALE);
+    list.text(plot.x, foot, &font::shortened(about, font::glyphs_in(plot.w, LABEL_SCALE)), Tone::Ink75, LABEL_SCALE);
     plot
 }
 

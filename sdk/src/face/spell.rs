@@ -46,7 +46,6 @@ pub enum Format {
     Times,
     Ratio,
     Range,
-    Sixteenths,
     Octaves,
     Balance,
     Flat,
@@ -110,7 +109,6 @@ pub fn spell(format: Format, value: f64) -> String {
         Times => format!("×{value:.2}"),
         Ratio => ratio(value),
         Range => off_or(value >= 60.0, || format!("{value:.1} dB")),
-        Sixteenths => format!("{}/16", value.round() as i64),
         Octaves => format!("{value:.2} oct"),
         Balance => balance(value),
         Flat => {
@@ -215,7 +213,6 @@ pub fn read(format: Format, text: &str) -> Option<f64> {
         Spread => amount(text, DEGREES).map(|degrees| degrees / 180.0),
         Times => amount(text.trim_start_matches(['x', '×']), &[("x", 1.0), ("×", 1.0)]),
         Ratio => amount(text, &[(":1", 1.0)]),
-        Sixteenths => amount(text, &[("/16", 1.0)]),
         Octaves => amount(text, &[("oct", 1.0)]),
         Balance => named(text, "c", 0.0).or_else(|| ended(text, 'l', 'r').map(|n| n / 100.0)),
         Flat => named(text, "flat", 0.0).or_else(|| amount(text, PERCENT).map(|n| n / 100.0)),
@@ -236,7 +233,6 @@ pub fn suffix(format: Format) -> &'static str {
         Degrees | Spread => "°",
         Times => "×",
         Ratio => ":1",
-        Sixteenths => "/16",
         Octaves => " oct",
         Integer | SignedInteger | TwoPlaces | Tenths | Shelf | Balance => "",
     }

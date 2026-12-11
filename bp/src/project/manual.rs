@@ -7,7 +7,7 @@ use sdk::schema::{Fields, bounded, either, one_of};
 
 const ABOUT: [&str; 7] = [
     "Project schema; each list opens with its description, then item shapes.",
-    "Unit suffixes: Ms, S, Hz, Db, Bpm, Beats, Seconds, Sixteenths, Semitones, Cents, Octaves, Times.",
+    "Unit suffixes: Ms, S, Hz, Db, Bpm, Beats, Seconds, Semitones, Cents, Octaves, Times.",
     "Omitted keys take defaults; unknown keys are ignored; out-of-range numbers clamp.",
     "References are zero-based list indices; omit for none.",
     "Beats are song-relative, four per bar; note startBeat is clip-relative.",

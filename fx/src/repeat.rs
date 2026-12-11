@@ -338,6 +338,7 @@ impl Unit for Repeat {
 
     fn restart(&mut self) {
         self.release();
+        self.gate = 1.0;
         self.last = None;
     }
 

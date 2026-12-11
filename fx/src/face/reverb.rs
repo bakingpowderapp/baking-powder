@@ -24,14 +24,14 @@ fn tap_tempo(synced: bool, ms: &mut f64, division: &mut Division, bpm: f64) {
 }
 
 macro_rules! tap_cells {
-    ($row:expr, $column:expr, $n:literal, $tm:expr, $lv:expr, $sd:expr, $cr:expr, $ms:ident, $sync:ident, $division:ident, $level:ident) => {
+    ($row:expr, $n:literal, $tm:expr, $lv:expr, $sd:expr, $cr:expr, $ms:ident, $sync:ident, $division:ident, $level:ident) => {
         [
-            desc(tempo(unless(toggle($row, $column, concat!("SY", $n), "TAPS", concat!("TAP ", $n, " SYNC"), flag!($sync)), |p| p.$level <= 0.0), |p, bpm| tap_tempo(p.$sync, &mut p.$ms, &mut p.$division, bpm)), concat!("Sync free tap ", $n, " to tempo")),
-            desc(unless(value(Rise, $row, $column + 1, concat!("TM", $n), $tm, MillisTenth), |p| p.$level <= 0.0 || p.$sync), concat!("Free tap ", $n, " time; ignores PRE")),
-            desc(unless(pick($row, $column + 2, 2, "TAPS", concat!("TAP ", $n, " DIVISION"), choose!(&Division::ALL, $division), DIVISIONS), |p| p.$level <= 0.0 || !p.$sync), concat!("Synced free tap ", $n, " division; caps at 2 s")),
-            desc(value(Rise, $row, $column + 4, concat!("LV", $n), $lv, Percent), concat!("Free tap ", $n, " level; 0 is off")),
-            desc(unless(value(Pan, $row, $column + 5, concat!("SD", $n), $sd, Balance), |p| p.$level <= 0.0), concat!("Free tap ", $n, " pan")),
-            desc(unless(value(Rise, $row, $column + 6, concat!("CR", $n), $cr, Percent), |p| p.$level <= 0.0), concat!("Free tap ", $n, " input at full STE: 0 own channel, 100% opposite")),
+            desc(tempo(unless(wide(toggle($row, 3, concat!("SYNC ", $n), "TAPS", concat!("TAP ", $n, " SYNC"), flag!($sync)), 2), |p| p.$level <= 0.0), |p, bpm| tap_tempo(p.$sync, &mut p.$ms, &mut p.$division, bpm)), concat!("Sync free tap ", $n, " to tempo")),
+            desc(unless(wide(value(Rise, $row, 5, concat!("TIME ", $n), $tm, MillisTenth), 3), |p| p.$level <= 0.0 || p.$sync), concat!("Free tap ", $n, " time; ignores PRE")),
+            desc(unless(pick($row, 8, 2, "TAPS", concat!("TAP ", $n, " DIVISION"), choose!(&Division::ALL, $division), DIVISIONS), |p| p.$level <= 0.0 || !p.$sync), concat!("Synced free tap ", $n, " division; caps at 2 s")),
+            desc(wide(value(Rise, $row, 0, concat!("TAP ", $n, " LEVEL"), $lv, Percent), 3), concat!("Free tap ", $n, " level; 0 is off")),
+            desc(unless(wide(value(Pan, $row, 10, concat!("PAN ", $n), $sd, Balance), 3), |p| p.$level <= 0.0), concat!("Free tap ", $n, " pan")),
+            desc(unless(wide(value(Rise, $row, 13, concat!("CROSS FEED ", $n), $cr, Percent), 3), |p| p.$level <= 0.0), concat!("Free tap ", $n, " input at full STE: 0 own channel, 100% opposite")),
         ]
     };
 }
@@ -111,12 +111,12 @@ static MAIN: [Cell<Reverb>; 47] = viewed(
 const FILTER1: [Cell<Reverb>; 6] = viewed(filter_cells!(0, "FILTER 1", "the reverb", params::reverb::FILTER1, filter1), A);
 const FILTER2: [Cell<Reverb>; 6] = viewed(filter_cells!(1, "FILTER 2", "the reverb", params::reverb::FILTER2, filter2), A);
 
-const TAP1: [Cell<Reverb>; 6] = viewed(tap_cells!(1, 0, "1", params::reverb::TAP1_TIME, params::reverb::TAP1_LEVEL, params::reverb::TAP1_SIDE, params::reverb::TAP1_CROSS, tap1_ms, tap1_sync, tap1_division, tap1_level), B);
-const TAP2: [Cell<Reverb>; 6] = viewed(tap_cells!(2, 0, "2", params::reverb::TAP2_TIME, params::reverb::TAP2_LEVEL, params::reverb::TAP2_SIDE, params::reverb::TAP2_CROSS, tap2_ms, tap2_sync, tap2_division, tap2_level), B);
-const TAP3: [Cell<Reverb>; 6] = viewed(tap_cells!(3, 0, "3", params::reverb::TAP3_TIME, params::reverb::TAP3_LEVEL, params::reverb::TAP3_SIDE, params::reverb::TAP3_CROSS, tap3_ms, tap3_sync, tap3_division, tap3_level), B);
-const TAP4: [Cell<Reverb>; 6] = viewed(tap_cells!(4, 0, "4", params::reverb::TAP4_TIME, params::reverb::TAP4_LEVEL, params::reverb::TAP4_SIDE, params::reverb::TAP4_CROSS, tap4_ms, tap4_sync, tap4_division, tap4_level), B);
-const TAP5: [Cell<Reverb>; 6] = viewed(tap_cells!(5, 0, "5", params::reverb::TAP5_TIME, params::reverb::TAP5_LEVEL, params::reverb::TAP5_SIDE, params::reverb::TAP5_CROSS, tap5_ms, tap5_sync, tap5_division, tap5_level), B);
+const TAP1: [Cell<Reverb>; 6] = viewed(tap_cells!(1, "1", params::reverb::TAP1_TIME, params::reverb::TAP1_LEVEL, params::reverb::TAP1_SIDE, params::reverb::TAP1_CROSS, tap1_ms, tap1_sync, tap1_division, tap1_level), B);
+const TAP2: [Cell<Reverb>; 6] = viewed(tap_cells!(2, "2", params::reverb::TAP2_TIME, params::reverb::TAP2_LEVEL, params::reverb::TAP2_SIDE, params::reverb::TAP2_CROSS, tap2_ms, tap2_sync, tap2_division, tap2_level), B);
+const TAP3: [Cell<Reverb>; 6] = viewed(tap_cells!(3, "3", params::reverb::TAP3_TIME, params::reverb::TAP3_LEVEL, params::reverb::TAP3_SIDE, params::reverb::TAP3_CROSS, tap3_ms, tap3_sync, tap3_division, tap3_level), B);
+const TAP4: [Cell<Reverb>; 6] = viewed(tap_cells!(4, "4", params::reverb::TAP4_TIME, params::reverb::TAP4_LEVEL, params::reverb::TAP4_SIDE, params::reverb::TAP4_CROSS, tap4_ms, tap4_sync, tap4_division, tap4_level), B);
+const TAP5: [Cell<Reverb>; 6] = viewed(tap_cells!(5, "5", params::reverb::TAP5_TIME, params::reverb::TAP5_LEVEL, params::reverb::TAP5_SIDE, params::reverb::TAP5_CROSS, tap5_ms, tap5_sync, tap5_division, tap5_level), B);
 
-const SCATTER: [Cell<Reverb>; 1] = viewed([desc(unless(value(Rise, 6, 0, "TSC", params::reverb::TAP_SCATTER, Percent), |p| !p.tapping()), "Free-tap stereo spread over 16 ms; 0 is off")], B);
+const SCATTER: [Cell<Reverb>; 1] = viewed([desc(unless(wide(value(Rise, 6, 0, "TAP SCATTER", params::reverb::TAP_SCATTER, Percent), 3), |p| !p.tapping()), "Free-tap stereo spread over 16 ms; 0 is off")], B);
 
 pub(crate) static CELLS: [Cell<Reverb>; 103] = flat(&[&TABS, &HEAD, &MAIN, &FILTER1, &FILTER2, &TAP1, &TAP2, &TAP3, &TAP4, &TAP5, &SCATTER]);

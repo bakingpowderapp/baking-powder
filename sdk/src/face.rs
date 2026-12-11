@@ -443,20 +443,20 @@ impl Face {
         }
     }
 
-    fn preview<P>(&self, cell: &Cell<P>, text: &str) -> Option<String> {
+    fn preview<P>(&self, cell: &Cell<P>, patch: &P, text: &str) -> Option<String> {
         let value = self.typed_value(cell, text)?;
         match cell.kind {
-            Rise | Centre | Pan => Some(spell(cell.format, clamped(cell, value))),
+            Rise | Centre | Pan => Some(spell(cell.format, clamped(cell, patch, value))),
 
             _ => self.words_of(cell).get(value as usize).map(|word| String::from(*word)),
         }
     }
 
-    fn draw_entry<P>(&self, list: &mut DrawList, rows: i32, cells: &[Cell<P>], entry: &Entry) {
+    fn draw_entry<P>(&self, list: &mut DrawList, rows: i32, cells: &[Cell<P>], patch: &P, entry: &Entry) {
         let Some(cell) = cells.get(entry.cell) else {
             return;
         };
-        let hint = match (entry.text.is_empty(), self.preview(cell, &entry.text)) {
+        let hint = match (entry.text.is_empty(), self.preview(cell, patch, &entry.text)) {
             (true, _) => String::from(TYPE_HINT),
             (false, Some(preview)) => format!("Return sets {preview}, Escape leaves"),
             (false, None) => String::from(UNREAD_HINT),
@@ -563,7 +563,7 @@ impl Face {
             return true;
         }
         match cell.kind {
-            Rise | Centre | Pan => self.drag = Some(Drag { cell: index, origin_y: y, last_y: y, anchor: cell.param.scale.travel((cell.param.get)(patch)), armed: false, again: self.picked == Some(index) }),
+            Rise | Centre | Pan => self.drag = Some(Drag { cell: index, origin_y: y, last_y: y, anchor: cell.scale_of(patch).travel((cell.param.get)(patch)), armed: false, again: self.picked == Some(index) }),
             Toggle | Switch => {
                 (cell.param.set)(patch, next_word(cell, (cell.param.get)(patch)));
                 if let Some(tempo) = cell.tempo {
@@ -655,7 +655,8 @@ impl Face {
         if !drag.armed {
             return false;
         }
-        (cell.param.set)(patch, cell.param.scale.value(drag.anchor + f64::from(drag.origin_y - y) / THROW));
+        let scale = cell.scale_of(patch);
+        (cell.param.set)(patch, scale.value(drag.anchor + f64::from(drag.origin_y - y) / THROW));
         true
     }
 
@@ -711,7 +712,7 @@ impl Face {
 
     pub fn draw_pictured<P>(&self, list: &mut DrawList, rows: i32, cells: &[Cell<P>], patch: &P, picture: impl FnOnce(&mut DrawList, Rect)) {
         match &self.entry {
-            Some(entry) => self.draw_entry(list, rows, cells, entry),
+            Some(entry) => self.draw_entry(list, rows, cells, patch, entry),
             None => {
                 let rect = readout_rect(rows);
                 list.frame(rect, FRAME, Tone::Ink100);
@@ -768,7 +769,7 @@ impl Face {
 
     fn draw_readout<P>(&self, list: &mut DrawList, rows: i32, cells: &[Cell<P>], patch: &P, rest: impl FnOnce(&mut DrawList, Rect)) {
         if let Some(entry) = &self.entry {
-            self.draw_entry(list, rows, cells, entry);
+            self.draw_entry(list, rows, cells, patch, entry);
             return;
         }
         match self.shown_value(cells, patch) {
@@ -819,8 +820,8 @@ impl Face {
                     None => draw_word_cell(list, rect, option, open, hovered),
                 }
             }
-            Rise | Centre => draw_value_cell(list, rect, cell.kind == Centre, cell.param.scale.travel(value), label, hovered),
-            Pan => draw_pan_cell(list, rect, cell.param.scale.travel(value), label, hovered),
+            Rise | Centre => draw_value_cell(list, rect, cell.kind == Centre, cell.scale_of(patch).travel(value), label, hovered),
+            Pan => draw_pan_cell(list, rect, cell.scale_of(patch).travel(value), label, hovered),
             Button(_) => draw_word_cell(list, rect, label, false, hovered),
             Page(index) => draw_word_cell(list, rect, label, self.page == index, hovered),
             Open(first, count) => draw_word_cell(list, rect, label, self.opened(first, count), hovered),
@@ -831,7 +832,7 @@ impl Face {
         }
         if cell.kind == Pick || cell.menu.is_some() {
             let fill = match cell.kind {
-                Rise | Centre => fill_rows(cell.kind == Centre, cell.param.scale.travel(value)),
+                Rise | Centre => fill_rows(cell.kind == Centre, cell.scale_of(patch).travel(value)),
                 _ => None,
             };
             let lit = open && cell.kind == Pick;

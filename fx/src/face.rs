@@ -1,6 +1,6 @@
 use sdk::division::{self, Division};
 use sdk::draw::{DrawList, Rect};
-use sdk::face::{self, Act, Cell, Face, Faced, Format::*, Kind::*, VALUE_SCALE, button, choice, choose, desc, field, flag, flat, held, inert, open, page, paged, pick, refuses, saved, switch, tempo, title, toggle, trayed, unless, value, viewed, wide, widened, View};
+use sdk::face::{self, Act, Cell, Face, Faced, Format::*, Kind::*, VALUE_SCALE, button, choice, choose, desc, field, flag, flat, held, inert, linear, open, page, paged, pick, refuses, saved, scaled, switch, tempo, title, toggle, trayed, unless, value, viewed, wide, widened, View};
 use crate::Params;
 use sdk::keyboard::Key;
 use sdk::param::{self, Param};

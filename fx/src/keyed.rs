@@ -32,6 +32,7 @@ pub(crate) fn description(kind: Kind, key: &str) -> Option<&'static str> {
         (Kind::Gate, "returnDb") => "closing threshold offset below thresholdDb",
         (Kind::Gate, "releaseMs") => "closing time after holdMs",
         (Kind::VolumeLfo, "sync") => "true follows division; false, rateHz",
+        (Kind::Repeat, "position") => "the slot of its period the roll sits in, counted from the start in steps of length and held to the slots there are; left out, the roll takes the last slot, which leads into the next period; a lane spells slots 1 to 15, and 16, its top, is the last slot",
         (Kind::Reverb, "earlyLevel") => "early-reflection level; follows preDelayMs and stops with input",
         (Kind::Reverb, "earlyWidth") => "early width; 0 centered, 1 the full stereo pattern",
         (Kind::Reverb, "earlyOwnLevel") => "early reflections use earlyLevel independently of forwardLevel",

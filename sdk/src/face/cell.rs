@@ -54,6 +54,7 @@ pub struct Cell<P: 'static> {
     pub named: Option<fn(&P) -> &'static str>,
     pub menu: Option<Menu<P>>,
     pub param: Param<P>,
+    pub scaled: Option<fn(&P) -> Scale>,
     pub format: Format,
     pub options: &'static [&'static str],
     pub inert: fn(&P) -> bool,
@@ -87,6 +88,10 @@ impl<P> Cell<P> {
     pub(super) fn name_of(&self, patch: &P) -> &'static str {
         self.named.map_or(self.param.name, |named| named(patch))
     }
+
+    pub(super) fn scale_of(&self, patch: &P) -> Scale {
+        self.scaled.map_or(self.param.scale, |scaled| scaled(patch))
+    }
 }
 
 pub fn never<P>(_: &P) -> bool {
@@ -94,15 +99,15 @@ pub fn never<P>(_: &P) -> bool {
 }
 
 pub const fn value<P>(kind: Kind, row: i32, column: i32, label: &'static str, param: Param<P>, format: Format) -> Cell<P> {
-    Cell { row, column, span: 1, kind, label, named: None, menu: None, param, format, options: &[], inert: never, refuses: never, icon: None, tempo: None, desc: "", page: None, pages: 1, held: false, tray: None }
+    Cell { row, column, span: 1, kind, label, named: None, menu: None, param, scaled: None, format, options: &[], inert: never, refuses: never, icon: None, tempo: None, desc: "", page: None, pages: 1, held: false, tray: None }
 }
 
 pub const fn toggle<P>(row: i32, column: i32, label: &'static str, band: &'static str, param: &'static str, field: Field<P>) -> Cell<P> {
-    Cell { row, column, span: 1, kind: Kind::Toggle, label, named: None, menu: None, param: Param::new(band, param, field, Scale::Steps(&OFF_ON)), format: Format::Percent, options: &[], inert: never, refuses: never, icon: None, tempo: None, desc: "", page: None, pages: 1, held: false, tray: None }
+    Cell { row, column, span: 1, kind: Kind::Toggle, label, named: None, menu: None, param: Param::new(band, param, field, Scale::Steps(&OFF_ON)), scaled: None, format: Format::Percent, options: &[], inert: never, refuses: never, icon: None, tempo: None, desc: "", page: None, pages: 1, held: false, tray: None }
 }
 
 pub const fn switch<P>(row: i32, column: i32, words: &'static [&'static str], band: &'static str, param: &'static str, field: Field<P>) -> Cell<P> {
-    Cell { row, column, span: 1, kind: Kind::Switch, label: "", named: None, menu: None, param: Param::new(band, param, field, Scale::Steps(worded(words))), format: Format::Percent, options: words, inert: never, refuses: never, icon: None, tempo: None, desc: "", page: None, pages: 1, held: false, tray: None }
+    Cell { row, column, span: 1, kind: Kind::Switch, label: "", named: None, menu: None, param: Param::new(band, param, field, Scale::Steps(worded(words))), scaled: None, format: Format::Percent, options: words, inert: never, refuses: never, icon: None, tempo: None, desc: "", page: None, pages: 1, held: false, tray: None }
 }
 
 const fn worded(words: &'static [&'static str]) -> &'static [&'static str] {
@@ -114,15 +119,15 @@ const fn chosen(options: &'static [&'static str]) -> Scale {
 }
 
 pub const fn pick<P>(row: i32, column: i32, span: i32, band: &'static str, param: &'static str, field: Field<P>, options: &'static [&'static str]) -> Cell<P> {
-    Cell { row, column, span, kind: Kind::Pick, label: "", named: None, menu: None, param: Param::new(band, param, field, chosen(options)), format: Format::Integer, options, inert: never, refuses: never, icon: None, tempo: None, desc: "", page: None, pages: 1, held: false, tray: None }
+    Cell { row, column, span, kind: Kind::Pick, label: "", named: None, menu: None, param: Param::new(band, param, field, chosen(options)), scaled: None, format: Format::Integer, options, inert: never, refuses: never, icon: None, tempo: None, desc: "", page: None, pages: 1, held: false, tray: None }
 }
 
 pub const fn button<P>(row: i32, column: i32, label: &'static str, band: &'static str, param: &'static str, act: Act) -> Cell<P> {
-    Cell { row, column, span: 1, kind: Kind::Button(act), label, named: None, menu: None, param: Param::new(band, param, field!(zero, ignore), UNIT), format: Format::Percent, options: &[], inert: never, refuses: never, icon: None, tempo: None, desc: "", page: None, pages: 1, held: false, tray: None }
+    Cell { row, column, span: 1, kind: Kind::Button(act), label, named: None, menu: None, param: Param::new(band, param, field!(zero, ignore), UNIT), scaled: None, format: Format::Percent, options: &[], inert: never, refuses: never, icon: None, tempo: None, desc: "", page: None, pages: 1, held: false, tray: None }
 }
 
 pub const fn page<P>(row: i32, column: i32, label: &'static str, band: &'static str, param: &'static str, index: usize) -> Cell<P> {
-    Cell { row, column, span: 1, kind: Kind::Page(index), label, named: None, menu: None, param: Param::new(band, param, field!(zero, ignore), UNIT), format: Format::Percent, options: &[], inert: never, refuses: never, icon: None, tempo: None, desc: "", page: None, pages: 1, held: false, tray: None }
+    Cell { row, column, span: 1, kind: Kind::Page(index), label, named: None, menu: None, param: Param::new(band, param, field!(zero, ignore), UNIT), scaled: None, format: Format::Percent, options: &[], inert: never, refuses: never, icon: None, tempo: None, desc: "", page: None, pages: 1, held: false, tray: None }
 }
 
 pub const fn open<P>(row: i32, column: i32, label: &'static str, band: &'static str, param: &'static str, first: usize, count: usize) -> Cell<P> {
@@ -159,6 +164,10 @@ pub const fn inert<P>(cell: Cell<P>, inert: fn(&P) -> bool) -> Cell<P> {
 
 pub const fn refuses<P>(cell: Cell<P>, refuses: fn(&P) -> bool) -> Cell<P> {
     Cell { refuses, ..cell }
+}
+
+pub const fn scaled<P>(cell: Cell<P>, scaled: fn(&P) -> Scale) -> Cell<P> {
+    Cell { scaled: Some(scaled), ..cell }
 }
 
 pub const fn icon<P>(cell: Cell<P>, icon: Icon) -> Cell<P> {
@@ -337,14 +346,15 @@ pub fn index_at<P>(cells: &[Cell<P>], patch: &P, rows: i32, x: i32, y: i32, view
     live_at(cells, patch, view, index)
 }
 
-pub fn clamped<P>(cell: &Cell<P>, value: f64) -> f64 {
-    let (low, high) = (cell.param.scale.value(0.0), cell.param.scale.value(1.0));
+pub fn clamped<P>(cell: &Cell<P>, patch: &P, value: f64) -> f64 {
+    let scale = cell.scale_of(patch);
+    let (low, high) = (scale.value(0.0), scale.value(1.0));
     value.clamp(low.min(high), low.max(high))
 }
 
 pub fn assign<P>(cell: &Cell<P>, patch: &mut P, value: f64) {
     let value = match cell.kind {
-        Rise | Centre | Pan => clamped(cell, value),
+        Rise | Centre | Pan => clamped(cell, patch, value),
         Toggle | Switch => value.round().clamp(0.0, words(cell) - 1.0),
         Pick => {
             if cell.options.is_empty() {
@@ -437,8 +447,8 @@ pub(super) fn turn<P>(cell: &Cell<P>, patch: &mut P, direction: i32, coarse: boo
     let mut value = was;
     loop {
         value = ((value / unit).round() + direction * places) * unit;
-        let before = (cell.param.get)(patch);
-        (cell.param.set)(patch, cell.param.scale.value(cell.param.scale.travel(value)));
+        let (before, scale) = ((cell.param.get)(patch), cell.scale_of(patch));
+        (cell.param.set)(patch, scale.value(scale.travel(value)));
         let now = (cell.param.get)(patch);
         if now == before || spell(cell.format, now) != shown {
             return;

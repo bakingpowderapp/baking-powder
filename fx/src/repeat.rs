@@ -202,9 +202,8 @@ pub(crate) struct Window {
 impl Window {
     pub(crate) fn of(p: &params::Repeat) -> Window {
         let period = p.every.beats();
-        let length = p.length.beats().min(period);
-        let slots = (period / length + EDGE).floor().max(1.0) as usize;
-        Window { period, length, slots, back: ((1.0 - p.position) * (slots - 1) as f64).round() as usize }
+        let slots = p.slots();
+        Window { period, length: p.length.beats().min(period), slots, back: slots - p.slot() }
     }
 
     fn shift(&self) -> f64 {

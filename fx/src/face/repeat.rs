@@ -6,7 +6,7 @@ pub(crate) const CELLS: [Cell<Repeat>; 12] = [
     title(2, 5, "LENGTH"),
     desc(pick(3, 5, 3, "ROLL", "LENGTH", choose!(&Division::ALL, length), DIVISIONS), "How long each roll lasts, at the end of its period; held to EVERY"),
     title(2, 8, "POSITION"),
-    desc(wide(value(Rise, 3, 8, "POSITION", params::repeat::POSITION, Percent), 3), "Where the roll sits in its period, start to end, snapped to steps of LENGTH; the end leads into the next period"),
+    desc(scaled(wide(value(Rise, 3, 8, "POSITION", params::repeat::SLOT, Integer), 3), |p| linear((p.slots() as f64 - 1.0).min(1.0), p.slots() as f64)), "Which slot of its period the roll sits in, counted from the start in steps of LENGTH; the last leads into the next period"),
     title(2, 11, "RATE"),
     desc(pick(3, 11, 3, "ROLL", "RATE", choose!(params::repeat::RATES, rate), params::repeat::RATE_LABELS), "Length of the slice a roll repeats; held to half of LENGTH, a quarter for Build"),
     title(4, 2, "STYLE"),

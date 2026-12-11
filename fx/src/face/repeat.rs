@@ -1,26 +1,16 @@
 use super::*;
 
-const MAIN: [Cell<Repeat>; 16] = [
-    title(1, 2, "INTERVAL"),
-    desc(pick(2, 2, 3, "TIME", "INTERVAL", choose!(&INTERVALS, interval), &INTERVAL_LABELS), "How often a new slice is captured"),
-    desc(wide(value(Rise, 2, 5, "OFFSET", params::repeat::OFFSET, Sixteenths), 3), "Moves the capture point later, in sixteenths"),
-    title(1, 8, "GRID"),
-    desc(pick(2, 8, 3, "TIME", "GRID", choose!(Grid::ALL, grid), Grid::KEYS), "Length of the slice that repeats, a bar to 1/256"),
-    desc(wide(value(Rise, 2, 11, "GATE", params::repeat::GATE, Sixteenths), 3), "How long the repeats run, in sixteenths"),
-    title(3, 2, "CHANCE"),
-    desc(wide(value(Rise, 4, 2, "CHANCE", params::repeat::CHANCE, Percent), 4), "Odds that a capture point repeats at all"),
-    desc(wide(value(Rise, 4, 6, "VARIATION", params::repeat::VARIATION, Percent), 4), "How far the grid wanders from GRID"),
-    title(3, 10, "VARY"),
-    desc(pick(4, 10, 4, "CHANCE", "VARY", choose!(Vary::ALL, vary), Vary::LABELS), "When the grid wanders: at the trigger, on a beat, or every repeat"),
-    title(5, 2, "MIX"),
-    desc(pick(6, 2, 3, "OUT", "MIX", choose!(RepeatMix::ALL, mix), RepeatMix::LABELS), "Repeats over the dry, instead of it, or alone"),
-    title(5, 5, "OUTPUT"),
-    desc(wide(value(Rise, 6, 5, "VOLUME", params::repeat::VOLUME, Decibels), 3), "Level of the repeats"),
-    desc(wide(value(Rise, 6, 8, "DECAY", params::repeat::DECAY, Percent), 3), "Each repeat quieter than the last"),
+pub(crate) const CELLS: [Cell<Repeat>; 12] = [
+    title(2, 2, "EVERY"),
+    desc(pick(3, 2, 3, "ROLL", "EVERY", choose!(&Division::ALL, every), DIVISIONS), "How often a roll lands; periods are counted from the song start"),
+    title(2, 5, "LENGTH"),
+    desc(pick(3, 5, 3, "ROLL", "LENGTH", choose!(&Division::ALL, length), DIVISIONS), "How long each roll lasts, at the end of its period; held to EVERY"),
+    title(2, 8, "OFFSET"),
+    desc(wide(value(Rise, 3, 8, "OFFSET", params::repeat::OFFSET, Integer), 3), "Moves the roll earlier in steps of LENGTH; 0 leads into the next period; held inside the period"),
+    title(2, 11, "RATE"),
+    desc(pick(3, 11, 3, "ROLL", "RATE", choose!(params::repeat::RATES, rate), params::repeat::RATE_LABELS), "Length of the slice a roll repeats; held to half of LENGTH, a quarter for Build"),
+    title(4, 2, "STYLE"),
+    desc(pick(5, 2, 3, "ROLL", "STYLE", choose!(RepeatStyle::ALL, style), RepeatStyle::LABELS), "How the repeats play: flat, doubling in speed, fading darker, slowing down, backwards, or every other one muted"),
+    title(4, 5, "DICE"),
+    desc(wide(value(Rise, 5, 5, "DICE", params::repeat::DICE, Percent), 3), "Odds that a roll is skipped or plays at half or double RATE; the same on every playback"),
 ];
-
-const FILTERS: [Cell<Repeat>; 1] = [desc(wide(open(6, 11, "FILTER", "FILTER", "OPEN", 0, 2), 3), "Two filters on the repeats; opens them on the screen")];
-const FILTER1: [Cell<Repeat>; 6] = filter_cells!(0, "FILTER 1", "the repeats", params::repeat::FILTER1, filter1);
-const FILTER2: [Cell<Repeat>; 6] = filter_cells!(1, "FILTER 2", "the repeats", params::repeat::FILTER2, filter2);
-
-pub(crate) static CELLS: [Cell<Repeat>; 29] = flat(&[&MAIN, &FILTERS, &FILTER1, &FILTER2]);

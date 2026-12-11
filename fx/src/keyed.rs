@@ -32,7 +32,6 @@ pub(crate) fn description(kind: Kind, key: &str) -> Option<&'static str> {
         (Kind::Gate, "returnDb") => "closing threshold offset below thresholdDb",
         (Kind::Gate, "releaseMs") => "closing time after holdMs",
         (Kind::VolumeLfo, "sync") => "true follows division; false, rateHz",
-        (Kind::Repeat, "variation") => "how far the slice length wanders from grid",
         (Kind::Reverb, "earlyLevel") => "early-reflection level; follows preDelayMs and stops with input",
         (Kind::Reverb, "earlyWidth") => "early width; 0 centered, 1 the full stereo pattern",
         (Kind::Reverb, "earlyOwnLevel") => "early reflections use earlyLevel independently of forwardLevel",

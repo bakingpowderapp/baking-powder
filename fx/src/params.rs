@@ -55,7 +55,7 @@ pub use freak::{BandStereo, Curve, DetectMode, DetectSlope, DetectStereo, FLIP_L
 pub use gate::Gate;
 pub use motion::{Motion, MotionMode};
 pub use phaser::{Phaser, PhaserShape, Routing, STAGES, STAGE_LABELS};
-pub use repeat::{Grid, INTERVALS, INTERVAL_LABELS, Repeat, RepeatMix, Vary};
+pub use repeat::{Repeat, RepeatStyle};
 pub use reverb::{Age, EarlyPattern, Reverb, Tank};
 pub use sidechain::Sidechain;
 pub use space::Space;
@@ -144,7 +144,8 @@ impl Params {
             Params::Gate(p) => Reacts { input: !p.signalled(), signal: p.signalled() },
             Params::Sidechain(p) => Reacts { input: false, signal: p.signal.track().is_some() },
             Params::Space(p) => Reacts { input: p.signal.track().is_some(), signal: p.signal.track().is_some() },
-            Params::Eq(_) | Params::VolumeLfo(_) | Params::Repeat(_) | Params::Suppressor(_) | Params::Time(_) => Reacts::NEVER,
+            Params::Repeat(p) => input(!steady || p.style == RepeatStyle::Fade),
+            Params::Eq(_) | Params::VolumeLfo(_) | Params::Suppressor(_) | Params::Time(_) => Reacts::NEVER,
         }
     }
 
@@ -153,7 +154,6 @@ impl Params {
             Params::Delay(p) => Some(p),
             Params::Freak(p) => Some(p),
             Params::Motion(p) => Some(p),
-            Params::Repeat(p) => Some(p),
             Params::Reverb(p) => Some(p),
             _ => None,
         }
@@ -164,7 +164,6 @@ impl Params {
             Params::Delay(p) => Some(p),
             Params::Freak(p) => Some(p),
             Params::Motion(p) => Some(p),
-            Params::Repeat(p) => Some(p),
             Params::Reverb(p) => Some(p),
             _ => None,
         }

@@ -1,14 +1,12 @@
 pub const EFFECTS: &str = "Effects";
 pub const FOLDERS: [&str; 2] = ["Instruments", EFFECTS];
 
-pub const PRESETS: [(&str, &str); 168] = [
+pub const PRESETS: [(&str, &str); 166] = [
     ("Effects/Delay/Facet.json", include_str!("factory/effects/delay/facet.json")),
     ("Effects/Delay/Geode.json", include_str!("factory/effects/delay/geode.json")),
     ("Effects/Delay/Lattice.json", include_str!("factory/effects/delay/lattice.json")),
     ("Effects/Delay/Veil.json", include_str!("factory/effects/delay/veil.json")),
     ("Effects/Dynamics/Brim.json", include_str!("factory/effects/dynamics/brim.json")),
-    ("Effects/Repeat/Scatter.json", include_str!("factory/effects/repeat/scatter.json")),
-    ("Effects/Repeat/Tumble.json", include_str!("factory/effects/repeat/tumble.json")),
     ("Effects/Reverb/Alcove.json", include_str!("factory/effects/reverb/alcove.json")),
     ("Effects/Reverb/Atrium.json", include_str!("factory/effects/reverb/atrium.json")),
     ("Effects/Reverb/Booth.json", include_str!("factory/effects/reverb/booth.json")),

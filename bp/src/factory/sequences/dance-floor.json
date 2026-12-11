@@ -70,7 +70,7 @@
       "filter2": {"slopeDb": "12", "cutoffHz": 8000},
       "drive": 0,
       "width": 1,
-      "wetTrimDb": -9.3
+      "wetTrimDb": -2.52
     },
     {
       "kind": "eq",

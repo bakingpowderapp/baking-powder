@@ -197,7 +197,7 @@
       "filter2": {"on": false},
       "drive": 0,
       "width": 0.5,
-      "wetTrimDb": -6.02
+      "wetTrimDb": -2.88
     },
     {
       "kind": "reverb",

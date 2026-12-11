@@ -73,7 +73,7 @@
       "filter2": {"on": false},
       "drive": 0,
       "width": 1,
-      "wetTrimDb": -6.1
+      "wetTrimDb": 0.67
     },
     {
       "kind": "compressor",

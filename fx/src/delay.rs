@@ -763,11 +763,11 @@ struct Sway {
 
 fn leaned(l: f32, r: f32, lean: f32) -> (f32, f32) {
     let s = lean.abs();
-    if lean < 0.0 { ((1.0 + s) * l + s * r, (1.0 - s) * r) } else { ((1.0 - s) * l, (1.0 + s) * r + s * l) }
+    let level = (1.0 + s * s).sqrt().recip();
+    if lean < 0.0 { (level * (l + s * r), level * (1.0 - s) * r) } else { (level * (1.0 - s) * l, level * (r + s * l)) }
 }
 
-fn evened(l: f32, r: f32, share: f32) -> (f32, f32) {
-    let mono = 0.5 * (l + r);
+fn evened(l: f32, r: f32, mono: f32, share: f32) -> (f32, f32) {
     (l + share * (mono - l), r - share * r)
 }
 
@@ -1082,8 +1082,9 @@ impl Unit for Delay {
             let swapped_r = knobs.freeze * knobs.ping_pong_r;
             let held_l = self.left.frozen(knobs.tap_l);
             let held_r = self.right.frozen(knobs.tap_r);
-            let (fed_l, fed_r) = if knobs.lean == 0.0 { (dry_l, dry_r) } else { leaned(dry_l, dry_r, knobs.lean) };
-            let (fed_l, fed_r) = (bent(fed_l, knobs.input_drive), bent(fed_r, knobs.input_drive));
+            let (bent_l, bent_r) = (bent(dry_l, knobs.input_drive), bent(dry_r, knobs.input_drive));
+            let mono = 0.5 * (bent_l + bent_r);
+            let (fed_l, fed_r) = if knobs.lean == 0.0 { (bent_l, bent_r) } else { leaned(bent_l, bent_r, knobs.lean) };
             let centred = params.level_c > 0.0 || knobs.centre > CENTRE_FLOOR;
             if !centred && self.centred {
                 self.centre.clear();
@@ -1115,10 +1116,9 @@ impl Unit for Delay {
                 }
                 let back_c = self.centre.loop_tone(post_c, &knobs, &paths);
                 let back_c = if params.loop_soft { softened(back_c) } else { back_c };
-                let fed_c = 0.5 * (fed_l + fed_r);
                 let straight_c = moved(recycle, knobs.follow_feedback);
                 let held_c = self.centre.frozen(knobs.tap_c);
-                let wrote_c = finite(open * fed_c + straight_c * back_c + knobs.freeze * held_c + tickle).clamp(-WRITE_CLAMP, WRITE_CLAMP);
+                let wrote_c = finite(open * mono + straight_c * back_c + knobs.freeze * held_c + tickle).clamp(-WRITE_CLAMP, WRITE_CLAMP);
                 self.centre.ring.push(wrote_c);
                 loudest = loudest.max(toned_c.abs()).max(post_c.abs()).max(wrote_c.abs());
                 let heard_c = bent(post_c, knobs.wet_drive) * knobs.centre;
@@ -1133,7 +1133,7 @@ impl Unit for Delay {
                 self.even.clear_crossing();
             }
             self.stereo = stereo;
-            let ((fed_l, fed_r), hop) = if share > 0.0 { (if stereo { (fed_l, fed_r) } else { evened(fed_l, fed_r, share) }, crossed + extra) } else { ((fed_l, fed_r), crossed) };
+            let ((fed_l, fed_r), hop) = if share > 0.0 { (if stereo { (fed_l, fed_r) } else { evened(fed_l, fed_r, mono, share) }, crossed + extra) } else { ((fed_l, fed_r), crossed) };
             let plain = crossed * (1.0 - share);
             let looped = paths[FEEDBACK_FILTER] != Path::Off || params.loop_soft;
             let crossing = if stereo {

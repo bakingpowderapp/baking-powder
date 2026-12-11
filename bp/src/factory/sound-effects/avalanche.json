@@ -135,7 +135,7 @@
       "filter2": {"on": false},
       "drive": 0,
       "width": 1,
-      "wetTrimDb": -5.32
+      "wetTrimDb": -0.1
     },
     {"kind": "utility", "gainDb": 0.35, "limiterOn": false, "ceilingDb": -1}
   ]

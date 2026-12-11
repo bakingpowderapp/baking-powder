@@ -91,7 +91,7 @@
       "filter2": {"cutoffHz": 306},
       "drive": 0,
       "width": 0.795,
-      "wetTrimDb": -6.02
+      "wetTrimDb": -2.66
     },
     {
       "kind": "reverb",

@@ -81,7 +81,7 @@
       "filter2": {"cutoffHz": 10000},
       "drive": 0,
       "width": 0.5,
-      "wetTrimDb": -5.4
+      "wetTrimDb": -2.01
     },
     {
       "kind": "compressor",

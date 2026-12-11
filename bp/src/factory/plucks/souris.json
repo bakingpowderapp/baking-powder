@@ -52,13 +52,9 @@
       "wet": 0.11,
       "tank": "plate",
       "preDelayMs": 10,
-      "earlyPattern": "scatter",
-      "age": "now",
       "decayS": 1.4,
       "sizeTimes": 1,
       "dampingHz": 3000,
-      "modSync": false,
-      "modDivision": "1/4",
       "modRateHz": 0.7,
       "filter1": {"cutoffHz": 500},
       "filter2": {"cutoffHz": 6000}

@@ -330,7 +330,7 @@ impl Slot {
     pub fn to_json(&self) -> Json {
         nested(|fields| {
             fields.push("kind", Json::String(String::from(self.kind().name())));
-            fields.number("wet", self.wet, 1.0);
+            fields.number("wet", self.wet, starting_wet(self.kind()));
             fields.flag("bypass", self.bypass, false);
             fields.number("times", self.times as f64, 1.0);
             self.params.fields(fields);
@@ -343,7 +343,7 @@ impl Slot {
     pub fn from_json(json: &Json) -> Option<Slot> {
         let kind = Kind::from_name(json.get("kind")?.as_str()?)?;
         let times = number(Some(json), "times", 1.0).round().clamp(1.0, MAX_TIMES as f64) as usize;
-        let mut slot = Slot { wet: number(Some(json), "wet", 1.0).clamp(0.0, 1.0), bypass: flag(Some(json), "bypass", false), times, params: Params::from_json(kind, Some(json)) };
+        let mut slot = Slot { wet: number(Some(json), "wet", starting_wet(kind)).clamp(0.0, 1.0), bypass: flag(Some(json), "bypass", false), times, params: Params::from_json(kind, Some(json)) };
         if let Some(signal) = slot.params.signal_mut() {
             *signal = Signal::from_json(json);
         }
@@ -352,7 +352,7 @@ impl Slot {
 
     pub fn manual(kind: Kind, fields: &mut Fields) {
         fields.push("kind", Json::from(kind.name()));
-        fields.manual("wet", bounded(1.0, 0.0..=1.0, false), "how much of the row's output is the effect, the rest dry");
+        fields.manual("wet", bounded(starting_wet(kind), 0.0..=1.0, false), "how much of the row's output is the effect, the rest dry");
         fields.manual("bypass", either(false), "the row passes sound through untouched");
         fields.manual("times", bounded(1.0, 1.0..=MAX_TIMES as f64, true), "the row sounds as this many copies of itself one after the other, each with the same settings, lanes and signal and its own state; its latency is multiplied, and every copy counts toward the rack's rows");
         kind.manual(fields);

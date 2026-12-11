@@ -92,22 +92,14 @@
       "wet": 0.21,
       "tank": "plate",
       "preDelayMs": 88,
-      "earlyPattern": "scatter",
-      "age": "now",
       "decayS": 2.8,
       "sizeTimes": 1,
       "dampingHz": 2800,
       "modDepthMs": 0,
-      "modSync": false,
-      "modDivision": "1/4",
       "modRateHz": 0.7,
       "filter1": {"cutoffHz": 20},
       "width": 0.9,
-      "forwardLevel": 0.82,
-      "duckGate": 0.632,
-      "duckThresholdDb": -18,
-      "duckAttackMs": 1,
-      "duckReleaseMs": 80
+      "forwardLevel": 0.82
     },
     {
       "kind": "delay",

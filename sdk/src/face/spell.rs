@@ -32,14 +32,12 @@ pub enum Format {
     MillisOffBelowHalf,
     SignedMillis,
     Seconds,
-    SecondsOff,
     TwoPlaces,
     Tenths,
     Shelf,
     GlideTime,
     Decibels,
     DecibelsUnsigned,
-    DecibelsPerSecond,
     Floor,
     Degrees,
     Spread,
@@ -48,7 +46,6 @@ pub enum Format {
     Range,
     Octaves,
     Balance,
-    Flat,
     Release,
 }
 
@@ -89,14 +86,12 @@ pub fn spell(format: Format, value: f64) -> String {
                 format!("{} ms", (value * 1000.0).round() as i64)
             }
         }
-        SecondsOff => off_or(value < 0.0005, || spell(Seconds, value)),
         TwoPlaces => format!("{value:.2}"),
         Tenths => format!("{value:.1}"),
         Shelf => shelf(value),
         GlideTime => glide_time(value),
         Decibels => format!("{value:+.1} dB"),
         DecibelsUnsigned => format!("{value:.1} dB"),
-        DecibelsPerSecond => format!("{} dB/s", value.round() as i64),
         Floor => {
             if value <= -SHUT_DB {
                 String::from("-inf dB")
@@ -111,13 +106,6 @@ pub fn spell(format: Format, value: f64) -> String {
         Range => off_or(value >= 60.0, || format!("{value:.1} dB")),
         Octaves => format!("{value:.2} oct"),
         Balance => balance(value),
-        Flat => {
-            if value == 0.0 {
-                String::from("Flat")
-            } else {
-                format!("{:+.0}", value * 100.0)
-            }
-        }
         Release => millis(release_ms(value)),
     }
 }
@@ -203,10 +191,8 @@ pub fn read(format: Format, text: &str) -> Option<f64> {
         Millis | MillisWhole | MillisTenth | MillisHundredths | SignedMillis => amount(text, MILLIS),
         MillisOffBelowHalf | GlideTime => named(text, "off", 0.0).or_else(|| amount(text, MILLIS)),
         Seconds => amount(text, SECONDS),
-        SecondsOff => named(text, "off", 0.0).or_else(|| amount(text, SECONDS)),
         Shelf => named(text, "open", 0.0).or_else(|| sided(text, "hp", "lp").map(|n| n / 100.0)),
         Decibels | DecibelsUnsigned => amount(text, DECIBELS),
-        DecibelsPerSecond => amount(text, &[("db/s", 1.0), ("db", 1.0)]),
         Floor => named(text, "-inf", -SHUT_DB).or_else(|| amount(text, DECIBELS)),
         Range => named(text, "off", 60.0).or_else(|| amount(text, DECIBELS)),
         Degrees => amount(text, DEGREES).map(|degrees| degrees / 360.0),
@@ -215,20 +201,18 @@ pub fn read(format: Format, text: &str) -> Option<f64> {
         Ratio => amount(text, &[(":1", 1.0)]),
         Octaves => amount(text, &[("oct", 1.0)]),
         Balance => named(text, "c", 0.0).or_else(|| ended(text, 'l', 'r').map(|n| n / 100.0)),
-        Flat => named(text, "flat", 0.0).or_else(|| amount(text, PERCENT).map(|n| n / 100.0)),
         Release => amount(text, MILLIS).filter(|ms| *ms > 0.0).map(|ms| 6000.0 / ms),
     }
 }
 
 pub fn suffix(format: Format) -> &'static str {
     match format {
-        Percent | SignedPercent | Flat => "%",
+        Percent | SignedPercent => "%",
         Semitones => " st",
         Cents | SignedCents | CentsTenth => "¢",
         Hertz | LfoHertz | HertzOff | HertzOffAt20 | HertzOffAt20k => " Hz",
         Millis | MillisWhole | MillisTenth | MillisHundredths | MillisOffBelowHalf | SignedMillis | GlideTime | Release => " ms",
-        Seconds | SecondsOff => " s",
-        DecibelsPerSecond => " dB/s",
+        Seconds => " s",
         Decibels | DecibelsUnsigned | Floor | Range => " dB",
         Degrees | Spread => "°",
         Times => "×",

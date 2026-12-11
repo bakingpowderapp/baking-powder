@@ -93,8 +93,6 @@
       "sizeTimes": 1,
       "dampingHz": 2500,
       "modDepthMs": 0.0208333333333,
-      "modSync": false,
-      "modDivision": "1/4",
       "modRateHz": 0.7,
       "filter1": {"cutoffHz": 20},
       "forwardLevel": 0.71

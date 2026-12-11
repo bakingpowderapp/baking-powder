@@ -111,13 +111,9 @@
       "wet": 0.12,
       "tank": "plate",
       "preDelayMs": 57,
-      "earlyPattern": "scatter",
-      "age": "now",
       "decayS": 2.8,
       "sizeTimes": 1,
       "dampingHz": 10000,
-      "modSync": false,
-      "modDivision": "1/4",
       "modRateHz": 0.7,
       "width": 0.2
     },

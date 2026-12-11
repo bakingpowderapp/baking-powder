@@ -29,13 +29,8 @@
       "sizeTimes": 1,
       "diffusion": 0.0401,
       "dampingHz": 20000,
-      "lowDecayTimes": 2.0259,
-      "lowCrossoverHz": 694.6175,
       "modDepthMs": 8,
-      "modSync": false,
-      "modDivision": "1/4",
       "modRateHz": 0.3336,
-      "filter1": {"on": false},
       "filter2": {"cutoffHz": 12300}
     },
     {

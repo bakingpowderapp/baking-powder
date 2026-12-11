@@ -11,7 +11,7 @@ params!(Reverb {
     lead pre_delay_ms = 20.0, "preDelayMs", 0.0..=Reverb::MAX_PRE_DELAY_MS;
     number gain_db = 0.0, "inputGainDb", -Reverb::MAX_GAIN_DB..=Reverb::MAX_GAIN_DB;
     number stereo = 1.0, "stereoInput", 0.0..=1.0;
-    nested low_cut: Cutoff = Cutoff { hz: Filter::MIN_HZ }, "filter1";
+    nested low_cut: Cutoff = Cutoff::DEFAULT, "filter1";
     nested high_cut: Cutoff = Cutoff { hz: Filter::MAX_HZ }, "filter2";
     lead size = 1.0, "sizeTimes", 0.1..=Reverb::MAX_SIZE;
     lead decay_s = 1.8, "decayS", Reverb::MIN_DECAY_S..=60.0;

@@ -114,19 +114,13 @@
       "wet": 0.3,
       "tank": "plate",
       "preDelayMs": 260,
-      "attackMs": 50,
-      "earlyPattern": "scatter",
-      "age": "now",
       "decayS": 2,
       "sizeTimes": 1,
       "dampingHz": 8000,
       "modDepthMs": 0.0833,
-      "modSync": false,
-      "modDivision": "1/4",
       "modRateHz": 0.7,
       "filter1": {"cutoffHz": 100},
-      "filter2": {"cutoffHz": 20000},
-      "dry": 1
+      "filter2": {"cutoffHz": 20000}
     },
     {"kind": "utility", "gainDb": -6.77, "limiterOn": true, "ceilingDb": -1}
   ]

@@ -97,13 +97,6 @@ impl Ring {
         self.push(v);
         g * v + r
     }
-
-    pub fn allpass_linear(&mut self, delay: f64, g: f32, x: f32) -> f32 {
-        let r = self.linear(delay);
-        let v = x - g * r;
-        self.push(v);
-        g * v + r
-    }
 }
 
 pub struct Greatest {

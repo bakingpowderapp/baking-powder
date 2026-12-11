@@ -1,5 +1,5 @@
 use sdk::dsp::noise::white;
-use sdk::dsp::filter::{Coeffs, Filter, Path, State, Tuned};
+use sdk::dsp::filter::{Coeffs, Path, State, Tuned};
 use sdk::dsp::{DcBlock, Ring, SINC_HALF, db_to_gain, finite, follow, lp_coeff, one_pole_lp, sanitize, settle, smoothing, widen};
 use crate::lfo_shape::{begun, seconds};
 use crate::params::{self, DelayMode};
@@ -40,7 +40,8 @@ const LIVE_FLOOR: f32 = 1e-3;
 const TAPS: usize = 3;
 const FILTERS: usize = params::Delay::FILTERS;
 const FEEDBACK_FILTER: usize = 2;
-const GUARD_CEILING: f32 = 1.0;
+const FULL_SCALE: f32 = 1.0;
+const SHOULDER: f32 = 0.122_018_45;
 const GUARD_ATTACK_SECONDS: f64 = 0.001;
 const GUARD_RELEASE_SECONDS: f64 = 0.200;
 const GUARD_SMOOTH_SECONDS: f64 = 0.010;
@@ -53,6 +54,33 @@ const QUIET_FLOOR: f32 = 1e-6;
 
 fn softened(x: f32) -> f32 {
     LOOP_SOFT_LEVEL * (x / LOOP_SOFT_LEVEL).tanh()
+}
+
+fn shouldered(x: f32, cap: f32) -> f32 {
+    let over = x.abs() - cap;
+    let shoulder = SHOULDER * cap;
+    if over > 0.0 { (cap + shoulder * (over / shoulder).tanh()).copysign(x) } else { x }
+}
+
+#[derive(Clone, Copy)]
+struct Guard {
+    env: f32,
+    gain: f32,
+}
+
+impl Guard {
+    const OPEN: Guard = Guard { env: 0.0, gain: 1.0 };
+
+    fn ride(&mut self, level: f32, cap: f32, rates: &Rates) -> f32 {
+        self.env = follow(self.env, level, rates.guard_attack, rates.guard_release);
+        let aim = cap / self.env.max(cap);
+        self.gain = if aim < self.gain { aim } else { self.gain + rates.guard_smooth * (aim - self.gain) };
+        self.gain
+    }
+
+    fn held(&mut self, echo: f32, cap: f32, rates: &Rates) -> f32 {
+        shouldered(self.ride(echo.abs(), cap, rates) * echo, cap)
+    }
 }
 
 fn bent(x: f32, drive: f32) -> f32 {
@@ -799,8 +827,9 @@ pub struct Delay {
     duck_env: f32,
     duck_active: f32,
     follow_env: f32,
-    guard_env: f32,
-    guard: f32,
+    guard: Guard,
+    centre_guard: Guard,
+    cap: f32,
     tickle_sign: f32,
     rng: u32,
     step: Option<i64>,
@@ -820,8 +849,9 @@ impl Delay {
         self.duck_env = 0.0;
         self.duck_active = 0.0;
         self.follow_env = 0.0;
-        self.guard_env = 0.0;
-        self.guard = 1.0;
+        self.guard = Guard::OPEN;
+        self.centre_guard = Guard::OPEN;
+        self.cap = FULL_SCALE;
         self.primed = true;
     }
 
@@ -868,8 +898,9 @@ impl Unit for Delay {
             duck_env: 0.0,
             duck_active: 0.0,
             follow_env: 0.0,
-            guard_env: 0.0,
-            guard: 1.0,
+            guard: Guard::OPEN,
+            centre_guard: Guard::OPEN,
+            cap: FULL_SCALE,
             tickle_sign: 1.0,
             rng: RNG_SEED,
             step: None,
@@ -903,11 +934,9 @@ impl Unit for Delay {
             tuned.tune(&filter, sr);
         }
         let paths = self.filters.map(|tuned| tuned.path);
-        let ringing = params.filters().iter().any(Filter::rings);
         let target = Knobs::target(params, &self.derived, self.filters.map(|tuned| tuned.coeffs), wet, clock, sr);
         let Derived { duck_attack, duck_release, follow_attack, follow_release, threshold, .. } = self.derived;
-        let Rates { approach, detect_attack, detect_release, guard_attack, guard_release, guard_smooth, tape_alpha, bbd_alpha, dc_pole } = self.rates;
-        let lifted = params.feedback_ceiling > params::Delay::FEEDBACK_CEILING;
+        let Rates { approach, detect_attack, detect_release, tape_alpha, bbd_alpha, dc_pole, .. } = self.rates;
         let mod_cap = (MOD_CAP_MS * 0.001 * sr) as f32;
         let flutter_step = FLUTTER_RATE_HZ / sr;
         let splice_ms = if params.splice_sync { clock.ms(params.splice_division) } else { params.splice_ms };
@@ -940,8 +969,9 @@ impl Unit for Delay {
         let mut duck_env = self.duck_env;
         let mut duck_active = self.duck_active;
         let mut follow_env = self.follow_env;
-        let mut guard_env = self.guard_env;
         let mut guard = self.guard;
+        let mut centre_guard = self.centre_guard;
+        let mut cap = self.cap;
         let mut tickle_sign = self.tickle_sign;
         let mut rng = self.rng;
         let mut quiet = self.quiet;
@@ -959,6 +989,7 @@ impl Unit for Delay {
             }
             let (dry_l, dry_r) = (l[i], r[i]);
             let key = dry_l.abs().max(dry_r.abs());
+            cap = cap.max(key);
             let following = knobs.following();
             let ef = if following {
                 follow_env = follow(follow_env, key, follow_attack, follow_release);
@@ -1052,6 +1083,8 @@ impl Unit for Delay {
                 self.right.reset_filters();
                 self.even.reset_filters();
             }
+            let hold = guard.ride(post_l.abs().max(post_r.abs()).max(sent_l.abs()), cap, &self.rates);
+            let (post_l, post_r, sent_l) = (shouldered(hold * post_l, cap), shouldered(hold * post_r, cap), shouldered(hold * sent_l, cap));
             let mut loudest = toned_l.abs().max(toned_r.abs()).max(post_l.abs()).max(post_r.abs()).max(sent_l.abs());
 
             let back_l = self.left.loop_tone(post_l, &knobs, &paths);
@@ -1060,17 +1093,9 @@ impl Unit for Delay {
             tickle_sign = -tickle_sign;
             let tickle = tickle_sign * ANTI_DENORM;
             let open = 1.0 - knobs.freeze;
-            if ringing || following || lifted {
-                guard_env = follow(guard_env, post_l.abs().max(post_r.abs()), guard_attack, guard_release);
-                let aim = GUARD_CEILING / guard_env.max(GUARD_CEILING);
-                guard = if aim < guard { aim } else { guard + guard_smooth * (aim - guard) };
-            } else {
-                guard_env = 0.0;
-                guard = 1.0;
-            }
-            let recycle = knobs.feedback_gain * (1.0 - knobs.hold) * open * guard;
-            let recycle_r = knobs.feedback_gain_r * (1.0 - knobs.hold) * open * guard;
-            let gate = (1.0 - knobs.hold) * open * guard;
+            let recycle = knobs.feedback_gain * (1.0 - knobs.hold) * open;
+            let recycle_r = knobs.feedback_gain_r * (1.0 - knobs.hold) * open;
+            let gate = (1.0 - knobs.hold) * open;
             let moved = |gain: f32, amount: f32| if following { (gain + amount * ef * gate).clamp(0.0, FOLLOW_GAIN_MAX * gate) } else { gain };
             let straight = moved(recycle * (1.0 - knobs.ping_pong), knobs.follow_feedback);
             let straight_r = moved(recycle_r * (1.0 - knobs.ping_pong_r), knobs.follow_feedback_r);
@@ -1088,6 +1113,7 @@ impl Unit for Delay {
             let centred = params.level_c > 0.0 || knobs.centre > CENTRE_FLOOR;
             if !centred && self.centred {
                 self.centre.clear();
+                centre_guard = Guard::OPEN;
             }
             self.centred = centred;
             let (centre_l, centre_r) = if centred {
@@ -1114,6 +1140,7 @@ impl Unit for Delay {
                     post_c = finite(post_c);
                     self.centre.reset_filters();
                 }
+                let post_c = centre_guard.held(post_c, cap, &self.rates);
                 let back_c = self.centre.loop_tone(post_c, &knobs, &paths);
                 let back_c = if params.loop_soft { softened(back_c) } else { back_c };
                 let straight_c = moved(recycle, knobs.follow_feedback);
@@ -1187,8 +1214,9 @@ impl Unit for Delay {
         self.duck_env = duck_env;
         self.duck_active = duck_active;
         self.follow_env = follow_env;
-        self.guard_env = guard_env;
         self.guard = guard;
+        self.centre_guard = centre_guard;
+        self.cap = cap;
         self.tickle_sign = tickle_sign;
         self.rng = rng;
         self.quiet = quiet;

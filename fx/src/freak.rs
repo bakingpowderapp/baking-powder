@@ -43,6 +43,8 @@ const HARD_CLIP_BIAS: f64 = 0.3;
 const RECT_BIAS: f64 = 0.3;
 const RECT_HALF_MAKEUP: f32 = 1.83;
 const RECT_FULL_MAKEUP: f32 = 2.30;
+const RECT_HALF_TOP: f64 = 1.0 / RECT_HALF_MAKEUP as f64;
+const RECT_FULL_TOP: f64 = 1.0 / RECT_FULL_MAKEUP as f64;
 const ADAA_EPS: f64 = 1e-5;
 const LAW_FLOOR: f32 = 1e-6;
 const FLAT_TAPS: [f32; 3] = [1.413_43, -0.520_85, 0.107_42];
@@ -226,21 +228,22 @@ fn hard_clip_integral(x: f64, b: f64) -> f64 {
 }
 
 fn half_rect(x: f64, b: f64) -> f64 {
-    (x + b).max(0.0) - b.max(0.0)
+    (x + b).clamp(0.0, RECT_HALF_TOP) - b.clamp(0.0, RECT_HALF_TOP)
 }
 
 fn half_rect_integral(x: f64, b: f64) -> f64 {
     let u = (x + b).max(0.0);
-    0.5 * u * u - b.max(0.0) * x
+    (if u <= RECT_HALF_TOP { 0.5 * u * u } else { RECT_HALF_TOP * u - 0.5 * RECT_HALF_TOP * RECT_HALF_TOP }) - b.clamp(0.0, RECT_HALF_TOP) * x
 }
 
 fn full_rect(x: f64, b: f64) -> f64 {
-    (x + b).abs() - b.abs()
+    (x + b).abs().min(RECT_FULL_TOP) - b.abs().min(RECT_FULL_TOP)
 }
 
 fn full_rect_integral(x: f64, b: f64) -> f64 {
     let u = x + b;
-    0.5 * u * u.abs() - b.abs() * x
+    let a = u.abs();
+    (if a <= RECT_FULL_TOP { 0.5 * u * a } else { (RECT_FULL_TOP * a - 0.5 * RECT_FULL_TOP * RECT_FULL_TOP).copysign(u) }) - b.abs().min(RECT_FULL_TOP) * x
 }
 
 fn crush(x: f32, drive: f32) -> f32 {
@@ -428,7 +431,7 @@ impl Band {
             Curve::FullRect => f64::from(RECT_FULL_MAKEUP) * full_rect(x, bias * RECT_BIAS),
             Curve::Crush => f64::from(crush(u, drive)),
             Curve::Decimate => x.clamp(-1.0, 1.0),
-            Curve::Limit => x / f64::from((self.env[c] * drive).max(1.0)),
+            Curve::Limit => (x / f64::from((self.env[c] * drive).max(1.0))).clamp(-1.0, 1.0),
             Curve::Phase => {
                 let (i, j) = self.shift[c].rest(s.pre[c], s);
                 f64::from(self.shift[c].turn(i, j, drive, s.lean(c), s))
@@ -570,7 +573,7 @@ impl Band {
             Curve::Crush | Curve::Decimate | Curve::Limit => {
                 let raw = match curve {
                     Curve::Crush => std::array::from_fn(|c| crush(fed[c] * drive[c], drive[c])),
-                    Curve::Limit => std::array::from_fn(|c| fed[c] * drive[c] / (self.env[c] * drive[c]).max(1.0)),
+                    Curve::Limit => std::array::from_fn(|c| (fed[c] * drive[c] / (self.env[c] * drive[c]).max(1.0)).clamp(-1.0, 1.0)),
                     _ => {
                         if self.decimate(s.decimate_inc) {
                             self.held = std::array::from_fn(|c| (fed[c] * drive[c]).clamp(-1.0, 1.0));

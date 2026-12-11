@@ -14,6 +14,8 @@ pub(crate) fn description(kind: Kind, key: &str) -> Option<&'static str> {
         (Kind::Delay, "evenStereo") => "with evenPingPong, keeps a stereo input stereo",
         (Kind::Delay, "evenSway") => "with evenPingPong, one modulation pass per ping-pong pair; false, both lines modulate",
         (Kind::Delay, "drive") => "loop saturation in the tape and bbd modes",
+        (Kind::Delay, "feedbackCeiling") => "loop gain at feedback 1; past 1 the loop self-oscillates, held as every echo is: at most 1 dB over full scale, or over the loudest input fed if louder",
+        (Kind::Delay, "inputLean") => "negative leans the input into the left line, positive the right, keeping a mono input's power; at ±1 the far line gets none; the centre tap and evenPingPong's fold take the unleaned middle",
         (Kind::Delay, "leftPan") => "left echo pan before width; its level at centre follows linePanBalance",
         (Kind::Delay, "rightPan") => "right echo pan before width; its level at centre follows linePanBalance",
         (Kind::Delay, "duckGate") => "positive ducks above duckThresholdDb; negative gates, opening above it",

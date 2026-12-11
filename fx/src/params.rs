@@ -136,8 +136,7 @@ impl Params {
     fn reacts(&self, steady: bool) -> Reacts {
         let input = |input: bool| Reacts { input, signal: false };
         match self {
-            Params::Compressor(_) | Params::Freak(_) | Params::Transient(_) => input(true),
-            Params::Delay(p) => input(!steady || p.mode != DelayMode::Clean || p.ducking != 0.0 || p.following() || p.input_drive > 0.0 || p.wet_drive > 0.0 || p.loop_soft || p.feedback_ceiling > Delay::FEEDBACK_CEILING || p.filters().iter().any(Filter::rings)),
+            Params::Compressor(_) | Params::Delay(_) | Params::Freak(_) | Params::Transient(_) => input(true),
             Params::Reverb(p) => input(!steady || p.shimmer > 0.0),
             Params::Motion(p) => input(!steady || p.bands[..p.count()].iter().any(motion::MotionBand::reacts)),
             Params::Utility(p) => input(p.limit),

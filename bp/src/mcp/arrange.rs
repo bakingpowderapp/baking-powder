@@ -245,10 +245,12 @@ fn removed(project: &mut Project, scope: Scope, from: Beat, length: Beat, before
     let (start, by) = (from.tick, length.tick);
     let end = start + by;
     let bpm = project.bpm;
-    let (mut cut, mut trimmed, mut moved, mut nodes_cut, mut nodes_moved) = (0, 0, 0, 0, 0);
+    let (mut cut, mut split, mut trimmed, mut moved, mut nodes_cut, mut nodes_moved) = (0, 0, 0, 0, 0, 0);
     for track in tracks_in(project, scope) {
+        let spans = |clip: &&Clip| clip.start < start && end < clip.end();
         cut += track.clips.iter().filter(|clip| start <= clip.start && clip.end() <= end).count();
-        trimmed += track.clips.iter().filter(|clip| (clip.start < start && start < clip.end()) || (clip.start < end && end < clip.end())).count();
+        split += track.clips.iter().filter(spans).count();
+        trimmed += track.clips.iter().filter(|clip| !spans(clip) && ((clip.start < start && start < clip.end()) || (clip.start < end && end < clip.end()))).count();
         track.take_between(start, end, bpm);
         for clip in track.clips.iter_mut().filter(|clip| clip.start >= end) {
             clip.start -= by;
@@ -262,7 +264,7 @@ fn removed(project: &mut Project, scope: Scope, from: Beat, length: Beat, before
     });
     let earlier = |mark: i32| if mark >= end { mark - by } else { mark.min(start) };
     let marks = if scope.whole() { Marks { playhead: earlier(before.playhead), looped: before.looped.map(|(from, until)| (earlier(from), earlier(until))).filter(|(from, until)| until > from) } } else { before };
-    let said = listed([tally(cut, "clip", " cut"), (trimmed > 0).then(|| format!("{trimmed} trimmed")), tally(moved, "clip", " moved"), tally(nodes_cut, "node", " cut"), tally(nodes_moved, "node", " moved")].into_iter().chain(marked(before, marks)), "nothing lay there or after it");
+    let said = listed([tally(cut, "clip", " cut"), (trimmed > 0).then(|| format!("{trimmed} trimmed")), tally(split, "clip", " across them split in two"), tally(moved, "clip", " moved"), tally(nodes_cut, "node", " cut"), tally(nodes_moved, "node", " moved")].into_iter().chain(marked(before, marks)), "nothing lay there or after it");
     (format!("Removed beats {} to {}, {}: {said}", from.said, tidy(from.said + length.said), bars(&[(start, end)])), marks)
 }
 

@@ -3,7 +3,7 @@ use super::{aim, arrange, counted, harmony, library, notes, path, presets};
 use crate::arp::Arp;
 use sdk::json::{Json, tidy};
 use crate::project::codec::{clip_from_json, fade_to_json, fades_from_json};
-use crate::project::{Clip, DEFAULT_BPM, Host as Owner, LEAST_BPM, LONGEST_TICKS, MOST_BPM, Note, Project, Row, SEND_COUNT, Slope, SongNote, TRACKS, beats, moved_index, removed_index, ticks, warp};
+use crate::project::{Clip, DEFAULT_BPM, Host as Owner, LEAST_BPM, LONGEST_TICKS, MOST_BPM, Note, Project, Row, SEND_COUNT, Slope, SongNote, TRACKS, beats, moved_index, plays_no_core, removed_index, ticks, warp};
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -450,6 +450,8 @@ pub(super) fn written(host: &mut dyn Host, args: &Json) -> Result<String, String
     let lines: Vec<String> = lines.iter().enumerate().filter(|(index, line)| !lines[..*index].contains(line) && !explained(line)).map(|(_, line)| line.clone()).collect();
     let mut unheard: Vec<String> = arps.iter().filter(|(_, at)| path::reached(&changes, at)).filter_map(|(chose, at)| unheard(&kept, at, *chose)).collect();
     unheard.extend(silent(&kept, &changes));
+    unheard.extend(unplayed(&kept, &changes));
+    let relanded = racks.relanded(&kept);
     let overlaps = overlapping(&kept, &changes);
     let played = if edits.iter().any(|edit| edit.arranged) { Vec::new() } else { played(host, &current, &kept, &changes) };
     if let Some(revision) = host.revisions().record(&kept, changes) {
@@ -478,6 +480,7 @@ pub(super) fn written(host: &mut dyn Host, args: &Json) -> Result<String, String
     }
     listed(&mut out, STRAYED, &strayed);
     listed(&mut out, "Named as the app names a new track:", &named);
+    listed(&mut out, "Rack rows landed elsewhere, so read and write them there:", &relanded);
     listed(&mut out, "Notes:", &played);
     listed(&mut out, "Preset pitch:", &sounds.pitch);
     listed(&mut out, DISPLACED, &displaced.into_iter().map(|(at, why)| format!("{at}: {why}")).collect::<Vec<_>>());
@@ -529,6 +532,23 @@ impl Racks {
             }
         }
         Ok(relaid)
+    }
+
+    fn relanded(&self, kept: &Json) -> Vec<String> {
+        let mut out = Vec::new();
+        for (owner, landed) in &self.moved {
+            let at = [&owner[..], &[String::from(RACK)]].concat();
+            let rows = path::locate(kept, &at).and_then(Json::as_array).unwrap_or(&[]);
+            let (written, now): (Vec<String>, Vec<String>) = landed.iter().enumerate().filter(|(written, row)| written != *row && **row < rows.len()).map(|(written, row)| (written.to_string(), row.to_string())).unzip();
+            if written.is_empty() {
+                continue;
+            }
+            let added: Vec<String> = (0..rows.len()).filter(|row| !landed.contains(row)).map(|row| format!("a {} row at {row}", rows[row].get("kind").and_then(Json::as_str).unwrap_or("default"))).collect();
+            let adding = if added.is_empty() { String::new() } else { format!(", the app adding {}", added.join(" and ")) };
+            let (noun, sit) = if written.len() == 1 { ("row", "sits") } else { ("rows", "sit") };
+            out.push(format!("{}: {noun} written {} {sit} at {}{adding}", path::joined(&at), written.join(", "), now.join(", ")));
+        }
+        out
     }
 
     fn landed(&self, steps: &[String]) -> Vec<String> {
@@ -916,6 +936,20 @@ fn silent(kept: &Json, changes: &[path::Change]) -> Vec<String> {
                 out.push(format!("{}: lengthBeats {before} → {length}, notes end at {}; write notes to fill it", path::joined(&at), tidy(ends)));
             }
         }
+    }
+    out
+}
+
+fn unplayed(kept: &Json, changes: &[path::Change]) -> Vec<String> {
+    let mut out = Vec::new();
+    for (track, owner) in kept.get("tracks").and_then(Json::as_array).unwrap_or(&[]).iter().enumerate() {
+        let at = [String::from("tracks"), track.to_string(), String::from(RACK)];
+        if !path::reached(changes, &at) {
+            continue;
+        }
+        let rack: Vec<Row> = owner.get(RACK).and_then(Json::as_array).unwrap_or(&[]).iter().filter_map(Row::from_json).collect();
+        let silent = (0..rack.len()).filter(|&row| plays_no_core(&rack, row));
+        out.extend(silent.map(|row| format!("{}/{row}: a midi row with no Core below it in its bus plays none; move it above the Cores it should play", path::joined(&at))));
     }
     out
 }

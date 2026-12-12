@@ -355,12 +355,27 @@ fn settled(cores: Cores, rows: &[Row]) -> Vec<Row> {
 
 pub fn wanted(cores: Cores, rows: &[Row]) -> usize {
     let held: Vec<Row> = held(cores, rows).collect();
-    let added = usize::from(midiless(&held)) + usize::from(coreless(&held));
+    let added = usize::from(defaulted(&held)) + usize::from(coreless(&held));
     taken(&held) + if cores == Cores::Required { added } else { 0 }
 }
 
 fn midiless(rack: &[Row]) -> bool {
     !rack.first().is_some_and(Row::is_midi)
+}
+
+fn lifted(rack: &[Row]) -> Option<usize> {
+    if !midiless(rack) {
+        return None;
+    }
+    (1..rack.len()).find(|&row| plays_no_core(rack, row))
+}
+
+fn defaulted(rack: &[Row]) -> bool {
+    midiless(rack) && lifted(rack).is_none()
+}
+
+pub fn plays_no_core(rack: &[Row], row: usize) -> bool {
+    rack.get(row).is_some_and(Row::is_midi) && !rack[reach(rack, row)].iter().any(Row::is_core)
 }
 
 fn coreless(rack: &[Row]) -> bool {
@@ -398,7 +413,9 @@ pub fn forced_ties(rack: &[Row]) -> Option<Ties> {
 pub fn settled_rack(cores: Cores, rows: Vec<Row>) -> Vec<Row> {
     let mut rack = settled(cores, &rows);
     if cores == Cores::Required {
-        if midiless(&rack) {
+        if let Some(row) = lifted(&rack) {
+            rack[..=row].rotate_right(1);
+        } else if midiless(&rack) {
             rack.truncate(RACK_ROWS - 1);
             rack.insert(0, Row::Midi(MidiRow::DEFAULT));
         }
@@ -417,11 +434,15 @@ pub fn settled_index(cores: Cores, rows: &[Row], index: usize) -> Option<usize> 
     }
     let at = flags[..index].iter().filter(|kept| **kept).count();
     let kept = settled(cores, rows);
-    let (midiless, coreless) = (cores == Cores::Required && midiless(&kept), cores == Cores::Required && coreless(&kept));
-    if at >= RACK_ROWS - usize::from(midiless) - usize::from(coreless) {
+    let required = cores == Cores::Required;
+    let at = match lifted(&kept).filter(|_| required) {
+        Some(row) => moved_index(at, row, 0),
+        None => at + usize::from(required && midiless(&kept)),
+    };
+    let coreless = required && coreless(&kept);
+    if at >= RACK_ROWS - usize::from(coreless) {
         return None;
     }
-    let at = at + usize::from(midiless);
     Some(at + usize::from(coreless && at >= 1))
 }
 

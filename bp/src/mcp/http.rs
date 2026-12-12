@@ -171,7 +171,11 @@ fn called(request: &mut Request, asking: bool, forward: &dyn Fn(&str, &Json) -> 
     if request.head.method == "POST" && !request.head.json {
         return Err(Response::plain(415, "Unsupported Media Type", "Baking Powder takes MCP requests as application/json"));
     }
-    let length = request.head.length.unwrap_or(0);
+    let length = match (request.head.length, request.head.chunked) {
+        (Some(length), false) => length,
+        _ if request.head.method == "POST" => return Err(Response::plain(411, "Length Required", "An MCP request needs Content-Length, its JSON sent whole; a chunked body or one without a length is not taken")),
+        _ => 0,
+    };
     if length > MOST_BODY {
         return Err(Response::plain(413, "Content Too Large", "The body is over 32 MB"));
     }

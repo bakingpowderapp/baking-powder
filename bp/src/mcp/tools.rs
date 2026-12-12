@@ -5,9 +5,8 @@ use crate::browser::{self, Kind};
 use crate::flatten::Sent;
 use sdk::json::{self, Json};
 use sdk::schema::{EMPTY, TEXT};
-use crate::project::{Clip, DEFAULT_BPM, File, Host as Owner, Keeping, Project, Row, SEND_COUNT, warp};
+use crate::project::{Clip, DEFAULT_BPM, File, Host as Owner, Keeping, Project, Rebanded, Row, SEND_COUNT, warp};
 use crate::wav::Wave;
-use fx::Rebanded;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 

@@ -66,6 +66,16 @@ pub fn band_level(head: usize, band: usize) -> Aim {
     Aim::knob(head, param.band, param.name)
 }
 
+pub fn band_level_name(band: usize) -> String {
+    let param = &Parallel::BAND_LEVEL[band.min(CHAINS - 1)];
+    format!("{} {}", param.band, param.name)
+}
+
+pub fn band_wet(head: usize, band: usize) -> Aim {
+    let param = &Parallel::LEVELS[band.min(CHAINS - 1)].wet;
+    Aim::knob(head, param.band, param.name)
+}
+
 pub fn levelled(row: &Row, band: &str, name: &str) -> bool {
     row.parallel().is_some() && Parallel::BAND_LEVEL.iter().any(|param| param.band == band && param.name == name)
 }

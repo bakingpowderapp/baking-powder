@@ -1,7 +1,6 @@
 use super::{counted, path, presets};
 use crate::project::codec::{curve_to_json, lfo_to_json};
-use crate::project::{Aim, Curve, Host, LaneLfo, Node, Project, Row, beats, chained, duck_lane, position_to_gain};
-use fx::params::Parallel;
+use crate::project::{Aim, Curve, Host, LaneLfo, Node, Project, Row, band_level_name, band_wet, beats, chained, duck_lane, position_to_gain};
 
 pub(super) fn duck_row(at: &str) -> Option<(Host, usize)> {
     presets::host_of(&path::steps(at.trim()))
@@ -79,9 +78,8 @@ impl Target {
         let Some((head, band)) = chained(project.rack(host), row) else {
             return Target { lane: format!("the gain lane of {}", named(project, host)), curve: String::from("gain"), rest: format!("the fader's {}", decibels(project.gain_of(host))), holds: "fader", banded: None };
         };
-        let param = &Parallel::BAND_LEVEL[band];
         let level = project.rack(host).get(head).and_then(Row::parallel).map_or(1.0, |parallel| parallel.bands[band].stage.level);
-        let curve = format!("{} {}", param.band, param.name);
+        let curve = band_level_name(band);
         Target { lane: format!("the {curve} lane of the parallel row {}/rack/{head}", owner(host)), curve, rest: format!("the band's level of {}", decibels(level as f32)), holds: "level", banded: Some((head, band)) }
     }
 
@@ -95,10 +93,9 @@ fn mixed(project: &Project, host: Host, (head, band): (usize, usize)) -> Option<
     let (Row::Effect(slot), Some(parallel)) = (rack.get(head)?, rack.get(head).and_then(Row::parallel)) else {
         return None;
     };
-    let wet = &Parallel::LEVELS[band].wet;
     let lanes = project.automation(host);
     let laned = |aim: &Aim| lanes.curves.iter().map(|curve| &curve.aim).chain(lanes.lfos.iter().map(|lfo| &lfo.aim)).any(|held| held == aim);
-    let moved = laned(&Aim::Wet(head)) || laned(&Aim::knob(head, wet.band, wet.name));
+    let moved = laned(&Aim::Wet(head)) || laned(&band_wet(head, band));
     let share = slot.wet * parallel.bands[band].wet;
     if share >= 1.0 && !moved {
         return None;

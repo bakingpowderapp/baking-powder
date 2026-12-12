@@ -2,8 +2,7 @@ use super::arrange::{aimed, listed, owned, rack_of, renumbering, reshuffled};
 use super::write::{Banding, Edit, Shift, Shifted};
 use super::{counted, path, presets};
 use crate::project::codec::{Laned, curve_to_json, lanes_landed, lfo_to_json};
-use crate::project::{Aim, Automation, CHAINS, Followed, Host, Project, Row, band_rows, bands_below, chained, group, tops};
-use fx::params::Parallel;
+use crate::project::{Aim, Automation, CHAINS, Followed, Host, Project, Row, band_level, band_rows, band_wet, bands_below, chained, group, tops};
 use sdk::json::Json;
 
 pub(super) const IN_BANDS: &str = "a band runs effects alone, no midi, Core, bus or parallel row";
@@ -490,7 +489,7 @@ pub fn unheard(project: &Project, host: Host) -> Vec<Option<String>> {
         let soloed: Vec<String> = (0..parallel.count()).filter(|band| parallel.bands[*band].solo).map(|band| format!("bands/{band}")).collect();
         let dry = slot.wet <= 0.0 && !laned(&Aim::Wet(head));
         for (band, rows) in band_rows(rack, head).into_iter().enumerate() {
-            let (settings, wet, level) = (&parallel.bands[band], &Parallel::LEVELS[band].wet, &Parallel::BAND_LEVEL[band]);
+            let settings = &parallel.bands[band];
             let reason = if slot.bypass {
                 Some(String::from("its parallel row is bypassed, so it does not run"))
             } else if !settings.on {
@@ -501,9 +500,9 @@ pub fn unheard(project: &Project, host: Host) -> Vec<Option<String>> {
                 Some(String::from("its band is muted"))
             } else if dry {
                 Some(String::from("its parallel row is at wet 0, so its bands play dry"))
-            } else if settings.wet <= 0.0 && !laned(&Aim::knob(head, wet.band, wet.name)) {
+            } else if settings.wet <= 0.0 && !laned(&band_wet(head, band)) {
                 Some(String::from("its band is at wet 0, so the band plays dry"))
-            } else if settings.stage.level <= 0.0 && !laned(&Aim::knob(head, level.band, level.name)) {
+            } else if settings.stage.level <= 0.0 && !laned(&band_level(head, band)) {
                 Some(String::from("its band is at level 0, so the band is silent"))
             } else {
                 None

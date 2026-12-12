@@ -29,6 +29,7 @@ pub const TICKS_PER_BAR: i32 = TICKS_PER_BEAT * BEATS_PER_BAR;
 pub const LONGEST_TICKS: i32 = (1 << 20) * TICKS_PER_BEAT;
 pub const VELOCITY: u8 = 127;
 pub const DEFAULT_BPM: f64 = 120.0;
+pub use fx::Rebanded;
 pub use sdk::division::{LEAST_BPM, MOST_BPM};
 pub const TRACKS: usize = 64;
 pub const SEND_COUNT: usize = 16;

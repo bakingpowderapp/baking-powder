@@ -23,6 +23,10 @@ const REST_CURVE: [f32; sdk::spectrum::CURVE] = [0.0; sdk::spectrum::CURVE];
 
 static HUSH: [f32; 256] = [0.0; 256];
 
+type Play<'a> = dyn FnMut(usize, &mut Insert, &mut [f32], &mut [f32]) -> usize + 'a;
+
+type Lead<'a> = dyn FnMut(usize, &mut [f32], &mut [f32]) -> (usize, usize) + 'a;
+
 struct Group {
     bands: [Range<usize>; CHAINS],
     end: usize,
@@ -47,7 +51,7 @@ impl Group {
     }
 }
 
-fn run_band(rows: &Rows, band: Range<usize>, sample_rate: f64, l: &mut [f32], r: &mut [f32], play: &mut dyn FnMut(usize, &mut Insert, &mut [f32], &mut [f32]) -> usize) -> usize {
+fn run_band(rows: &Rows, band: Range<usize>, sample_rate: f64, l: &mut [f32], r: &mut [f32], play: &mut Play) -> usize {
     let mut latency = 0;
     for at in band {
         let Some(mut row) = grab(&rows[at]) else {
@@ -83,7 +87,7 @@ fn rest(pass: &Pass, rows: &Rows, position: usize, n: usize) {
     }
 }
 
-fn run_group(pass: &Pass, rows: &Rows, head: &mut Insert, position: usize, group: &Group, l: &mut [f32], r: &mut [f32], stamped: bool, upstream: usize, lead: &mut dyn FnMut(usize, &mut [f32], &mut [f32]) -> (usize, usize)) -> u64 {
+fn run_group(pass: &Pass, rows: &Rows, head: &mut Insert, position: usize, group: &Group, l: &mut [f32], r: &mut [f32], stamped: bool, upstream: usize, lead: &mut Lead) -> u64 {
     let mut ran = 0u64;
     let mut play = |at: usize, insert: &mut Insert, l: &mut [f32], r: &mut [f32]| {
         let (upstream, before) = lead(at, l, r);

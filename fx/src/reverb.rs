@@ -14,6 +14,7 @@ const G_MOD: f32 = -0.70;
 const MOD_REACH: f32 = 0.9;
 const WIDTH_SNAP: f32 = 1e-4;
 const WANDER_HEADROOM: usize = 16;
+const CROSS_HEADROOM: usize = 8;
 const ARM_A: Geometry = Geometry { modulated: 672.0, delay1: 4453.0, decay: 1800.0, delay2: 3720.0, same: [353.0, 3627.0, 1228.0, 2673.0], cross: [1990.0, 187.0, 1066.0], wander: [(0.23, 0xA1A1_0001), (0.37, 0xA2A2_0002)], shimmer_seed: 0x1234_5677 };
 const ARM_B: Geometry = Geometry { modulated: 908.0, delay1: 4217.0, decay: 2656.0, delay2: 3163.0, same: [266.0, 2974.0, 1913.0, 1996.0], cross: [2111.0, 335.0, 121.0], wander: [(0.29, 0xB1B1_0003), (0.41, 0xB2B2_0004)], shimmer_seed: 0x89AB_CDEF };
 const PLATE_OUT: f32 = 0.6;
@@ -244,6 +245,42 @@ struct Allpass {
 impl Allpass {
     fn tick(&mut self, x: f32) -> f32 {
         self.ring.allpass(self.delay, self.gain, x)
+    }
+
+    fn tick_scaled(&mut self, x: f32, scale: f32) -> f32 {
+        self.ring.allpass(((self.delay as f32 * scale).round() as usize).max(1), self.gain * scale, x)
+    }
+}
+
+struct Delayed {
+    rings: [Ring; 2],
+    readers: [Reader; 2],
+    fed: bool,
+}
+
+impl Delayed {
+    fn new(sample_rate: f64) -> Delayed {
+        let span = (params::Reverb::MAX_CROSS_MS * 0.001 * sample_rate).ceil() as usize + CROSS_HEADROOM;
+        Delayed { rings: [Ring::new(span), Ring::new(span)], readers: [Reader::default(); 2], fed: false }
+    }
+
+    fn rest(&mut self) {
+        if self.fed {
+            for ring in &mut self.rings {
+                ring.clear();
+            }
+            self.readers = [Reader::default(); 2];
+            self.fed = false;
+        }
+    }
+
+    fn crossed(&mut self, (l, r): (f32, f32), delay: f64, level: f32) -> (f32, f32) {
+        self.fed = true;
+        self.rings[0].push(l);
+        self.rings[1].push(r);
+        let at = delay + 1.0;
+        let (far_l, far_r) = (self.readers[0].passed(&self.rings[0], at), self.readers[1].passed(&self.rings[1], at));
+        (l + level * far_r, r + level * far_l)
     }
 }
 
@@ -726,11 +763,11 @@ impl Input {
         }
     }
 
-    fn entered(&mut self, at: f64, gain: f32, coeffs: [BiquadCoeffs; 2], ons: [f32; 2], dc_pole: f32, tickle: f32) -> f32 {
+    fn entered(&mut self, at: f64, gain: f32, coeffs: [BiquadCoeffs; 2], ons: [f32; 2], dc_pole: f32, tickle: f32, spread: f32) -> f32 {
         let delayed = gain * self.reader.passed(&self.pre, at);
         let cut = self.cuts.tick(delayed, coeffs, ons);
         let blocked = self.dc.tick(cut, dc_pole);
-        self.diffuser.iter_mut().fold(blocked + tickle, |x, allpass| allpass.tick(x))
+        self.diffuser.iter_mut().fold(blocked + tickle, |x, allpass| if spread == 1.0 { allpass.tick(x) } else { allpass.tick_scaled(x, spread) })
     }
 }
 
@@ -762,6 +799,7 @@ struct Controls {
     gain: f32,
     stereo: f32,
     cuts: [Band; CUTS],
+    spread: f32,
     damps: [Band; 2],
     band: [f32; 2],
     rate: f32,
@@ -777,6 +815,8 @@ struct Controls {
     taps: [Tap; TAPS],
     tap_gain: f32,
     tap_stereo: f32,
+    tap_cross: f32,
+    tap_cross_at: f32,
 }
 
 impl Controls {
@@ -788,6 +828,7 @@ impl Controls {
             gain: db_to_gain(p.gain_db) as f32,
             stereo: p.stereo as f32,
             cuts: [Band::low(p.low_cut.hz), Band::high(p.high_cut.hz), Band::low(p.tap_low_cut_hz), Band::high(p.tap_high_cut_hz)],
+            spread: p.input_diffusion as f32,
             damps: [Band::low(p.low_damp_hz), Band::high(p.damping_hz)],
             band: [p.shimmer_low_hz, p.shimmer_high_hz].map(|hz| hz.ln() as f32),
             rate: (-3.0 * LN_10 / (p.decay_s.max(params::Reverb::MIN_DECAY_S) * sample_rate)) as f32,
@@ -806,6 +847,8 @@ impl Controls {
             }),
             tap_gain: db_to_gain(p.tap_gain_db) as f32,
             tap_stereo: p.tap_stereo as f32,
+            tap_cross: p.tap_cross as f32,
+            tap_cross_at: (p.tap_cross_ms * 0.001 * sample_rate) as f32,
         }
     }
 
@@ -816,6 +859,7 @@ impl Controls {
         for (band, target) in self.cuts.iter_mut().chain(&mut self.damps).zip(t.cuts.iter().chain(&t.damps)) {
             band.toward(target, a);
         }
+        self.spread += a * (t.spread - self.spread);
         for (hz, target) in self.band.iter_mut().zip(&t.band) {
             *hz += a * (target - *hz);
         }
@@ -834,6 +878,8 @@ impl Controls {
         }
         self.tap_gain += a * (t.tap_gain - self.tap_gain);
         self.tap_stereo += a * (t.tap_stereo - self.tap_stereo);
+        self.tap_cross += a * (t.tap_cross - self.tap_cross);
+        self.tap_cross_at += a * (t.tap_cross_at - self.tap_cross_at);
     }
 
     fn settle(&mut self, t: &Controls) {
@@ -842,6 +888,12 @@ impl Controls {
         }
         if (t.tap_stereo - self.tap_stereo).abs() < WIDTH_SNAP {
             self.tap_stereo = t.tap_stereo;
+        }
+        if (t.spread - self.spread).abs() < WIDTH_SNAP {
+            self.spread = t.spread;
+        }
+        if (t.tap_cross - self.tap_cross).abs() < WIDTH_SNAP {
+            self.tap_cross = t.tap_cross;
         }
         for (band, target) in self.cuts.iter_mut().chain(&mut self.damps).zip(t.cuts.iter().chain(&t.damps)) {
             band.settle(target);
@@ -893,6 +945,7 @@ pub struct Reverb {
     live: [bool; 2],
     tap_cuts: [Cuts; 2],
     tap_readers: [[Reader; 2]; TAPS],
+    tap_far: Delayed,
     tapped: bool,
     controls: Option<Controls>,
     held: Option<Controls>,
@@ -929,6 +982,7 @@ impl Reverb {
     fn quiet_taps(&mut self) {
         self.tap_cuts = Default::default();
         self.tap_readers = [[Reader::default(); 2]; TAPS];
+        self.tap_far.rest();
         self.tapped = false;
     }
 
@@ -968,6 +1022,7 @@ impl Unit for Reverb {
             live,
             tap_cuts: Default::default(),
             tap_readers: [[Reader::default(); 2]; TAPS],
+            tap_far: Delayed::new(sample_rate),
             tapped: false,
             controls: None,
             held: None,
@@ -1107,8 +1162,8 @@ impl Reverb {
             self.side.pre.push(0.5 * (dry_l - dry_r));
             let base = f64::from(z.pre_delay) + 1.0;
             tickle = -tickle;
-            let mid = self.mid.entered(base, z.gain, ins, z.ins(), self.dc_pole, tickle * TICKLE);
-            let side = self.side.entered(base, z.gain * z.stereo, ins, z.ins(), self.dc_pole, tickle * TICKLE);
+            let mid = self.mid.entered(base, z.gain, ins, z.ins(), self.dc_pole, tickle * TICKLE, z.spread);
+            let side = self.side.entered(base, z.gain * z.stereo, ins, z.ins(), self.dc_pole, tickle * TICKLE, z.spread);
 
             let lfo = if t.depth == 0.0 { (0.0, 0.0) } else { ((2.0 * PI * phase) as f32).sin_cos() };
             phase = wrap(phase + step);
@@ -1143,6 +1198,12 @@ impl Reverb {
                     let (to_l, to_r) = tap.placed(tap.level * t.gate, mid, side);
                     (sum_l + to_l, sum_r + to_r)
                 });
+                let (sum_l, sum_r) = if z.tap_cross > 0.0 || target.tap_cross > 0.0 {
+                    self.tap_far.crossed((sum_l, sum_r), f64::from(z.tap_cross_at), z.tap_cross)
+                } else {
+                    self.tap_far.rest();
+                    (sum_l, sum_r)
+                };
                 (self.tap_cuts[0].tick(z.tap_gain * sum_l, outs, z.outs()), self.tap_cuts[1].tick(z.tap_gain * sum_r, outs, z.outs()))
             } else {
                 if self.tapped {

@@ -13,6 +13,7 @@ params!(Reverb {
     number stereo = 1.0, "stereoInput", 0.0..=1.0;
     nested low_cut: Cutoff = Cutoff::DEFAULT, "filter1";
     nested high_cut: Cutoff = Cutoff { hz: Filter::MAX_HZ }, "filter2";
+    number input_diffusion = 1.0, "inputDiffusion", 0.0..=1.0;
     lead size = 1.0, "sizeTimes", 0.1..=Reverb::MAX_SIZE;
     lead decay_s = 1.8, "decayS", Reverb::MIN_DECAY_S..=60.0;
     number diffusion = 0.5, "diffusion", 0.0..=Reverb::MAX_DIFFUSION;
@@ -62,6 +63,8 @@ params!(Reverb {
     number tap_stereo = 1.0, "tapStereo", 0.0..=1.0;
     number tap_low_cut_hz = Filter::MIN_HZ, "tapLowCutHz", Filter::MIN_HZ..=Filter::MAX_HZ;
     number tap_high_cut_hz = Filter::MAX_HZ, "tapHighCutHz", Filter::MIN_HZ..=Filter::MAX_HZ;
+    number tap_cross = 0.0, "earlyCross", 0.0..=1.0;
+    number tap_cross_ms = 10.0, "crossMs", 0.0..=Reverb::MAX_CROSS_MS;
 });
 
 impl Reverb {
@@ -73,6 +76,7 @@ impl Reverb {
     pub const MAX_DIFFUSION: f64 = 0.7;
     pub const MAX_SHIMMER: f64 = 0.95;
     pub const MAX_TAP_MS: f64 = 2000.0;
+    pub const MAX_CROSS_MS: f64 = 80.0;
     pub const TAPS: usize = 5;
     pub const STARTING_WET: f64 = 0.2;
 
@@ -101,6 +105,7 @@ table! {
         STEREO = "IN", "STEREO", field!(stereo), UNIT;
         LOW_CUT = "IN", "LOW CUT", field!(low_cut.hz), HZ;
         HIGH_CUT = "IN", "HIGH CUT", field!(high_cut.hz), HZ;
+        IN_DIFFUSE = "IN", "DIFFUSE", field!(input_diffusion), UNIT;
         SIZE = "SPACE", "SIZE", field!(size), log(0.1, Reverb::MAX_SIZE);
         DECAY = "SPACE", "DECAY", field!(decay_s), log(Reverb::MIN_DECAY_S, 60.0);
         DIFFUSE = "SPACE", "DIFFUSE", field!(diffusion), linear(0.0, Reverb::MAX_DIFFUSION);
@@ -139,6 +144,8 @@ table! {
         TAP_STEREO = "TAPS", "STEREO", field!(tap_stereo), UNIT;
         TAP_LOW_CUT = "TAPS", "LOW CUT", field!(tap_low_cut_hz), HZ;
         TAP_HIGH_CUT = "TAPS", "HIGH CUT", field!(tap_high_cut_hz), HZ;
+        TAP_CROSS = "TAPS", "CROSS", field!(tap_cross), UNIT;
+        TAP_CROSS_TIME = "TAPS", "CROSS TIME", field!(tap_cross_ms), skewed(0.0, Reverb::MAX_CROSS_MS, 2.0);
     }
 }
 

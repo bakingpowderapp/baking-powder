@@ -11,6 +11,10 @@ fn untapped(p: &Reverb) -> bool {
     !p.tapping()
 }
 
+fn uncrossed(p: &Reverb) -> bool {
+    untapped(p) || p.tap_cross <= 0.0
+}
+
 fn tap_tempo(synced: bool, ms: &mut f64, division: &mut Division, bpm: f64) {
     if synced {
         *division = Division::nearest(ms.max(1.0), bpm, &Division::ALL);
@@ -42,7 +46,7 @@ const HEAD: [Cell<Reverb>; 2] = [
     desc(wide(value(Rise, 0, 4, "REV", params::reverb::REVERSE, Percent), 2), "Reverse tail and taps level; swells over DECAY into each note"),
 ];
 
-const MAIN: [Cell<Reverb>; 19] = viewed(
+const MAIN: [Cell<Reverb>; 20] = viewed(
     [
         desc(wide(value(Rise, 1, 0, "PRE", params::reverb::PRE_DELAY, MillisWhole), 4), "Pre-delay before the tank; the taps ignore it"),
         desc(wide(value(Centre, 1, 4, "GAIN", params::reverb::GAIN, Decibels), 3), "Tank input gain"),
@@ -63,6 +67,7 @@ const MAIN: [Cell<Reverb>; 19] = viewed(
         desc(unless(wide(value(Rise, 4, 12, "SHIMMER HIGH", params::reverb::SHIMMER_HIGH, Hertz), 4), unshimmered), "Shimmer band's high edge; higher lets more treble climb"),
         desc(wide(value(Rise, 5, 0, "WIDTH", params::reverb::WIDTH, Percent), 4), "Tail width; 0 mono"),
         desc(wide(value(Rise, 5, 4, "FWD", params::reverb::FORWARD, Percent), 4), "Forward tail level"),
+        desc(wide(value(Rise, 5, 8, "IN DIFFUSE", params::reverb::IN_DIFFUSE, Percent), 4), "Smear of the input before the tank; 0 leaves the onset sharp"),
     ],
     A,
 );
@@ -73,14 +78,16 @@ const TAP3: [Cell<Reverb>; 6] = viewed(tap_cells!(3, "3", params::reverb::TAP3_T
 const TAP4: [Cell<Reverb>; 6] = viewed(tap_cells!(4, "4", params::reverb::TAP4_TIME, params::reverb::TAP4_LEVEL, params::reverb::TAP4_PAN, params::reverb::TAP4_CROSS, tap4_ms, tap4_sync, tap4_division, tap4_level), B);
 const TAP5: [Cell<Reverb>; 6] = viewed(tap_cells!(5, "5", params::reverb::TAP5_TIME, params::reverb::TAP5_LEVEL, params::reverb::TAP5_PAN, params::reverb::TAP5_CROSS, tap5_ms, tap5_sync, tap5_division, tap5_level), B);
 
-const STRIP: [Cell<Reverb>; 4] = viewed(
+const STRIP: [Cell<Reverb>; 6] = viewed(
     [
         desc(unless(wide(value(Centre, 6, 0, "GAIN", params::reverb::TAP_GAIN, Decibels), 4), untapped), "Gain of all free taps"),
         desc(unless(wide(value(Rise, 6, 4, "STEREO", params::reverb::TAP_STEREO, Percent), 4), untapped), "Share of the input's left-right difference in the free taps; 0 mono"),
         desc(unless(wide(value(Rise, 6, 8, "LOW CUT", params::reverb::TAP_LOW_CUT, HertzOffAt20), 4), untapped), "Low cut on the free taps, 12 dB per octave; off at the bottom"),
         desc(unless(wide(value(Rise, 6, 12, "HIGH CUT", params::reverb::TAP_HIGH_CUT, HertzOffAt20k), 4), untapped), "High cut on the free taps, 12 dB per octave; off at the top"),
+        desc(unless(wide(value(Rise, 7, 0, "CROSS", params::reverb::TAP_CROSS, Percent), 4), untapped), "Free taps' left also plays on the right, CROSS TIME later, and right on left; 0 is off"),
+        desc(unless(wide(value(Rise, 7, 4, "CROSS TIME", params::reverb::TAP_CROSS_TIME, MillisTenth), 4), uncrossed), "Delay of the free taps' opposite-side copy"),
     ],
     B,
 );
 
-pub(crate) static CELLS: [Cell<Reverb>; 57] = flat(&[&TABS, &HEAD, &MAIN, &TAP1, &TAP2, &TAP3, &TAP4, &TAP5, &STRIP]);
+pub(crate) static CELLS: [Cell<Reverb>; 60] = flat(&[&TABS, &HEAD, &MAIN, &TAP1, &TAP2, &TAP3, &TAP4, &TAP5, &STRIP]);

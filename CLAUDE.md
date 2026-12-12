@@ -53,3 +53,8 @@ A multi-platform DAW in Rust. Every rule here is 35 words at most.
 ## Repos
 
 25. A new repo the owner asks you to push is always created private.
+
+
+## MCP
+
+26. Agents are the MCP's users: act freely on their feedback, and fix every MCP misreport, false warning or silent drop you find rather than leaving it.

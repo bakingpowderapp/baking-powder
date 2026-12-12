@@ -1,4 +1,5 @@
 use super::*;
+use super::automation::Armed;
 use crate::factory;
 use crate::project::Keeping;
 use std::sync::OnceLock;
@@ -100,12 +101,14 @@ impl App {
         self.project.plan(host, preset, self.swapped(host, preset, pressed), self.shift)
     }
 
-    fn show_landed(&mut self, landed: Landed) {
+    fn show_landed(&mut self, landed: Landed, held: Option<(Host, Armed)>) {
         match landed {
             Landed::Sound(_) => self.show(None),
             Landed::Swapped { row, same, moved } => {
                 if moved.iter().enumerate().any(|(row, to)| *to != Some(row)) {
-                    self.rows_moved(self.host(), &moved);
+                    self.rows_moved(self.host(), &moved, held);
+                } else {
+                    self.regain_strip(held);
                 }
                 if !same {
                     self.face.close();
@@ -162,14 +165,14 @@ impl App {
             self.select(track);
         }
         self.live.restrike |= preset.rows().into_iter().any(Row::takes_notes);
-        let (held, was) = (self.held_strip(), swapped.and_then(|row| self.project.rack(host).get(row)).and_then(Row::band_count));
+        let (mut held, was) = (self.held_strip(), swapped.and_then(|row| self.project.rack(host).get(row)).and_then(Row::band_count));
         let landed = self.project.land(host, preset, plan, swapped, (name, description));
         if let Landed::Swapped { row, .. } = landed
             && let Some(count) = self.project.rack(host).get(row).and_then(Row::band_count).filter(|count| was.is_some_and(|was| *count < was))
         {
-            self.rebanded_lanes(host, row, &bands_below(count), held);
+            held = self.rebanded_lanes(host, row, &bands_below(count), held);
         }
-        self.show_landed(landed);
+        self.show_landed(landed, held);
         self.view.palette_shown = false;
         self.selection.clips.clear();
         self.settle_armed();

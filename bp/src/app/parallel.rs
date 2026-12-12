@@ -411,7 +411,7 @@ impl App {
     }
 
     fn land_in_column(&mut self, target: Column, row: usize, (place, at): (usize, usize)) {
-        let (host, head) = (self.host(), self.open_head());
+        let (host, head, held) = (self.host(), self.open_head(), self.held_strip());
         let moved = match target {
             Column::Rack if self.lone() => {
                 if self.crowds(1, 0) {
@@ -428,7 +428,7 @@ impl App {
                 None => return,
             },
         };
-        self.rows_moved(host, &moved);
+        self.rows_moved(host, &moved, held);
         if let Some(landed) = moved.get(row).copied().flatten() {
             self.unpick_rows();
             self.sync_bands();
@@ -463,12 +463,13 @@ impl App {
         if self.crowds(taken(&rows), 0) {
             return Vec::new();
         }
+        let held = self.held_strip();
         let before = self.project.rack(host).len();
         self.project.automation_mut(host).keep_rows(before);
         let position = band_rows(self.project.rack(host), head).get(band).map_or(0, |rows| rows.len());
         let (moved, landed) = self.project.insert_in_band(host, head, band, position, rows.into_iter().map(Row::unseeded).collect());
         if moved.iter().enumerate().any(|(row, to)| *to != Some(row)) {
-            self.rows_moved(host, &moved);
+            self.rows_moved(host, &moved, held);
         }
         landed.collect()
     }
@@ -486,9 +487,7 @@ impl App {
         let signalled: Vec<Row> = kept.iter().map(|copied| if here { self.project.signalled_on(host, copied.row) } else { copied.row.renumbered(|_| None) }).collect();
         let pasted = self.land_band(head, band, signalled);
         if !self.project.lock {
-            for (at, copied) in pasted.iter().zip(&kept) {
-                self.carry_lanes(host, *at, copied);
-            }
+            self.carry_pasted(host, &pasted, &kept);
         }
         let Some(&last) = pasted.last() else {
             return self.notice.is_some();

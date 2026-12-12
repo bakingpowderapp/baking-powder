@@ -24,12 +24,13 @@ impl App {
         };
         let sent = audio::sent(&self.project);
         let name = self.project.tracks[index].name.clone();
+        let held = self.held_strip();
         match flatten::row(&mut self.project, index, row, &sent) {
             flatten::Flattened::Split { removed, copied, muted } => {
                 self.inserted(index + 1, &[MIDI], 1);
-                for at in (0..RACK_ROWS).rev().filter(|at| removed & (1 << at) != 0) {
-                    self.row_removed(host, at);
-                }
+                let gone: Vec<usize> = (0..RACK_ROWS).rev().filter(|at| removed & (1 << at) != 0).collect();
+                let moved: Vec<Option<usize>> = (0..RACK_ROWS).map(|row| gone.iter().try_fold(row, |row, &at| removed_index(row, at))).collect();
+                self.rows_removed(host, &moved, held);
                 self.select(index + 1);
                 let reason = if muted { Some(MUTED) } else if copied { Some(COPIED) } else { None };
                 self.notice = reason.map(|reason| Notice { band: FLATTEN, name, reason });
@@ -92,9 +93,9 @@ impl App {
                 if from.min(to) == 0 && rack[0].is_midi() {
                     return;
                 }
-                let head = self.open_head();
+                let (head, held) = (self.open_head(), self.held_strip());
                 let moved = self.project.move_row(host, from, to);
-                self.rows_moved(host, &moved);
+                self.rows_moved(host, &moved, held);
                 self.keep_panel(head, &moved);
             }
             Action::Remove(index) => {
@@ -102,13 +103,13 @@ impl App {
                     return;
                 }
                 let removed_core = rack[index].is_core();
-                let head = self.open_head();
+                let (head, held) = (self.open_head(), self.held_strip());
                 let moved = self.project.remove_row(host, index);
                 self.project.tidy_rack(host);
                 if removed_core && let Some(track) = host.track() {
                     self.project.tracks[track].forget_sound();
                 }
-                self.rows_removed(host, &moved);
+                self.rows_removed(host, &moved, held);
                 self.keep_panel(head, &moved);
             }
             Action::RemovePicked => {
@@ -176,13 +177,8 @@ impl App {
         }
     }
 
-    fn row_removed(&mut self, host: Host, index: usize) {
-        let moved: Vec<Option<usize>> = (0..RACK_ROWS).map(|row| removed_index(row, index)).collect();
-        self.rows_removed(host, &moved);
-    }
-
-    fn rows_removed(&mut self, host: Host, moved: &[Option<usize>]) {
-        self.rows_moved(host, moved);
+    fn rows_removed(&mut self, host: Host, moved: &[Option<usize>], held: Option<(Host, Armed)>) {
+        self.rows_moved(host, moved, held);
         self.face.close();
         self.picture.reset();
     }
@@ -191,29 +187,32 @@ impl App {
         let Some(moved) = moved else {
             return;
         };
-        self.follow_rebanded(host, row, &moved);
-        let Some(was) = was else {
-            return;
+        let held = self.follow_rebanded(host, row, &moved);
+        let rows = match was {
+            Some(was) => self.project.shed_bands(host, row, was, moved.gone()),
+            None => Vec::new(),
         };
-        let rows = self.project.shed_bands(host, row, was, moved.gone());
         if rows.iter().enumerate().any(|(row, to)| *to != Some(row)) {
-            self.rows_moved(host, &rows);
+            self.rows_moved(host, &rows, held);
+        } else {
+            self.regain_strip(held);
         }
     }
 
-    fn follow_rebanded(&mut self, host: Host, row: usize, moved: &Rebanded) {
+    fn follow_rebanded(&mut self, host: Host, row: usize, moved: &Rebanded) -> Option<(Host, Armed)> {
         let held = self.held_strip();
-        self.rebanded_lanes(host, row, moved, held);
+        let held = self.rebanded_lanes(host, row, moved, held);
         if let Some(count) = self.project.rack(host).get(row).and_then(Row::band_count)
             && let Some(audio) = self.audio.as_mut()
         {
             audio.rebanded(host, row, moved, count);
         }
+        held
     }
 
-    pub(super) fn rebanded_lanes(&mut self, host: Host, row: usize, moved: &Rebanded, held: Option<(Host, Armed)>) {
+    pub(super) fn rebanded_lanes(&mut self, host: Host, row: usize, moved: &Rebanded, held: Option<(Host, Armed)>) -> Option<(Host, Armed)> {
         let Some(entry) = self.project.rack(host).get(row).copied() else {
-            return;
+            return held;
         };
         self.project.follow_bands(host, row, moved);
         let follow = |owner: Host, armed: Armed| match armed.aim.row() {
@@ -221,18 +220,14 @@ impl App {
             _ => Some(armed),
         };
         self.armed = self.armed.take().and_then(|armed| follow(host, armed));
-        if let Some((owner, armed)) = held {
-            self.regain_strip(follow(owner, armed).map(|armed| (owner, armed)));
-        }
+        held.and_then(|(owner, armed)| follow(owner, armed).map(|armed| (owner, armed)))
     }
 
-    pub(super) fn rows_moved(&mut self, host: Host, moved: &[Option<usize>]) {
+    pub(super) fn rows_moved(&mut self, host: Host, moved: &[Option<usize>], held: Option<(Host, Armed)>) {
         let to = |row: usize| moved.get(row).copied().flatten();
         self.open = self.open.and_then(to);
         self.rack.remap(to);
         self.parallel.remap(to);
-        self.lfo_face.close();
-        self.lfo_strip = None;
         if let Some(armed) = &mut self.armed
             && !armed.aim.remap(&to)
         {
@@ -242,6 +237,7 @@ impl App {
             let generator = self.generator_mut(track);
             generator.core = generator.core.and_then(|solo| to(solo.row).map(|row| CoreSolo { row, ..solo }));
         }
+        self.regain_strip(held.and_then(|(owner, mut armed)| (owner != host || armed.aim.remap(&to)).then_some((owner, armed))));
     }
 
     pub(super) fn offer(&self) -> Offer {
@@ -276,11 +272,20 @@ impl App {
         owner.settle();
     }
 
+    pub(super) fn carry_pasted(&mut self, host: Host, pasted: &[usize], kept: &[&Copied]) {
+        let held = self.held_strip();
+        for (at, copied) in pasted.iter().zip(kept) {
+            self.carry_lanes(host, *at, copied);
+        }
+        self.regain_strip(held);
+    }
+
     fn land_rows(&mut self, rows: Vec<Row>) -> Vec<usize> {
         let (host, bus, lone) = (self.host(), self.rack.bus(), self.lone());
         if self.crowds(taken(&rows) + usize::from(lone), 0) {
             return Vec::new();
         }
+        let held = self.held_strip();
         let rows_before = self.project.rack(host).len();
         self.project.automation_mut(host).keep_rows(rows_before);
         if lone {
@@ -290,7 +295,7 @@ impl App {
         let at = split(rack).filter(|_| bus == 0).unwrap_or(rack.len());
         let (moved, landed) = self.project.insert_rows(host, at, rows.into_iter().map(Row::unseeded).collect());
         if moved.iter().enumerate().any(|(row, to)| *to != Some(row)) {
-            self.rows_moved(host, &moved);
+            self.rows_moved(host, &moved, held);
         }
         landed.collect()
     }
@@ -331,9 +336,7 @@ impl App {
         let signalled: Vec<Row> = kept.iter().map(|copied| if here { self.project.signalled_on(host, copied.row) } else { copied.row.renumbered(|_| None) }).collect();
         let mut pasted = if signalled.is_empty() { Vec::new() } else { self.land_rows(signalled) };
         if carry {
-            for (at, copied) in pasted.iter().zip(&kept) {
-                self.carry_lanes(host, *at, copied);
-            }
+            self.carry_pasted(host, &pasted, &kept);
         }
         for at in (0..pasted.len()).rev().filter(|&at| kept[at].row.is_midi()) {
             let from = pasted[at];
@@ -358,11 +361,13 @@ impl App {
     }
 
     fn overwrite(&mut self, host: Host, copied: &Copied, carry: bool) -> usize {
+        let held = self.held_strip();
         self.project.rack_mut(host)[0] = copied.row;
         self.project.automation_mut(host).clear_row(0);
         if carry {
             self.carry_lanes(host, 0, copied);
         }
+        self.regain_strip(held);
         0
     }
 

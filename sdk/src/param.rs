@@ -361,7 +361,7 @@ macro_rules! bank {
         impl<$p> $bank<$p> {
             pub const COUNT: usize = [$(stringify!($field)),+].len();
 
-            pub const fn all(&self) -> [$crate::param::Param<$p>; [$(stringify!($field)),+].len()] {
+            pub const fn all(&self) -> [$crate::param::Param<$p>; $bank::<()>::COUNT] {
                 [$(self.$field,)+]
             }
         }

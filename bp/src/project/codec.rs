@@ -64,21 +64,30 @@ impl Row {
             MidiRow::KIND => Some(Row::Midi(MidiRow::from_json(json))),
             "core" => Some(Row::Core(Layer::from_json(json))),
             Bus::KIND => Some(Row::Bus(Bus::from_json(json))),
-            MOTION => unmotioned(json)?.first().and_then(Row::from_json),
+            MOTION => unmotioned(json, Some(SILENT_MOTION))?.first().and_then(Row::from_json),
             _ => Slot::from_json(json).map(Row::Effect),
         }
+    }
+
+    pub fn defaults_from_json(json: &Json) -> Vec<Row> {
+        motion_rows(json, None)
     }
 }
 
 const MOTION: &str = "motion";
 const MOTION_MODES: [&str; 3] = ["chorus", "flanger", "phaser"];
 const MOTION_BANDS: usize = 4;
+const SILENT_MOTION: &str = MOTION_MODES[0];
 
 fn motion_mode(band: &Json) -> Option<&str> {
     name(Some(band), "mode").filter(|mode| MOTION_MODES.contains(mode))
 }
 
-fn unmotioned(json: &Json) -> Option<Vec<Json>> {
+fn motion_rows(json: &Json, silent: Option<&str>) -> Vec<Row> {
+    unmotioned(json, silent).map_or_else(|| Row::from_json(json).into_iter().collect(), |rows| rows.iter().filter_map(Row::from_json).collect())
+}
+
+fn unmotioned(json: &Json, silent: Option<&str>) -> Option<Vec<Json>> {
     let Json::Object(fields) = json else {
         return None;
     };
@@ -94,7 +103,7 @@ fn unmotioned(json: &Json) -> Option<Vec<Json>> {
         }
     }
     if kinds.is_empty() {
-        kinds.push(MOTION_MODES[0]);
+        kinds.extend(silent);
     }
     let rest = || fields.iter().filter(|(key, _)| !["kind", "bandCount", "bands"].contains(&key.as_str())).cloned();
     let banded = |kind: &str| {
@@ -172,7 +181,7 @@ fn settled_rows_from_json(cores: Cores, json: Option<&Json>) -> (Vec<Row>, Vec<O
 
 fn rows_from_json(json: Option<&Json>) -> (Vec<Row>, Vec<Option<usize>>) {
     let entries = json.and_then(Json::as_array).unwrap_or(&[]);
-    let parsed: Vec<Vec<Row>> = entries.iter().map(|entry| unmotioned(entry).map_or_else(|| Row::from_json(entry).into_iter().collect(), |rows| rows.iter().filter_map(Row::from_json).collect())).collect();
+    let parsed: Vec<Vec<Row>> = entries.iter().map(|entry| motion_rows(entry, Some(SILENT_MOTION))).collect();
     let landed = parsed.iter().scan(0, |kept, rows| {
         let at = (!rows.is_empty()).then_some(*kept);
         *kept += rows.len();

@@ -39,6 +39,7 @@ pub enum Format {
     Decibels,
     DecibelsUnsigned,
     Floor,
+    Gain,
     Degrees,
     Spread,
     Times,
@@ -97,6 +98,13 @@ pub fn spell(format: Format, value: f64) -> String {
                 String::from("-inf dB")
             } else {
                 format!("{value:+.1} dB")
+            }
+        }
+        Gain => {
+            if value <= 0.0 {
+                String::from("-inf dB")
+            } else {
+                format!("{:+.1} dB", 20.0 * value.log10())
             }
         }
         Degrees => format!("{}°", (value * 360.0).round() as i64 % 360),
@@ -194,6 +202,7 @@ pub fn read(format: Format, text: &str) -> Option<f64> {
         Shelf => named(text, "open", 0.0).or_else(|| sided(text, "hp", "lp").map(|n| n / 100.0)),
         Decibels | DecibelsUnsigned => amount(text, DECIBELS),
         Floor => named(text, "-inf", -SHUT_DB).or_else(|| amount(text, DECIBELS)),
+        Gain => named(text, "-inf", 0.0).or_else(|| amount(text, DECIBELS).map(|db| 10f64.powf(db / 20.0))),
         Range => named(text, "off", 60.0).or_else(|| amount(text, DECIBELS)),
         Degrees => amount(text, DEGREES).map(|degrees| degrees / 360.0),
         Spread => amount(text, DEGREES).map(|degrees| degrees / 180.0),
@@ -213,7 +222,7 @@ pub fn suffix(format: Format) -> &'static str {
         Hertz | LfoHertz | HertzOff | HertzOffAt20 | HertzOffAt20k => " Hz",
         Millis | MillisWhole | MillisTenth | MillisHundredths | MillisOffBelowHalf | SignedMillis | GlideTime | Release => " ms",
         Seconds => " s",
-        Decibels | DecibelsUnsigned | Floor | Range => " dB",
+        Decibels | DecibelsUnsigned | Floor | Gain | Range => " dB",
         Degrees | Spread => "°",
         Times => "×",
         Ratio => ":1",

@@ -361,7 +361,7 @@ impl App {
                 list.fill(Rect::new(x - PASTE_TICK / 2, y, PASTE_TICK, grid::PLAYHEAD_W), Tone::Ink100);
             }
         }
-        self.draw_duck(track, lane);
+        self.draw_duck(track, &Aim::Gain, lane);
         self.list.clip(Some(viewport));
     }
 
@@ -376,6 +376,9 @@ impl App {
         }
         lane.draw(list);
         self.draw_step_bands(host, lane, &armed);
+        if let (Some(track), None, Aim::Knob { .. }) = (host.track(), armed.lfo, &armed.aim) {
+            self.draw_duck(track, &armed.aim, lane);
+        }
         self.draw_curve_line(host, lane, &armed);
         if host.track().is_none() {
             self.list.text(lane.rect.x + HEADER_PAD, lane.rect.y + HEADER_PAD, &return_name(host), Tone::Ink50, TEXT_SCALE);

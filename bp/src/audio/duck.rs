@@ -1,6 +1,6 @@
 use super::*;
 use super::vision::{feeders, remove_levels};
-use crate::project::Return;
+use crate::project::{Return, chained};
 
 pub const BLOCK: usize = 64;
 const PART: usize = BLOCK / fx::Heard::PARTS;
@@ -46,7 +46,7 @@ impl Trace {
     pub fn gains(&self, automated: &Automated) -> Vec<f32> {
         let rate = EXPORT_SAMPLE_RATE / BLOCK as f64;
         let sung = self.heard.len();
-        let mut turned = automated.turned();
+        let mut turned = automated.row.turned(&automated.notes, automated.bpm);
         let mut quiet = 0;
         let fed = (0..).map_while(|block| {
             let slot = turned(block);
@@ -59,23 +59,42 @@ impl Trace {
             (block < sung + quiet).then(|| (self.heard.get(block).copied().unwrap_or(fx::Heard::QUIET), params, slot.wet))
         });
         let ducked = fx::duck(fed, rate);
-        let ahead = automated.slot.params.latency(EXPORT_SAMPLE_RATE) as f64 / BLOCK as f64;
+        let ahead = automated.row.slot.params.latency(EXPORT_SAMPLE_RATE) as f64 / BLOCK as f64;
         let after = |block: usize| block.checked_sub(1).map_or(1.0, |ended| ducked.get(ended).or(ducked.last()).copied().unwrap_or(1.0));
-        let passes = automated.slot.times as i32;
+        let passes = automated.row.slot.times as i32;
         let gains = (0..=ducked.len()).map(|block| {
             let at = block as f64 + ahead;
             let (whole, part) = (at.floor() as usize, at.fract() as f32);
             (after(whole) + (after(whole + 1) - after(whole)) * part).powi(passes)
         });
-        gains.collect()
+        match &automated.band {
+            Some((band, parallel)) => {
+                let mut mixed = parallel.turned(&automated.notes, automated.bpm);
+                gains.enumerate().map(|(block, gain)| 1.0 + share(&mixed(block), *band) * (gain - 1.0)).collect()
+            }
+            None => gains.collect(),
+        }
+    }
+}
+
+fn share(slot: &fx::Slot, band: usize) -> f32 {
+    match &slot.params {
+        fx::Params::Parallel(parallel) => parallel.bands.get(band).map_or(1.0, |settings| (slot.wet * settings.wet).clamp(0.0, 1.0) as f32),
+        _ => 1.0,
     }
 }
 
 #[derive(PartialEq)]
-pub struct Automated {
+struct Turning {
     slot: fx::Slot,
     curves: Vec<Curve>,
     lfos: Vec<LaneLfo>,
+}
+
+#[derive(PartialEq)]
+pub struct Automated {
+    row: Turning,
+    band: Option<(usize, Turning)>,
     notes: Vec<SongNote>,
     bpm: f64,
 }
@@ -90,26 +109,24 @@ fn turn(slot: &mut fx::Slot, aim: &Aim, travel: f64) {
     }
 }
 
-impl Automated {
-    pub fn restarts(project: &Project, host: Host, row: usize) -> bool {
-        let aimed = |aim: &Aim| matches!(aim, Aim::Wet(at) | Aim::Knob { row: at, .. } if *at == row);
-        project.automation(host).lfos.iter().any(|lfo| aimed(&lfo.aim) && lfo.restarting())
-    }
+fn aimed_at(aim: &Aim, row: usize) -> bool {
+    matches!(aim, Aim::Wet(at) | Aim::Knob { row: at, .. } if *at == row)
+}
 
-    pub fn of(project: &Project, host: Host, row: usize, notes: Vec<SongNote>) -> Option<Automated> {
-        let Row::Effect(slot @ fx::Slot { params: fx::Params::Sidechain(_), .. }) = *project.rack(host).get(row)? else {
-            return None;
-        };
+impl Turning {
+    fn of(project: &Project, host: Host, row: usize, slot: fx::Slot) -> Turning {
         let lanes = project.automation(host);
-        let aimed = |aim: &Aim| matches!(aim, Aim::Wet(at) | Aim::Knob { row: at, .. } if *at == row);
-        let curves: Vec<Curve> = lanes.curves.iter().filter(|curve| aimed(&curve.aim)).cloned().collect();
-        let lfos: Vec<LaneLfo> = lanes.waves().into_iter().filter(|lfo| aimed(&lfo.aim)).collect();
-        let notes = if lfos.iter().any(LaneLfo::restarting) { notes } else { Vec::new() };
-        Some(Automated { slot, curves, lfos, notes, bpm: project.bpm })
+        let curves: Vec<Curve> = lanes.curves.iter().filter(|curve| aimed_at(&curve.aim, row)).cloned().collect();
+        let lfos: Vec<LaneLfo> = lanes.waves().into_iter().filter(|lfo| aimed_at(&lfo.aim, row)).collect();
+        Turning { slot, curves, lfos }
     }
 
-    fn turned(&self) -> impl FnMut(usize) -> fx::Slot + '_ {
-        let per_beat = blocks_per_beat(self.bpm);
+    fn restarting(&self) -> bool {
+        self.lfos.iter().any(LaneLfo::restarting)
+    }
+
+    fn turned<'a>(&'a self, notes: &'a [SongNote], bpm: f64) -> impl FnMut(usize) -> fx::Slot + 'a {
+        let per_beat = blocks_per_beat(bpm);
         let seconds = BLOCK as f64 / EXPORT_SAMPLE_RATE;
         let mut lagged: Vec<Option<f64>> = vec![None; self.lfos.len()];
         move |block| {
@@ -119,13 +136,35 @@ impl Automated {
                 turn(&mut slot, &curve.aim, curve.at(beat));
             }
             for (own, lfo) in self.lfos.iter().enumerate() {
-                let travel = lfo.travel(&self.curves, &self.notes, beat, self.bpm);
+                let travel = lfo.travel(&self.curves, notes, beat, bpm);
                 let eased = lagged[own].map_or(travel, |held| held + (travel - held) * lfo.lag_alpha(seconds));
                 lagged[own] = Some(eased);
                 turn(&mut slot, &lfo.aim, eased);
             }
             slot
         }
+    }
+}
+
+impl Automated {
+    pub fn restarts(project: &Project, host: Host, row: usize) -> bool {
+        let head = chained(project.rack(host), row).map(|(head, _)| head);
+        project.automation(host).lfos.iter().any(|lfo| (aimed_at(&lfo.aim, row) || head.is_some_and(|head| aimed_at(&lfo.aim, head))) && lfo.restarting())
+    }
+
+    pub fn of(project: &Project, host: Host, row: usize, notes: Vec<SongNote>) -> Option<Automated> {
+        let rack = project.rack(host);
+        let Row::Effect(slot @ fx::Slot { params: fx::Params::Sidechain(_), .. }) = *rack.get(row)? else {
+            return None;
+        };
+        let band = chained(rack, row).and_then(|(head, band)| match rack[head] {
+            Row::Effect(parallel) => Some((band, Turning::of(project, host, head, parallel))),
+            _ => None,
+        });
+        let row = Turning::of(project, host, row, slot);
+        let restarting = row.restarting() || band.as_ref().is_some_and(|(_, parallel)| parallel.restarting());
+        let notes = if restarting { notes } else { Vec::new() };
+        Some(Automated { row, band, notes, bpm: project.bpm })
     }
 }
 

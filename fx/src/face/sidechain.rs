@@ -19,7 +19,7 @@ pub(crate) const CELLS: [Cell<Sidechain>; 17] = [
     desc(wide(value(Rise, 5, 2, "ATTACK", params::sidechain::ATTACK, Millis), 4), "Ducking attack"),
     desc(wide(value(Rise, 5, 6, "HOLD", params::sidechain::HOLD, MillisOffBelowHalf), 4), "Time the duck holds before RELEASE"),
     desc(wide(value(Rise, 5, 10, "RELEASE", params::sidechain::RELEASE, Millis), 4), "Ducking release"),
-    desc(held(unless(wide(toggle(6, 2, "PREVIEW", "DUCK", "PREVIEW", flag!(preview)), 4), unsignalled)), "Draws the ducking over the track as its volume"),
-    desc(unless(wide(button(6, 6, "FLATTEN", "DUCK", "FLATTEN", Act::Flatten), 4), unsignalled), "Prints the ducking into the track's volume lane and turns this row off"),
+    desc(held(unless(wide(toggle(6, 2, "PREVIEW", "DUCK", "PREVIEW", flag!(preview)), 4), unsignalled)), "Draws the ducking over the track as its volume, or over its band's LEVEL lane in a Parallel band"),
+    desc(unless(wide(button(6, 6, "FLATTEN", "DUCK", "FLATTEN", Act::Flatten), 4), unsignalled), "Prints the ducking into the track's volume lane, or its band's LEVEL lane in a Parallel band, and turns this row off"),
     desc(unless(wide(button(6, 10, "MATCH ALL", "SIGNAL", "MATCH ALL", Act::Match), 4), unsignalled), "Copies these settings to every Sidechain with the same SOURCE"),
 ];

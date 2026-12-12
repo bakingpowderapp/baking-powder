@@ -22,17 +22,19 @@ fn voicing(params: &params::Parallel) -> Voicing {
 struct BandLevels {
     input: f32,
     output: f32,
+    level: f32,
     heard: f32,
 }
 
 impl BandLevels {
-    fn values(self) -> [f32; 3] {
-        [self.input, self.output, self.heard]
+    fn values(self) -> [f32; 4] {
+        [self.input, self.output, self.level, self.heard]
     }
 
     fn toward(&mut self, target: &BandLevels, a: f32) {
         self.input = settle(self.input, target.input, a);
         self.output = settle(self.output, target.output, a);
+        self.level = settle(self.level, target.level, a);
         self.heard = settle(self.heard, target.heard, a);
     }
 }
@@ -48,7 +50,8 @@ impl Levels {
         let bands = params.bands.each_ref().map(|band| {
             let audible = if soloing { band.solo } else { !band.mute };
             let trim = |db: f64| if band.on { db_to_gain(db) as f32 } else { 1.0 };
-            BandLevels { input: trim(band.input_db), output: trim(band.output_db), heard: if audible { 1.0 } else { 0.0 } }
+            let level = if band.on { band.stage.level.clamp(0.0, 1.0) as f32 } else { 1.0 };
+            BandLevels { input: trim(band.input_db), output: trim(band.output_db), level, heard: if audible { 1.0 } else { 0.0 } }
         });
         Levels { bands }
     }
@@ -161,7 +164,7 @@ impl Parallel {
             let [dry_l, dry_r] = &dry[b];
             let [wet_l, wet_r] = &mut chained[b];
             let mut mix = mixes[b];
-            let (mut output, mut heard) = (from.output, from.heard);
+            let (mut output, mut fader, mut heard) = (from.output, from.level, from.heard);
             for (i, (xl, xr)) in bl.iter_mut().zip(br.iter_mut()).enumerate() {
                 wet_l.push(*xl);
                 wet_r.push(*xr);
@@ -171,15 +174,16 @@ impl Parallel {
                 let (chain_l, chain_r) = (wet_l.tap(lag), wet_r.tap(lag));
                 if level_moves {
                     output = settle(output, to.output, smooth);
+                    fader = settle(fader, to.level, smooth);
                     heard = settle(heard, to.heard, smooth);
                 }
-                let gain = output * heard;
+                let gain = output * fader * heard;
                 *xl = (plain_l + mix * (chain_l - plain_l)) * gain;
                 *xr = (plain_r + mix * (chain_r - plain_r)) * gain;
                 *peak = peak.max(xl.abs()).max(xr.abs());
             }
             mixes[b] = mix;
-            (level.bands[b].output, level.bands[b].heard) = (output, heard);
+            (level.bands[b].output, level.bands[b].level, level.bands[b].heard) = (output, fader, heard);
         }
         let delay = params.latency(sr) + reach + 1;
         let plain_len = ((PLAIN_FADE_SECONDS * sr) as usize).max(1);

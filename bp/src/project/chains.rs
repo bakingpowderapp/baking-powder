@@ -1,4 +1,4 @@
-use super::{Host, Project, Row};
+use super::{Aim, Host, Project, Row};
 use fx::Slot;
 use fx::params::Parallel;
 use std::ops::Range;
@@ -59,6 +59,15 @@ pub fn chained(rack: &[Row], row: usize) -> Option<(usize, usize)> {
 
 pub fn top_of(rack: &[Row], row: usize) -> usize {
     chained(rack, row).map_or(row, |(head, _)| head)
+}
+
+pub fn band_level(head: usize, band: usize) -> Aim {
+    let param = &Parallel::BAND_LEVEL[band.min(CHAINS - 1)];
+    Aim::knob(head, param.band, param.name)
+}
+
+pub fn duck_lane(rack: &[Row], row: usize) -> Aim {
+    chained(rack, row).map_or(Aim::Gain, |(head, band)| band_level(head, band))
 }
 
 pub fn idle_rows(rack: &[Row]) -> Vec<bool> {

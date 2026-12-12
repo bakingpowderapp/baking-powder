@@ -3,8 +3,9 @@ use super::automation::{AUTO_LINE, Armed, auto_y};
 use super::files::{Exporting, FLATTENING, Rendering};
 use super::view::return_name;
 use crate::audio::duck::{self, Automated, Trace, Tracing};
-use crate::project::fitted;
-use fx::params::Sidechain;
+use crate::project::{duck_lane, fitted};
+use fx::params::{Parallel, Sidechain};
+use sdk::param::Scale;
 
 const HALO: i32 = 1;
 const FLATTEN: &str = "FLATTEN";
@@ -64,21 +65,45 @@ impl Ducks {
 }
 
 struct Volume<'a> {
+    aim: Aim,
     wave: Option<LaneLfo>,
     curves: &'a [Curve],
     notes: Vec<SongNote>,
     bpm: f64,
-    fader: f32,
+    rest: f64,
+    scale: Option<Scale>,
 }
 
 impl Volume<'_> {
     fn gain(&self, beat: f64) -> f32 {
         let travel = match &self.wave {
             Some(lfo) => lfo.travel(self.curves, &self.notes, beat, self.bpm),
-            None => self.curves.iter().find(|curve| curve.lfo.is_none() && curve.aim == Aim::Gain).map_or(f64::from(self.fader), |curve| curve.at(beat)),
+            None => self.curves.iter().find(|curve| curve.lfo.is_none() && curve.aim == self.aim).map_or(self.rest, |curve| curve.at(beat)),
         };
-        position_to_gain(travel as f32)
+        match self.scale {
+            Some(scale) => scale.value(travel) as f32,
+            None => position_to_gain(travel as f32),
+        }
     }
+
+    fn travel(&self, gain: f32) -> f32 {
+        match self.scale {
+            Some(scale) => scale.travel(f64::from(gain)) as f32,
+            None => gain_to_position(gain),
+        }
+    }
+}
+
+fn band_scale(aim: &Aim) -> Option<Scale> {
+    let Aim::Knob { band, name, .. } = aim else {
+        return None;
+    };
+    Parallel::BAND_LEVEL.iter().find(|param| param.band == band && param.name == name).map(|param| param.scale)
+}
+
+fn lane_named(aim: &Aim) -> Option<String> {
+    let (band, name) = aim.words();
+    band_scale(aim).map(|_| format!("{band} {name}"))
 }
 
 fn same(mine: &[Arc<Wave>], theirs: &[Arc<Wave>]) -> bool {
@@ -179,18 +204,24 @@ impl App {
         sent.heard(&self.project, track, &Aim::Wet(row))
     }
 
-    fn volume(&self, host: Host) -> Volume<'_> {
-        let wave = self.lane_wave(host, &Armed::of(Aim::Gain));
+    fn volume(&self, host: Host, aim: &Aim) -> Volume<'_> {
+        let wave = self.lane_wave(host, &Armed::of(aim.clone()));
         let notes = if wave.is_some() { self.project.song_notes_of(host) } else { Vec::new() };
-        Volume { wave, curves: &self.project.automation(host).curves, notes, bpm: self.project.bpm, fader: gain_to_position(self.project.gain_of(host)) }
+        let scale = band_scale(aim);
+        let rest = match aim {
+            Aim::Knob { row, band, name } if scale.is_some() => self.project.rack(host).get(*row).and_then(|entry| entry.travel_of(band, name)).unwrap_or(1.0),
+            _ => f64::from(gain_to_position(self.project.gain_of(host))),
+        };
+        Volume { aim: aim.clone(), wave, curves: &self.project.automation(host).curves, notes, bpm: self.project.bpm, rest, scale }
     }
 
-    fn ducks_of(&mut self, track: usize) -> Option<Vec<Arc<Vec<f32>>>> {
+    fn ducks_of(&mut self, track: usize, aim: &Aim) -> Option<Vec<Arc<Vec<f32>>>> {
         let rack = &self.project.tracks[track].rack;
-        if !rack.iter().any(|entry| previewed(entry).is_some()) {
+        let aimed = |row: usize| duck_lane(rack, row) == *aim;
+        if !rack.iter().enumerate().any(|(row, entry)| previewed(entry).is_some() && aimed(row)) {
             return None;
         }
-        let rows: Vec<usize> = rack.iter().enumerate().filter(|(_, entry)| ducking(entry).is_some()).map(|(row, _)| row).collect();
+        let rows: Vec<usize> = rack.iter().enumerate().filter(|(row, entry)| ducking(entry).is_some() && aimed(*row)).map(|(row, _)| row).collect();
         let mut ducks = Vec::with_capacity(rows.len());
         for row in rows {
             let Some(trace) = self.ducks.signals.iter().find(|signal| signal.users.contains(&(track, row))).and_then(Signal::trace).cloned() else {
@@ -219,12 +250,12 @@ impl App {
         Some(ducks)
     }
 
-    pub(super) fn draw_duck(&mut self, track: usize, lane: Lane) {
-        let Some(ducks) = self.ducks_of(track) else {
+    pub(super) fn draw_duck(&mut self, track: usize, aim: &Aim, lane: Lane) {
+        let Some(ducks) = self.ducks_of(track, aim) else {
             return;
         };
         let per_beat = duck::blocks_per_beat(self.project.bpm);
-        let volume = self.volume(Host::Track(track));
+        let volume = self.volume(Host::Track(track), aim);
         let mut runs: Vec<Rect> = Vec::new();
         let mut entered = volume.gain(lane.beats_at(lane.rect.x));
         for x in lane.rect.x..lane.rect.x + lane.rect.w {
@@ -237,7 +268,7 @@ impl App {
                 let gain: f32 = ducks.iter().map(|gains| gains.get(block).copied().unwrap_or(1.0)).product();
                 (low.min(gain), high.max(gain))
             });
-            let (top, bottom) = (auto_y(lane, gain_to_position(loud * high)), auto_y(lane, gain_to_position(quiet * low)));
+            let (top, bottom) = (auto_y(lane, volume.travel(loud * high)), auto_y(lane, volume.travel(quiet * low)));
             match runs.last_mut() {
                 Some(run) if (run.y, run.h) == (top, bottom - top + AUTO_LINE) => run.w += 1,
                 _ => runs.push(Rect::new(x, top, 1, bottom - top + AUTO_LINE)),
@@ -256,7 +287,9 @@ impl App {
             return;
         };
         let name = host.track().map_or_else(|| return_name(host), |track| self.project.tracks[track].name.clone());
+        let into = lane_named(&duck_lane(self.project.rack(host), row));
         if self.project.lock {
+            let name = into.as_ref().map_or_else(|| name.clone(), |lane| format!("{name} {lane}"));
             self.notice = Some(Notice { band: FLATTEN, name, reason: LOCKED });
             return;
         }
@@ -276,7 +309,8 @@ impl App {
         if self.playing {
             self.stop();
         }
-        self.disk.exporting = Some(Exporting { rendering: Rendering::Signal(host, row, tracing), name, title: String::from(FLATTENING), age: 0.0 });
+        let title = into.map_or_else(|| String::from(FLATTENING), |lane| format!("{FLATTENING} INTO {lane}"));
+        self.disk.exporting = Some(Exporting { rendering: Rendering::Signal(host, row, tracing), name, title, age: 0.0 });
     }
 
     pub(super) fn land_duck(&mut self, host: Host, row: usize, trace: &Trace) {
@@ -284,23 +318,24 @@ impl App {
         let Some(automated) = self.project.rack(host).get(row).and_then(signalled).and_then(|_| Automated::of(&self.project, host, row, notes)) else {
             return;
         };
+        let aim = duck_lane(self.project.rack(host), row);
         let gains = trace.gains(&automated);
         if gains.iter().any(|gain| *gain < 1.0) {
             let per_beat = duck::blocks_per_beat(self.project.bpm);
-            let volume = self.volume(host);
+            let volume = self.volume(host, &aim);
             let mut points: Vec<(i32, f32)> = Vec::with_capacity(gains.len());
             for (block, gain) in gains.iter().enumerate() {
                 let beat = block as f64 / per_beat;
-                let (tick, travel) = (ticks(beat), gain_to_position(volume.gain(beat) * gain).clamp(0.0, 1.0));
+                let (tick, travel) = (ticks(beat), volume.travel(volume.gain(beat) * gain).clamp(0.0, 1.0));
                 match points.last_mut() {
                     Some(last) if last.0 == tick => last.1 = last.1.min(travel),
                     _ => points.push((tick, travel)),
                 }
             }
-            self.project.automation_mut(host).print(&Aim::Gain, fitted(&points));
+            self.project.automation_mut(host).print(&aim, fitted(&points));
         }
         self.project.rack_mut(host)[row].set_bypass(true);
-        self.armed = Some(Armed::of(Aim::Gain));
+        self.armed = Some(Armed::of(aim));
         self.reveal_armed();
     }
 }

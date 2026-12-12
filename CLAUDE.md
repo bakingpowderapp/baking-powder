@@ -5,7 +5,7 @@ A multi-platform DAW in Rust. Every rule here is 35 words at most.
 ## Work
 
 1. Write code, then commit and push it. Nothing else unless the owner asks: no tests, proofs, renders, screenshots, health checks or notes.
-2. Don't write tests. Don't run tests. Don't run proofs. Don't do anything besides writing and pushing code.
+2. Don't write tests. Don't run tests. Don't run proofs. Writing and pushing code is the central focus. 
 3. Before pushing, run only `cargo check`; push nothing that fails it, so parallel agents never inherit a broken tree.
 4. Every time you finish work, commit and push it, even if untested.
 5. Spawn subagents for tasks instead of doing the work yourself, one agent per task, so each stays focused, works faster, and the overseer keeps its context for long conversations.

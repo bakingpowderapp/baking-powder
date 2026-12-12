@@ -1,7 +1,8 @@
 use super::arrange::{aimed, listed, owned, rack_of, renumbering, reshuffled};
 use super::write::{Edit, Shift};
 use super::{counted, path, presets};
-use crate::project::{Automation, CHAINS, Project, Row, band_rows, chained, group};
+use crate::project::{Aim, Automation, CHAINS, Host, Project, Row, band_rows, chained, group, tops};
+use fx::params::Parallel;
 use sdk::json::Json;
 
 pub(super) const IN_BANDS: &str = "a band runs effects alone, no midi, Core, bus or parallel row";
@@ -16,9 +17,47 @@ pub(super) fn band_path(steps: &[String]) -> Option<(&[String], usize)> {
 }
 
 pub(super) fn spot(rack: &[Row], list: &str, row: usize) -> String {
-    match chained(rack, row) {
-        Some((head, band)) => format!("{list}/{row}, in {list}/{head}/bands/{band}"),
-        None => format!("{list}/{row}"),
+    Written::settled(rack.len()).spot(rack, list, row)
+}
+
+pub(super) struct Written(Vec<Option<usize>>);
+
+impl Written {
+    pub(super) fn of(project: &Project, host: Host, entries: &[Json]) -> Written {
+        Written((0..entries.len()).map(|written| presets::settled(project, host, entries, written)).collect())
+    }
+
+    fn settled(rows: usize) -> Written {
+        Written((0..rows).map(Some).collect())
+    }
+
+    pub(super) fn row(&self, settled: usize) -> usize {
+        self.0.iter().position(|row| *row == Some(settled)).unwrap_or(settled)
+    }
+
+    pub(super) fn at(&self, written: usize) -> Option<usize> {
+        self.0.get(written).copied().flatten()
+    }
+
+    pub(super) fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub(super) fn spot(&self, rack: &[Row], list: &str, row: usize) -> String {
+        match chained(rack, row) {
+            Some((head, band)) => format!("{list}/{}, in {list}/{}/bands/{band}", self.row(row), self.row(head)),
+            None => format!("{list}/{}", self.row(row)),
+        }
+    }
+
+    pub(super) fn shifts(&self, map: &[Option<usize>], rows: usize) -> Vec<Shift> {
+        let mut origins = vec![None; rows];
+        for (written, row) in self.0.iter().enumerate() {
+            if let Some(origin) = row.and_then(|row| map.get(row).copied().flatten()).and_then(|new| origins.get_mut(new)) {
+                *origin = Some(written);
+            }
+        }
+        reshuffled(&origins, self.0.len())
     }
 }
 
@@ -67,28 +106,17 @@ pub(super) fn lanes_moved(lanes: &Automation, map: &[Option<usize>]) -> [Option<
     [gone.map(|lanes| format!("{lanes} on the rows that went dropped")), moved.map(|lanes| format!("{lanes} renumbered"))]
 }
 
-pub(super) fn shifts(map: &[Option<usize>], rows: usize) -> Vec<Shift> {
-    let mut origins = vec![None; rows];
-    for (old, new) in map.iter().enumerate() {
-        if let Some(origin) = new.and_then(|new| origins.get_mut(new)) {
-            *origin = Some(old);
-        }
-    }
-    reshuffled(&origins, map.len())
-}
-
-pub(super) fn went(rack: &[Row], map: &[Option<usize>], list: &str) -> Option<String> {
+pub(super) fn went(rack: &[Row], map: &[Option<usize>], list: &str, written: &Written) -> Option<String> {
     let gone: Vec<usize> = (0..map.len()).filter(|row| map[*row].is_none()).collect();
-    let said: Vec<String> = gone.iter().map(|&row| format!("the {} row at {list}/{row}", rack.get(row).and_then(presets::kind_of).unwrap_or_default())).collect();
+    let said: Vec<String> = gone.iter().map(|&row| format!("the {} row at {list}/{}", rack.get(row).and_then(presets::kind_of).unwrap_or_default(), written.row(row))).collect();
     match said.len() {
         0 => None,
         1..=3 => Some(said.join(", ")),
-        count => Some(format!("{count} rows, {list}/{} to {list}/{}", gone[0], gone[count - 1])),
+        count => Some(format!("{count} rows, {list}/{} to {list}/{}", written.row(gone[0]), written.row(gone[count - 1]))),
     }
 }
 
-pub(super) fn banding(rack: &[Row], head: usize, band: usize, list: &str) -> Result<(), String> {
-    let place = format!("{list}/{head}");
+pub(super) fn banding(rack: &[Row], head: usize, band: usize, place: &str) -> Result<(), String> {
     let count = rack.get(head).and_then(Row::parallel).map(|parallel| parallel.count()).ok_or_else(|| format!("{place} is no parallel row, so it has no band to take rows"))?;
     if band >= count {
         return Err(format!("{place} runs {}, {place}/bands/0 to {place}/bands/{}; raise its bandCount first", counted(count, "band"), count - 1));
@@ -188,7 +216,7 @@ pub(super) fn reheaded(given: &Json, document: &Json, steps: &[String]) -> Resul
     let Some(index) = presets::settled(&project, host, entries, written) else {
         return Ok(None);
     };
-    let (rack, list, place) = (project.rack(host), path::joined(list_steps), path::joined(row_at));
+    let (rack, list, place, numbered) = (project.rack(host), path::joined(list_steps), path::joined(row_at), Written::of(&project, host, entries));
     let turned_by = |key: &str| {
         let mut entry = entries[written].clone();
         path::place(&mut entry, &[String::from(key)], given.clone()).ok().and_then(|_| Row::from_json(&entry))
@@ -206,7 +234,7 @@ pub(super) fn reheaded(given: &Json, document: &Json, steps: &[String]) -> Resul
         && !turned.chainable()
     {
         let kind = presets::kind_of(&turned).unwrap_or_default();
-        return Err(format!("{place} runs in {list}/{head}/bands/{band}, and {IN_BANDS}; write the {kind} row at a row outside the bands, or move this row out first"));
+        return Err(format!("{place} runs in {list}/{}/bands/{band}, and {IN_BANDS}; write the {kind} row at a row outside the bands, or move this row out first", numbered.row(head)));
     }
     let mut lines = Vec::new();
     let Some(was) = rack[index].chains() else {
@@ -217,13 +245,16 @@ pub(super) fn reheaded(given: &Json, document: &Json, steps: &[String]) -> Resul
     let bands = turned.parallel().map(|parallel| parallel.count());
     let kept: [usize; CHAINS] = std::array::from_fn(|band| if bands.is_some_and(|bands| band < bands) { was[band] } else { 0 });
     let gone: [bool; CHAINS] = std::array::from_fn(|band| was[band] > 0 && kept[band] == 0);
+    let shed = gone.contains(&true);
+    let landing: Vec<String> = if shed { list_steps.iter().cloned().chain([index.to_string()]).chain(steps[depth..].iter().cloned()).collect() } else { steps.to_vec() };
+    let landed = path::joined(&landing[..depth]);
     let value = match rest.as_slice() {
-        [] if bands.is_some() => row_with_rows(given, kept, &place, &mut lines),
-        [BANDS] => banded_list(Some(given).filter(|given| **given != Json::Null), kept, &place, &mut lines).unwrap_or(Json::Null),
+        [] if bands.is_some() => row_with_rows(given, kept, &landed, &mut lines),
+        [BANDS] => banded_list(Some(given).filter(|given| **given != Json::Null), kept, &landed, &mut lines).unwrap_or(Json::Null),
         [BANDS, band] => match band.parse::<usize>().ok().filter(|band| *band < CHAINS) {
             Some(band) if *given != Json::Null => {
                 if let Some(sent) = written_rows(given) {
-                    kept_rows(&place, band, sent, kept[band], &mut lines);
+                    kept_rows(&landed, band, sent, kept[band], &mut lines);
                 }
                 with_rows(given, kept[band])
             }
@@ -231,7 +262,7 @@ pub(super) fn reheaded(given: &Json, document: &Json, steps: &[String]) -> Resul
         },
         [BANDS, band, ROWS] => match band.parse::<usize>().ok().filter(|band| *band < CHAINS) {
             Some(band) => {
-                kept_rows(&place, band, given.as_index(usize::MAX).unwrap_or_default(), kept[band], &mut lines);
+                kept_rows(&landed, band, given.as_index(usize::MAX).unwrap_or_default(), kept[band], &mut lines);
                 if kept[band] > 0 { Json::Number(kept[band] as f64) } else { Json::Null }
             }
             None => given.clone(),
@@ -239,27 +270,29 @@ pub(super) fn reheaded(given: &Json, document: &Json, steps: &[String]) -> Resul
         _ => given.clone(),
     };
     let mut edits = Vec::new();
-    if gone.contains(&true) {
-        let mut shed = project.clone();
-        let mut head = shed.rack(host)[index];
+    if shed {
+        let mut shedding = project.clone();
+        let mut head = shedding.rack(host)[index];
         head.set_chains(kept);
-        shed.rack_mut(host)[index] = head;
-        let (before, lanes) = (shed.rack(host).clone(), shed.automation(host).clone());
-        let map = shed.shed_bands(host, index, was, gone);
+        shedding.rack_mut(host)[index] = head;
+        let (before, lanes) = (shedding.rack(host).clone(), shedding.automation(host).clone());
+        let map = shedding.shed_bands(host, index, was, gone);
         let dropped: Vec<String> = (0..CHAINS).filter(|band| gone[*band]).map(|band| format!("{place}/bands/{band}")).collect();
         let why = match bands {
             None => format!("{place} turns into a {} row, which runs no bands", presets::kind_of(&turned).unwrap_or_default()),
             Some(bands) => format!("bandCount {bands} at {place} drops {}", dropped.join(" and ")),
         };
         let [lanes_gone, renumbered] = lanes_moved(&lanes, &map);
-        let said = listed([went(&before, &map, &list), moved_by(&map, &[], " below"), lanes_gone, renumbered], "nothing else moved");
+        let now = (landed != place).then(|| format!("{place} now {landed}"));
+        let said = listed([went(&before, &map, &list, &numbered), now, moved_by(&map, &[], " below"), lanes_gone, renumbered], "nothing else moved");
         let did = format!("{why}, so the rows those bands ran went with them, as the band screen's minus takes a band's rows: {said}");
-        edits.extend(owned(&shed, owner, did, None).map(|edits| renumbering(edits, list_steps, shifts(&map, shed.rack(host).len())))?);
+        let shifts = numbered.shifts(&map, shedding.rack(host).len());
+        edits.extend(owned(&shedding, owner, did, None).map(|edits| renumbering(edits, list_steps, shifts))?);
     }
     if edits.is_empty() && value == *given && lines.is_empty() {
         return Ok(None);
     }
-    edits.push(plain(steps, value, lines));
+    edits.push(plain(&landing, value, lines));
     Ok(Some(edits))
 }
 
@@ -285,7 +318,7 @@ pub(super) fn unbanded(document: &Json, steps: &[String]) -> Result<Option<Vec<E
     let Some(index) = presets::settled(&project, host, entries, written) else {
         return Ok(None);
     };
-    let (list, place) = (path::joined(list_steps), path::joined(row_at));
+    let (list, place, numbered) = (path::joined(list_steps), path::joined(row_at), Written::of(&project, host, entries));
     let before = project.rack(host).clone();
     let Row::Effect(mut slot) = before[index] else {
         return Ok(None);
@@ -308,18 +341,53 @@ pub(super) fn unbanded(document: &Json, steps: &[String]) -> Result<Option<Vec<E
         Some(was) => project.shed_bands(host, index, was, std::array::from_fn(|at| at == band)),
         None => (0..before.len()).map(Some).collect(),
     };
-    let above = (band + 1 < count).then(|| format!("the bands above it moved down one, now {place}/bands/{band} to {place}/bands/{}", count - 2));
-    let rows = was.map(|_| match went(&before, &map, &list) {
+    let now = map.get(index).copied().flatten().map_or_else(|| place.clone(), |row| format!("{list}/{row}"));
+    let above = (band + 1 < count).then(|| format!("the bands above it moved down one, now {now}/bands/{band} to {now}/bands/{}", count - 2));
+    let rows = was.map(|_| match went(&before, &map, &list, &numbered) {
         Some(rows) => format!("the rows it ran went with it: {rows}"),
         None => String::from("it ran no rows"),
     });
     let [lanes_gone, renumbered] = lanes_moved(&lanes, &map);
     let said = listed([above, rows, moved_by(&map, &[], " below"), lanes_gone, renumbered], "nothing else moved");
     let did = format!("Removed {} from the {kind} row as the band screen's minus does, its crossover going with it: {said}", path::joined(steps));
-    owned(&project, owner, did, None).map(|edits| Some(renumbering(edits, list_steps, shifts(&map, project.rack(host).len()))))
+    let shifts = numbered.shifts(&map, project.rack(host).len());
+    owned(&project, owner, did, None).map(|edits| Some(renumbering(edits, list_steps, shifts)))
 }
 
 pub(super) fn into_band(rack: &[Row], head: usize, band: usize, at: usize, from: Option<usize>) -> usize {
     let rows = band_rows(rack, head)[band].clone();
     at.saturating_sub(rows.start) - usize::from(from.is_some_and(|from| rows.contains(&from) && from < at))
+}
+
+pub fn unheard(project: &Project, host: Host) -> Vec<Option<String>> {
+    let (rack, lanes) = (project.rack(host), project.automation(host));
+    let laned = |aim: &Aim| lanes.curves.iter().map(|curve| &curve.aim).chain(lanes.lfos.iter().map(|lfo| &lfo.aim)).any(|held| held == aim);
+    let mut reasons = vec![None; rack.len()];
+    for head in tops(rack) {
+        let (Row::Effect(slot), Some(parallel)) = (&rack[head], rack[head].parallel()) else {
+            continue;
+        };
+        let soloed: Vec<String> = (0..parallel.count()).filter(|band| parallel.bands[*band].solo).map(|band| format!("bands/{band}")).collect();
+        let dry = slot.wet <= 0.0 && !laned(&Aim::Wet(head));
+        for (band, rows) in band_rows(rack, head).into_iter().enumerate() {
+            let (settings, wet) = (&parallel.bands[band], &Parallel::LEVELS[band].wet);
+            let reason = if slot.bypass {
+                Some(String::from("its parallel row is bypassed, so it does not run"))
+            } else if !settings.on {
+                Some(String::from("its band is off, so it does not run"))
+            } else if !soloed.is_empty() && !settings.solo {
+                Some(format!("its parallel row soloes {}, so its band is silent", soloed.join(" and ")))
+            } else if soloed.is_empty() && settings.mute {
+                Some(String::from("its band is muted"))
+            } else if dry {
+                Some(String::from("its parallel row is at wet 0, so its bands play dry"))
+            } else if settings.wet <= 0.0 && !laned(&Aim::knob(head, wet.band, wet.name)) {
+                Some(String::from("its band is at wet 0, so the band plays dry"))
+            } else {
+                None
+            };
+            reasons[rows].fill(reason);
+        }
+    }
+    reasons
 }

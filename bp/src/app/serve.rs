@@ -6,7 +6,7 @@ use crate::wav::Wav;
 use std::sync::atomic::AtomicUsize;
 use fx::Params;
 use crate::mcp::{self, Host, Shelf};
-use crate::project::{BEATS_PER_BAR, LEAST_BPM, MOST_BPM, Row, SEND_COUNT, chained, idle_rows};
+use crate::project::{BEATS_PER_BAR, LEAST_BPM, MOST_BPM, Row, SEND_COUNT, chained};
 use std::cmp::Reverse;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
@@ -81,7 +81,7 @@ struct Dynamic {
     path: String,
     kind: &'static str,
     band: Option<String>,
-    idle: bool,
+    unheard: Option<String>,
 }
 
 struct Flat {
@@ -1036,14 +1036,14 @@ fn dynamics_of(project: &Project) -> (Vec<crate::project::Host>, Vec<Dynamic>) {
     let (mut hosts, mut dynamics) = (Vec::new(), Vec::new());
     for (host, at) in tracks.chain(sends).chain(std::iter::once((crate::project::Host::Master, String::from("master")))) {
         let rack = project.rack(host);
-        let idle = idle_rows(rack);
+        let unheard = mcp::unheard(project, host);
         let found: Vec<Dynamic> = rack
             .iter()
             .enumerate()
             .filter_map(|(row, each)| match each {
                 Row::Effect(slot) if slot.kind().meters_reduction() || matches!(&slot.params, Params::Utility(utility) if utility.limit) => {
                     let band = chained(rack, row).map(|(head, band)| format!("{at}/rack/{head}/bands/{band}"));
-                    Some(Dynamic { host: hosts.len(), row, path: format!("{at}/rack/{row}"), kind: slot.kind().name(), band, idle: idle[row] })
+                    Some(Dynamic { host: hosts.len(), row, path: format!("{at}/rack/{row}"), kind: slot.kind().name(), band, unheard: unheard[row].clone() })
                 }
                 _ => None,
             })
@@ -1176,13 +1176,13 @@ fn report(remembered: &Remembered, spans: &[(f64, f64)], details: bool, wav: Opt
     let hops = listened.reductions.len();
     let reduction = |dynamic: &Dynamic, from: usize, until: usize| f64::from(listened.reductions[from.min(hops)..until.min(hops)].iter().map(|hop| hop.get(dynamic.host).and_then(|rows| rows.get(dynamic.row)).copied().unwrap_or(0.0)).fold(0.0, f32::max));
     let reduced: Vec<(&Dynamic, f64)> = asked.dynamics.iter().map(|dynamic| (dynamic, reduction(dynamic, 0, hops))).collect();
-    let dynamics = reduced.iter().filter(|(_, db)| details || *db > 0.0).map(|(dynamic, db)| {
+    let dynamics = reduced.iter().filter(|(dynamic, db)| details || (dynamic.unheard.is_none() && *db > 0.0)).map(|(dynamic, db)| {
         let mut fields = vec![("path", Json::String(dynamic.path.clone())), ("kind", mcp::text(dynamic.kind))];
         if let Some(band) = &dynamic.band {
             fields.push(("band", Json::String(band.clone())));
         }
-        if dynamic.idle {
-            fields.push(("idle", Json::Bool(true)));
+        if let Some(why) = &dynamic.unheard {
+            fields.push(("unheard", Json::String(why.clone())));
             return mcp::object(fields);
         }
         fields.push(("reductionDb", tenths(*db)));
@@ -1199,7 +1199,7 @@ fn report(remembered: &Remembered, spans: &[(f64, f64)], details: bool, wav: Opt
     if heard.true_peak_db > CLIPPED_DB {
         flags.push(format!("True peak: {:.1} dB above full scale.", heard.true_peak_db));
     }
-    for (dynamic, db) in reduced.iter().filter(|(dynamic, db)| dynamic.path.starts_with("master") && *db > PINNED_DB) {
+    for (dynamic, db) in reduced.iter().filter(|(dynamic, db)| dynamic.path.starts_with("master") && dynamic.unheard.is_none() && *db > PINNED_DB) {
         flags.push(format!("{} {}: up to {db:.1} dB gain reduction.", dynamic.path, dynamic.kind));
     }
     for (index, name) in asked.names.iter().enumerate().filter(|(index, _)| mix && asked.scheduled.get(*index).copied().unwrap_or(false) && track_peak(*index) < SILENT_DB) {

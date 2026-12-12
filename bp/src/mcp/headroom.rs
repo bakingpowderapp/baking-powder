@@ -1,7 +1,7 @@
 use super::tools::{Host, beats_arg};
-use super::{counted, object, path, write};
+use super::{bands, counted, object, path, write};
 use crate::project::codec::{curve_from_json, curve_to_json, lfo_from_json, lfo_to_json};
-use crate::project::{self, Aim, Automation, Curve, LaneLfo, LfoField, Node, Project, Row, TOP_DB, UNITY_POSITION, bowed, chained, idle_rows};
+use crate::project::{self, Aim, Automation, Curve, LaneLfo, LfoField, Node, Project, Row, TOP_DB, UNITY_POSITION, bowed, chained};
 use sdk::json::{self, Json, single};
 use sdk::schema::items;
 
@@ -91,6 +91,7 @@ struct Lowering {
     floored: Vec<String>,
     moved: Vec<usize>,
     rows: Vec<String>,
+    unheard: Vec<String>,
 }
 
 impl Lowering {
@@ -222,9 +223,9 @@ fn aims(lanes: &Automation) -> impl Iterator<Item = &Aim> {
     lanes.curves.iter().map(|curve| &curve.aim).chain(lanes.lfos.iter().map(|lfo| &lfo.aim))
 }
 
-fn answering(project: &Project, moved: &[usize]) -> Vec<String> {
+fn answering(project: &Project, moved: &[usize]) -> (Vec<String>, Vec<String>) {
     let fed = |send: usize| project.tracks.iter().any(|track| track.sends[send] > 0.0 || aims(&track.automation).any(|aim| *aim == Aim::Send(send)));
-    let mut rows = Vec::new();
+    let (mut rows, mut unheard) = (Vec::new(), Vec::new());
     for host in project.hosts() {
         let (at, quieter) = match host {
             project::Host::Track(track) => (format!("tracks/{track}"), false),
@@ -232,14 +233,11 @@ fn answering(project: &Project, moved: &[usize]) -> Vec<String> {
             project::Host::Master => (String::from("master"), true),
         };
         let rack = project.rack(host);
-        let idle = idle_rows(rack);
+        let silent = bands::unheard(project, host);
         for (row, entry) in rack.iter().enumerate() {
             let Row::Effect(slot) = entry else {
                 continue;
             };
-            if idle[row] {
-                continue;
-            }
             let lanes = project.automation(host);
             let steady = !aims(lanes).any(|aim| matches!(aim, Aim::Knob { row: aimed, .. } if *aimed == row));
             let mixed = slot.wet > 0.0 || aims(lanes).any(|aim| *aim == Aim::Wet(row));
@@ -258,10 +256,13 @@ fn answering(project: &Project, moved: &[usize]) -> Vec<String> {
             if let Some((source, _)) = key {
                 line.push_str(&format!(", keyed after tracks/{source}'s fader"));
             }
-            rows.push(line);
+            match &silent[row] {
+                Some(why) => unheard.push(format!("{line}: {why}")),
+                None => rows.push(line),
+            }
         }
     }
-    rows
+    (rows, unheard)
 }
 
 fn lowering(document: &Json, db: f64) -> Option<Lowering> {
@@ -288,7 +289,7 @@ fn lowering(document: &Json, db: f64) -> Option<Lowering> {
             out.moved.push(index);
         }
     }
-    out.rows = answering(&project, &out.moved);
+    (out.rows, out.unheard) = answering(&project, &out.moved);
     Some(out)
 }
 
@@ -318,7 +319,7 @@ pub fn staged(host: &mut dyn Host, levels: &[Level], span: (f64, f64), ceiling: 
     if after.lowered <= 0.0 {
         return Ok(format!("Nothing lowered: the master reads {read}, over {against}, and taking up to {} dB off the faders feeding it brought that true peak no lower in {renders}, so what makes that level sits after the faders, in a return's or the master's rack or the master's own fader, and every fader stays as it was", rounded(tried, 1)));
     }
-    let Lowering { edits, faders, sends, sent, lanes, near, floored, rows, .. } = lowering(&host.document(), after.lowered).ok_or("The document would not read as a project")?;
+    let Lowering { edits, faders, sends, sent, lanes, near, floored, rows, unheard, .. } = lowering(&host.document(), after.lowered).ok_or("The document would not read as a project")?;
     let moved: Vec<String> = [(faders.len(), "fader"), (sent, "send"), (lanes.len() + near.len(), "lane")].into_iter().filter(|(count, _)| *count > 0).map(|(count, noun)| counted(count, noun)).collect();
     let edit = write::written(host, &object(vec![("edits", Json::Array(edits))]))?;
     let taken = rounded(after.lowered, 1);
@@ -329,10 +330,11 @@ pub fn staged(host: &mut dyn Host, levels: &[Level], span: (f64, f64), ceiling: 
         out.push_str(&format!("; {} dB under the ceiling, as near as those renders came", rounded(ceiling - after.between, 2)));
     }
     match (rows.len(), near.is_empty()) {
-        (0, true) => out.push_str("\nBalance unchanged: no row that answers to level sits after a moved fader or takes its signal there"),
-        (0, false) => out.push_str("\nBalance unchanged but for the lanes named below: no row that answers to level sits after a moved fader or takes its signal there"),
+        (0, true) => out.push_str("\nBalance unchanged: no heard row that answers to level sits after a moved fader or takes its signal there"),
+        (0, false) => out.push_str("\nBalance unchanged but for the lanes named below: no heard row that answers to level sits after a moved fader or takes its signal there"),
         (count, _) => write::listed(&mut out, &format!("Balance may have shifted through {}, which answer to level and now hear {taken} dB less:", counted(count, "row")), &rows),
     }
+    write::listed(&mut out, "Rows in a parallel row's band that answer to level but go unheard, so the balance passes over them:", &unheard);
     write::listed(&mut out, "Faders, gain before → after:", &faders);
     write::listed(&mut out, "Group members' sends, level before → after:", &sends);
     write::listed(&mut out, "Gain and send lanes, lowered evenly at every beat:", &lanes);

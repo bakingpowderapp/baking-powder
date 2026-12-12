@@ -529,9 +529,9 @@ fn unracked(document: &Json, steps: &[String]) -> Result<Option<Vec<Edit>>, Stri
     if core && project.cores(host) == Cores::Required && rack.iter().filter(|row| row.is_core()).count() <= 1 {
         return Err(format!("{at} is the track's only Core, and a MIDI track keeps one"));
     }
-    let (list, lanes) = (path::joined(list_steps), project.automation(host).clone());
+    let (list, lanes, numbered) = (path::joined(list_steps), project.automation(host).clone(), bands::Written::of(&project, host, entries));
     let what = match chained(&rack, index) {
-        Some((head, band)) => format!("{} at {at} from {list}/{head}/bands/{band}", bands::named(&rack, index)),
+        Some((head, band)) => format!("{} at {at} from {list}/{}/bands/{band}", bands::named(&rack, index), numbered.row(head)),
         None => format!("{} at {at}", bands::named(&rack, index)),
     };
     let mut map = project.remove_row(host, index);
@@ -544,10 +544,10 @@ fn unracked(document: &Json, steps: &[String]) -> Result<Option<Vec<Edit>>, Stri
     if let (true, Host::Track(track)) = (core, host) {
         project.tracks[track].forget_sound();
     }
-    let bus = tidied.map(|last| format!("the bus row at {list}/{last}, left last with no row below it to split off, removed with it"));
+    let bus = tidied.map(|last| format!("the bus row at {list}/{}, left last with no row below it to split off, removed with it", numbered.row(last)));
     let [gone, renumbered] = bands::lanes_moved(&lanes, &map);
     let said = listed([bands::moved_by(&map, &[], " below"), bus, gone, renumbered], "nothing else moved");
-    let shifts = bands::shifts(&map, project.rack(host).len());
+    let shifts = numbered.shifts(&map, project.rack(host).len());
     owned(&project, owner, format!("Removed {what}: {said}"), None).map(|edits| Some(renumbering(edits, list_steps, shifts)))
 }
 
@@ -636,43 +636,45 @@ fn moved_row(document: &Json, steps: &[String], to: To) -> Result<Vec<Edit>, Str
     let list_steps = &steps[..steps.len() - 1];
     let list = path::joined(list_steps);
     let entries = path::locate(document, list_steps).and_then(Json::as_array).unwrap_or(&[]);
-    let settled = |written: usize| (written < entries.len()).then(|| presets::settled(&project, host, entries, written)).flatten();
-    let from = steps.last().and_then(|row| row.parse::<usize>().ok()).and_then(settled).ok_or_else(|| format!("No row at {at}: the rack has {}", counted(entries.len(), "row")))?;
+    let numbered = bands::Written::of(&project, host, entries);
+    let from = steps.last().and_then(|row| row.parse::<usize>().ok()).and_then(|written| numbered.at(written)).ok_or_else(|| format!("No row at {at}: the rack has {}", counted(entries.len(), "row")))?;
     let (rack, lanes) = (project.rack(host).clone(), project.automation(host).clone());
     let midi = |row: usize| row == 0 && rack[0].is_midi();
     if midi(from) {
         return Err(format!("row 0 of {} is the midi row, which stays there", path::joined(owner)));
     }
     let moving: Vec<usize> = group(&rack, from).collect();
-    let (what, was) = (bands::named(&rack, from), bands::spot(&rack, &list, from));
+    let (what, was) = (bands::named(&rack, from), numbered.spot(&rack, &list, from));
     let kind = presets::kind_of(&rack[from]).unwrap_or_default();
+    let unmoved = |project: &Project| {
+        let shifts = numbered.shifts(&(0..rack.len()).map(Some).collect::<Vec<_>>(), rack.len());
+        owned(project, owner, format!("{} already sits at {was}: nothing moved", capitalized(&what)), None).map(|edits| renumbering(edits, list_steps, shifts))
+    };
     let map = match to {
         To::Band(band_steps) => {
             let target = path::joined(&band_steps);
             let Some((row_at, band)) = bands::band_path(&band_steps).filter(|(row_at, _)| row_at[..row_at.len() - 1] == *list_steps) else {
                 return Err(format!("move takes a band of the same rack, like {list}/1/bands/0; {target} is not one"));
             };
-            let head = row_at.last().and_then(|row| row.parse::<usize>().ok()).and_then(settled).ok_or_else(|| format!("No row at {}: the rack has {}", path::joined(row_at), counted(entries.len(), "row")))?;
-            bands::banding(&rack, head, band, &list)?;
+            let head = row_at.last().and_then(|row| row.parse::<usize>().ok()).and_then(|written| numbered.at(written)).ok_or_else(|| format!("No row at {}: the rack has {}", path::joined(row_at), counted(entries.len(), "row")))?;
+            bands::banding(&rack, head, band, &path::joined(row_at))?;
             if !rack[from].chainable() {
                 return Err(format!("{target} takes no {kind} row: {}", bands::IN_BANDS));
             }
             project.move_into_band(host, from, head, band, usize::MAX)
         }
         To::Row(to) => {
-            let most = rack.len() - moving.len();
+            let others: Vec<usize> = (0..numbered.len()).filter(|written| numbered.at(*written).is_none_or(|row| !moving.contains(&row))).collect();
+            let most = others.len();
             if to > most {
                 return Err(format!("{at} can move to row 0 through {most}; {to} is past that"));
             }
-            if midi(to) {
+            let before = others[to..].iter().find_map(|written| numbered.at(*written)).unwrap_or(rack.len());
+            if midi(before) {
                 return Err(format!("row 0 of {} is the midi row, which stays there", path::joined(owner)));
             }
-            if to == from {
-                return owned(&project, owner, format!("{} already sits at {was}: nothing moved", capitalized(&what)), None);
-            }
-            let before = if to < from { to } else { to + moving.len() };
             match chained(&rack, before) {
-                Some((head, band)) if !rack[from].chainable() => return Err(format!("{list}/{to} would sit inside {list}/{head}/bands/{band}, counting the rack as it is now, and {}; move {what} to that parallel row's index or past the rows its bands run", bands::IN_BANDS)),
+                Some((head, band)) if !rack[from].chainable() => return Err(format!("{list}/{to} would sit inside {list}/{}/bands/{band}, and {}; move {what} to that parallel row's index or past the rows its bands run", numbered.row(head), bands::IN_BANDS)),
                 Some((head, band)) => project.move_into_band(host, from, head, band, bands::into_band(&rack, head, band, before, Some(from))),
                 None => project.move_before(host, from, before),
             }
@@ -681,12 +683,12 @@ fn moved_row(document: &Json, steps: &[String], to: To) -> Result<Vec<Edit>, Str
     let after = project.rack(host).clone();
     let landed = map.get(from).copied().flatten().unwrap_or(from);
     if map.iter().enumerate().all(|(row, to)| *to == Some(row)) && after == rack {
-        return owned(&project, owner, format!("{} already sits at {was}: nothing moved", capitalized(&what)), None);
+        return unmoved(&project);
     }
     let chain = (moving.len() > 1).then(|| format!("its chain now {list}/{} to {list}/{}", landed + 1, landed + moving.len() - 1));
     let [_, renumbered] = bands::lanes_moved(&lanes, &map);
     let said = listed([chain, bands::moved_by(&map, &moving, " between"), renumbered], "nothing else moved");
-    let shifts = bands::shifts(&map, after.len());
+    let shifts = numbered.shifts(&map, after.len());
     owned(&project, owner, format!("Moved {what} from {was} to {}: {said}", bands::spot(&after, &list, landed)), None).map(|edits| renumbering(edits, list_steps, shifts))
 }
 
@@ -721,12 +723,12 @@ pub(super) fn racked(row: &Json, chain: Vec<Row>, kept: Vec<String>, document: &
     if short > 0 {
         return Err(format!("{list} has no room for the row: it would be {}", crowding(short)));
     }
-    let rack = project.rack(host).clone();
-    let spot = if index < entries.len() { presets::settled(&project, host, entries, index).unwrap_or(rack.len()) } else { rack.len() };
+    let (rack, numbered) = (project.rack(host).clone(), bands::Written::of(&project, host, entries));
+    let spot = (index..numbered.len()).find_map(|written| numbered.at(written)).unwrap_or(rack.len());
     let band = match banded {
         Some((_, band)) => {
-            let head = (index < entries.len()).then_some(spot).filter(|spot| *spot < rack.len()).ok_or_else(|| format!("No row at {}: the rack has {}", path::joined(row_at), counted(entries.len(), "row")))?;
-            bands::banding(&rack, head, band, &list)?;
+            let head = numbered.at(index).ok_or_else(|| format!("No row at {}: the rack has {}", path::joined(row_at), counted(entries.len(), "row")))?;
+            bands::banding(&rack, head, band, &path::joined(row_at))?;
             Some((head, band, usize::MAX))
         }
         None => chained(&rack, spot).map(|(head, band)| (head, band, bands::into_band(&rack, head, band, spot, None))),
@@ -773,7 +775,7 @@ pub(super) fn racked(row: &Json, chain: Vec<Row>, kept: Vec<String>, document: &
     let typed = Json::Object(vec![(String::from("rack"), Json::Array((0..=own.start).map(|slot| if slot == own.start { raw.clone() } else { Json::Null }).collect()))]);
     let did = format!("Inserted {what} at {}: {said}", bands::spot(after, &list, landed.start));
     let edits = vec![Edit { steps: owner.to_vec(), sent, did: Some(did), arranged: true, said: Some(typed), shifts: Vec::new(), kept }];
-    Ok(renumbering(edits, list_steps, bands::shifts(&map, after.len())))
+    Ok(renumbering(edits, list_steps, numbered.shifts(&map, after.len())))
 }
 
 pub(super) struct Seat {

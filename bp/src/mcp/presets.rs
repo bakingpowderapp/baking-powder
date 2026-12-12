@@ -505,7 +505,7 @@ fn row(project: &mut Project, scratch: &Json, site: &Site, appended: bool, neste
     if let Some((head, band)) = swapped.and_then(|at| chained(project.rack(host), at))
         && !preset.rows().first().is_some_and(|row| row.chainable())
     {
-        return Err(format!("{}: {} is a {kind} row, and that row runs in {}/{head}/bands/{band}, where {}", path::joined(&site.at), site.file, path::joined(rack_at), bands::IN_BANDS));
+        return Err(format!("{}: {} is a {kind} row, and that row runs in {}/{}/bands/{band}, where {}", path::joined(&site.at), site.file, path::joined(rack_at), bands::Written::of(project, host, entries).row(head), bands::IN_BANDS));
     }
     let plan = project.plan(host, &preset, swapped, false).map_err(|why| site.refused(why))?;
     let aimed: Vec<LaneLfo> = swapped.filter(|_| nested).map(|at| project.automation(host).lfos.iter().filter(|lfo| lfo.aim.row() == Some(at)).cloned().collect()).unwrap_or_default();
@@ -562,7 +562,7 @@ fn row(project: &mut Project, scratch: &Json, site: &Site, appended: bool, neste
         }
         let list = path::joined(rack_at);
         let [gone, _] = bands::lanes_moved(&old_lanes, &moved);
-        let went = bands::went(&before, &moved, &list).map(|rows| format!("the rows the old row ran went, {rows}"));
+        let went = bands::went(&before, &moved, &list, &bands::Written::of(project, host, entries)).map(|rows| format!("the rows the old row ran went, {rows}"));
         let below = bands::moved_by(&moved, &[], " below").filter(|_| !nested);
         for said in [went, gone, below].into_iter().flatten() {
             line.push_str(&format!("; {said}"));

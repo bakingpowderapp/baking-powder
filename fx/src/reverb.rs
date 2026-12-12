@@ -943,6 +943,11 @@ impl Controls {
     fn outs(&self) -> [f32; 2] {
         [self.cuts[TAP_LOW].on, self.cuts[TAP_HIGH].on]
     }
+
+    fn tap_reach(&self) -> usize {
+        let cross = if self.tap_cross > 0.0 { self.tap_cross_at } else { 0.0 };
+        self.taps.iter().filter(|tap| tap.level > 0.0).map(|tap| (tap.delay + cross).ceil() as usize + 1).max().unwrap_or(0)
+    }
 }
 
 fn alone(tank: Tank) -> ([f32; 2], [bool; 2]) {
@@ -984,6 +989,7 @@ pub struct Reverb {
     pace: Pace,
     peak: Peak,
     reach: usize,
+    tap_reach: usize,
     silence: Silence,
 }
 
@@ -1078,6 +1084,7 @@ impl Unit for Reverb {
             pace: Pace::at(sample_rate),
             peak: Peak::new(longest),
             reach: 0,
+            tap_reach: 0,
             silence: Silence::default(),
         }
     }
@@ -1094,11 +1101,12 @@ impl Unit for Reverb {
     }
 
     fn reach(&self) -> Option<usize> {
-        (!self.holding()).then_some(self.reach)
+        (!self.holding()).then_some(self.reach.max(self.tap_reach))
     }
 
     fn farthest(&self) -> usize {
-        Reverb::longest_reach(self.sample_rate, &self.plate)
+        let taps = ((params::Reverb::MAX_TAP_MS + params::Reverb::MAX_CROSS_MS) * 0.001 * self.sample_rate).ceil() as usize + 1;
+        Reverb::longest_reach(self.sample_rate, &self.plate).max(taps)
     }
 
     fn process(&mut self, l: &mut [f32], r: &mut [f32], params: &params::Reverb, wet: f32, clock: &Clock) {
@@ -1271,6 +1279,7 @@ impl Reverb {
             l[i] = dsp::finite(dry * dry_l + z.mix * (z.forward * wet_l + tap_l));
             r[i] = dsp::finite(dry * dry_r + z.mix * (z.forward * wet_r + tap_r));
         }
+        self.tap_reach = if tapping { z.tap_reach().max(target.tap_reach()).max(held.tap_reach()) } else { 0 };
         self.controls = Some(z);
         self.frozen_size = frozen_size;
         self.phase = phase;

@@ -5,7 +5,6 @@ use sdk::division::Division;
 use super::warp::{ENVELOPE_MAX, Loop};
 use sdk::face::Drawn;
 use fx::Slot;
-use fx::params::{ChorusMode, ChorusShape, ChorusStage};
 use sdk::json::{Json, single, tidy};
 use sdk::param::Knob;
 use sdk::schema::{Fields, bounded, index, items, name, one_of, params};
@@ -65,95 +64,12 @@ impl Row {
             MidiRow::KIND => Some(Row::Midi(MidiRow::from_json(json))),
             "core" => Some(Row::Core(Layer::from_json(json))),
             Bus::KIND => Some(Row::Bus(Bus::from_json(json))),
-            MOTION => unmotioned(json, Some(SILENT_MOTION))?.first().and_then(Row::from_json),
             _ => Slot::from_json(json).map(Row::Effect),
         }
-    }
-
-    pub fn defaults_from_json(json: &Json) -> Vec<Row> {
-        motion_rows(json, None)
     }
 }
 
 const CHAIN: &str = "chain";
-const MOTION: &str = "motion";
-const MOTION_MODES: [&str; 3] = ["chorus", "flanger", "phaser"];
-const MOTION_BANDS: usize = 4;
-const SILENT_MOTION: &str = MOTION_MODES[0];
-
-fn motion_mode(band: &Json) -> Option<&str> {
-    name(Some(band), "mode").filter(|mode| MOTION_MODES.contains(mode))
-}
-
-fn unclamped_phaser(phaser: &Json) -> Json {
-    match phaser {
-        Json::Object(keys) if !sdk::schema::flag(Some(phaser), "stageClamp", false) => Json::Object(keys.iter().filter(|(key, _)| key != "sweepFloorHz").cloned().collect()),
-        _ => phaser.clone(),
-    }
-}
-
-fn motion_rows(json: &Json, silent: Option<&str>) -> Vec<Row> {
-    unmotioned(json, silent).map_or_else(|| Row::from_json(json).into_iter().collect(), |rows| rows.iter().filter_map(Row::from_json).collect())
-}
-
-fn unmotioned(json: &Json, silent: Option<&str>) -> Option<Vec<Json>> {
-    let Json::Object(fields) = json else {
-        return None;
-    };
-    if json.get("kind").and_then(Json::as_str) != Some(MOTION) {
-        return None;
-    }
-    let count = sdk::schema::number(Some(json), "bandCount", MOTION_BANDS as f64).clamp(1.0, MOTION_BANDS as f64) as usize;
-    let bands: Vec<Json> = (0..MOTION_BANDS).map(|band| items(Some(json), "bands").get(band).cloned().unwrap_or(Json::Object(Vec::new()))).collect();
-    let mut kinds: Vec<&str> = Vec::new();
-    for kind in bands[..count].iter().filter_map(motion_mode) {
-        if !kinds.contains(&kind) {
-            kinds.push(kind);
-        }
-    }
-    if kinds.is_empty() {
-        kinds.extend(silent);
-    }
-    let rest = || fields.iter().filter(|(key, _)| !["kind", "bandCount", "bands"].contains(&key.as_str())).cloned();
-    let banded = |kind: &str| {
-        let each = bands.iter().enumerate().map(|(index, band)| {
-            let own = index >= count || motion_mode(band) == Some(kind);
-            let Json::Object(keys) = band else {
-                return band.clone();
-            };
-            let kept = keys.iter().filter(|(key, _)| key != "mode" && (own || key != "on")).map(|(key, value)| (key.clone(), restaged(key, value)));
-            Json::Object(kept.chain((!own).then(|| (String::from("on"), Json::Bool(false)))).collect())
-        });
-        Json::Array(each.collect())
-    };
-    let row = |kind: &str| Json::Object([(String::from("kind"), Json::from(kind)), (String::from("bandCount"), Json::Number(count as f64)), (String::from("bands"), banded(kind))].into_iter().chain(rest()).collect());
-    Some(kinds.into_iter().map(row).collect())
-}
-
-fn restaged(key: &str, value: &Json) -> Json {
-    if key == MOTION_MODES[0] {
-        chorus_stage(value)
-    } else if key == MOTION_MODES[2] {
-        unclamped_phaser(value)
-    } else {
-        value.clone()
-    }
-}
-
-fn chorus_stage(json: &Json) -> Json {
-    let mut stage = ChorusStage::from_json(Some(json), ChorusStage::DEFAULT);
-    if stage.mode == ChorusMode::Classic || stage.dual_heard() {
-        stage.shape = ChorusShape::Sine;
-    }
-    if stage.crossfade {
-        stage.level = 1.0;
-    } else if stage.mode == ChorusMode::Ensemble {
-        stage.level = 1.2;
-    }
-    let mut fields = Fields::new();
-    stage.fields(&ChorusStage::DEFAULT, &mut fields);
-    fields.into_json()
-}
 
 params!(pub(super) impl Return (fields, read, document) {
     single gain, "gain", 0.0..=GAIN_CEILING => "post-rack fader; 1 unity";
@@ -215,10 +131,10 @@ fn settled_rows_from_json(cores: Cores, json: Option<&Json>) -> (Vec<Row>, Vec<O
 
 fn rows_from_json(json: Option<&Json>) -> (Vec<Row>, Vec<Option<usize>>) {
     let entries = json.and_then(Json::as_array).unwrap_or(&[]);
-    let parsed: Vec<Vec<Row>> = entries.iter().map(|entry| motion_rows(entry, Some(SILENT_MOTION))).collect();
-    let landed = parsed.iter().scan(0, |kept, rows| {
-        let at = (!rows.is_empty()).then_some(*kept);
-        *kept += rows.len();
+    let parsed: Vec<Option<Row>> = entries.iter().map(Row::from_json).collect();
+    let landed = parsed.iter().scan(0, |kept, row| {
+        let at = row.map(|_| *kept);
+        *kept += usize::from(row.is_some());
         Some(at)
     });
     let landed = landed.collect();

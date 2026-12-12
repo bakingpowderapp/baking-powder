@@ -231,15 +231,19 @@ impl App {
     }
 
     pub(super) fn bounced(&mut self, parts: &[Clip], start: i32, end: i32, named: impl FnOnce(&str) -> String) -> Result<(Wave, f64), &'static str> {
+        let name = self.bounce_name(parts, |name| self.pool.wave(name).map(|wave| wave.frames() > 0), named)?;
+        audio::bounce(name, parts, &self.pool.waves, self.project.bpm, start, end).ok_or(TOO_LONG)
+    }
+
+    pub(super) fn bounce_name(&self, parts: &[Clip], held: impl Fn(&str) -> Option<bool>, named: impl FnOnce(&str) -> String) -> Result<String, &'static str> {
         let files: Vec<&File> = parts.iter().filter_map(|part| part.file.as_ref()).collect();
         let Some(first) = files.first() else {
             return Err(UNREADABLE);
         };
-        if !files.iter().all(|file| self.pool.wave(&file.name).is_some_and(|wave| wave.frames() > 0)) {
+        if !files.iter().all(|file| held(&file.name) == Some(true)) {
             return Err(UNREADABLE);
         }
-        let name = self.pool.fresh_name(&named(&first.name));
-        audio::bounce(name, parts, &self.pool.waves, self.project.bpm, start, end).ok_or(TOO_LONG)
+        Ok(pool::numbered(&named(&first.name), |name| held(name).is_some()))
     }
 
     fn bounced_file(&mut self, parts: &[Clip], start: i32, end: i32, suffix: &str) -> Result<File, &'static str> {

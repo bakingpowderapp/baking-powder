@@ -76,7 +76,7 @@ pub(super) fn verb(operation: &str) -> Option<Verb> {
     }
 }
 
-pub(super) fn arranged(verb: Verb, args: &Json, document: &Json, steps: &[String]) -> Result<Vec<Edit>, String> {
+pub(super) fn arranged(verb: Verb, args: &Json, document: &Json, steps: &[String], host: &dyn tools::Host, bounces: &mut tools::Bounces) -> Result<Vec<Edit>, String> {
     let mut project = Project::from_json(document).ok_or("The document would not read as a project")?;
     let scope = scoped(verb.name(), steps, project.tracks.len())?;
     let length = length_arg(args, verb.name())?;
@@ -89,7 +89,7 @@ pub(super) fn arranged(verb: Verb, args: &Json, document: &Json, steps: &[String
             let to = beat_arg(args, "toBeat", "toBeat is needed: the beat the first copy lands on", "toBeat is a beat from 0")?;
             (copied(&mut project, scope, from, length, to, copies_arg(args)?)?, before)
         }
-        Verb::Join => (consolidated(&mut project, scope, from, length)?, before),
+        Verb::Join => (consolidated(&mut project, scope, from, length, host, bounces)?, before),
     };
     edits(&project, document, scope, before, after, &did)
 }
@@ -325,13 +325,13 @@ fn copied(project: &mut Project, scope: Scope, from: Beat, length: Beat, to: Bea
     Ok(format!("Copied beats {} to {} to beat {}: {total}; {clips}{}", from.said, tidy(from.said + length.said), to.said, automation.map(|said| format!("; {said}")).unwrap_or_default()))
 }
 
-fn consolidated(project: &mut Project, scope: Scope, from: Beat, length: Beat) -> Result<String, String> {
+fn consolidated(project: &mut Project, scope: Scope, from: Beat, length: Beat, host: &dyn tools::Host, bounces: &mut tools::Bounces) -> Result<String, String> {
     let (start, end) = (from.tick, from.tick + length.tick);
     if end > LONGEST_TICKS {
         return Err(format!("join {} at beat {} would run past beat {}, the song's limit", length.said, from.said, beats(LONGEST_TICKS)));
     }
     let bpm = project.bpm;
-    let (mut tracks, mut clips, mut notes, mut silent) = (0, 0, 0, 0);
+    let (mut tracks, mut clips, mut notes, mut silent, mut bounced) = (0, 0, 0, 0, Vec::new());
     for (index, track) in project.tracks.iter_mut().enumerate().filter(|(index, _)| scope.holds(*index)) {
         let parts = track.clone().take_between(start, end, bpm);
         let whole = parts.first().is_some_and(|part| part.start == start) && parts.last().is_some_and(|part| part.end() == end);
@@ -341,7 +341,11 @@ fn consolidated(project: &mut Project, scope: Scope, from: Beat, length: Beat) -
         let file = match parts.iter().find_map(|part| part.file.clone()) {
             None => None,
             Some(first) if whole && parts.windows(2).all(|pair| continues(&pair[0], &pair[1], bpm)) => Some(first),
-            Some(_) => return Err(format!("tracks/{index}: joining its audio clips there needs a bounce; the user joins them in the app with ⌘J")),
+            Some(_) => {
+                let file = host.bounce_join(&parts, (start, end), bpm, bounces).map_err(|why| format!("tracks/{index}: {why}"))?;
+                bounced.push(if bounces.render { format!("tracks/{index}'s audio bounced into the new wave {}", file.name) } else { format!("tracks/{index}'s audio would bounce into the new wave {}, which a preview does not render", file.name) });
+                Some(file)
+            }
         };
         let merged = joined(&parts, start, end, file);
         silent += parts.iter().map(|part| part.notes.iter().filter(|note| note.start >= part.beats()).count()).sum::<usize>();
@@ -349,7 +353,7 @@ fn consolidated(project: &mut Project, scope: Scope, from: Beat, length: Beat) -
         track.take_between(start, end, bpm);
         track.place(merged, bpm);
     }
-    let said = listed([tally(tracks, "track", " joined"), tally(clips, "clip", " merged"), tally(notes, "note", " kept"), tally(silent, "silent note", " lying beyond a clip's end dropped rather than sounded")], "no track held clips to join there");
+    let said = listed([tally(tracks, "track", " joined"), tally(clips, "clip", " merged"), tally(notes, "note", " kept"), tally(silent, "silent note", " lying beyond a clip's end dropped rather than sounded")].into_iter().chain(bounced.into_iter().map(Some)), "no track held clips to join there");
     Ok(format!("Joined beats {} to {}, {}: {said}", from.said, tidy(from.said + length.said), bars(&[(start, end)])))
 }
 

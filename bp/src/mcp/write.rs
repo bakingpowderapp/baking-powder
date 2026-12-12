@@ -1,4 +1,4 @@
-use super::tools::{Host, flag_arg, revision_arg, text_arg};
+use super::tools::{self, Host, flag_arg, revision_arg, text_arg};
 use super::{aim, arrange, counted, harmony, library, notes, path, presets};
 use crate::arp::Arp;
 use sdk::json::{Json, tidy};
@@ -311,11 +311,12 @@ pub(super) fn written(host: &mut dyn Host, args: &Json) -> Result<String, String
     let mut again = Vec::new();
     let mut shifts = Some(Vec::new());
     let mut numbering = Numbering::default();
+    let mut bounces = tools::Bounces { render: !preview, waves: Vec::new(), named: Vec::new() };
     for (asked, missing) in requests {
         let mut at = path::steps(text_arg(asked, "path").unwrap_or(""));
         path::ended(&mut at, &next);
         numbering.check(asked, &at, &next);
-        for mut edit in edit(&*host, asked, at, &next, missing)? {
+        for mut edit in edit(&*host, asked, at, &next, missing, &mut bounces)? {
             let seat = arrange::seat(&next, &edit.steps);
             match (edit.did.is_some(), edit.steps.as_slice()) {
                 (true, _) => shifts.iter_mut().for_each(|known| known.extend(edit.shifts.iter().filter(|moved| moved.list == ["tracks"]).map(|moved| moved.shift))),
@@ -414,6 +415,7 @@ pub(super) fn written(host: &mut dyn Host, args: &Json) -> Result<String, String
     let racks = Racks::of(&next, &held);
     let clips = Lists::clips(&next);
     let laid = clips.relaid(racks.relaid(&next)?)?;
+    bounces.waves.into_iter().for_each(|wave| host.keep_wave(wave));
     host.adopt(stopped.as_ref().unwrap_or(&next))?;
     let kept = host.document();
     let inner = Lists::inner(&laid, &kept);
@@ -1330,7 +1332,7 @@ fn asked(args: &Json) -> Result<Vec<(&Json, &'static str)>, String> {
     Ok(edits.iter().map(|each| (each, "each edit needs value, scale, transpose, fit, insert, remove, copy, cut, join, duplicate, move, match, flatten, quantize, double, halve, reverse or chords")).collect())
 }
 
-fn edit(host: &dyn Host, args: &Json, steps: Vec<String>, document: &Json, missing: &str) -> Result<Vec<Edit>, String> {
+fn edit(host: &dyn Host, args: &Json, steps: Vec<String>, document: &Json, missing: &str, bounces: &mut tools::Bounces) -> Result<Vec<Edit>, String> {
     let meant = |key: &&str| args.get(key).is_some_and(|given| *key == VALUE || !matches!(given, Json::Null | Json::Bool(false)));
     let mut named: Vec<&str> = OPERATIONS.into_iter().filter(meant).collect();
     if named.len() > 1 && args.get(VALUE) == Some(&Json::Null) {
@@ -1368,7 +1370,7 @@ fn edit(host: &dyn Host, args: &Json, steps: Vec<String>, document: &Json, missi
         return arrange::reclipped(document, |document| arrange::stacked_clips(clips, document, &steps));
     }
     if let Some(verb) = arrange::verb(operation) {
-        return arrange::reclipped(document, |document| arrange::arranged(verb, args, document, &steps));
+        return arrange::reclipped(document, |document| arrange::arranged(verb, args, document, &steps, host, bounces));
     }
     let given = args.get(operation).unwrap_or(&Json::Null);
     let at = if steps.is_empty() { String::from("the document") } else { path::joined(&steps) };

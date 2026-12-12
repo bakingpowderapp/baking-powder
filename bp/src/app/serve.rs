@@ -1582,6 +1582,31 @@ impl Host for App {
         fx::Kind::from_name(kind).map(|kind| self.fresh_effect(kind))
     }
 
+    fn bounce_join(&self, parts: &[Clip], (start, end): (i32, i32), bpm: f64, bounces: &mut mcp::Bounces) -> Result<File, String> {
+        let pending = |name: &str| bounces.waves.iter().find(|wave| wave.name == name).map(|wave| wave.frames() > 0).or_else(|| bounces.named.iter().any(|known| known == name).then_some(true));
+        let held = |name: &str| self.pool.wave(name).map(|wave| wave.frames() > 0).or_else(|| pending(name));
+        let name = self.bounce_name(parts, held, |first| format!("{first} join")).map_err(|_| String::from("a wave its clips there play is missing or empty, so the bounce a join of its audio needs has nothing to play; import it first"))?;
+        let seconds = beats(end - start) * 60.0 / bpm.max(1.0);
+        let too_long = || format!("joining its audio there bounces {seconds:.1} s into one wave, past the {} s a wave holds; join a shorter span", crate::wav::LONGEST_SECONDS);
+        if seconds > crate::wav::LONGEST_SECONDS as f64 {
+            return Err(too_long());
+        }
+        if !bounces.render {
+            bounces.named.push(name.clone());
+            return Ok(File::new(name));
+        }
+        let waves: Vec<Arc<Wave>> = self.pool.waves.iter().chain(&bounces.waves).cloned().collect();
+        let (wave, level) = audio::bounce(name, parts, &waves, bpm, start, end).ok_or_else(too_long)?;
+        let file = File { level, ..File::new(wave.name.clone()) };
+        bounces.named.push(file.name.clone());
+        bounces.waves.push(Arc::new(wave));
+        Ok(file)
+    }
+
+    fn keep_wave(&mut self, wave: Arc<Wave>) {
+        self.pool.keep(wave, None);
+    }
+
     fn keep(&mut self, path: String, text: String) {
         self.agent.lands_at = Some((path.clone(), unwritten(&path)));
         self.requests.push(Request::Exported { path, bytes: text.into_bytes() });

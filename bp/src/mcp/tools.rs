@@ -5,8 +5,16 @@ use crate::browser::{self, Kind};
 use crate::flatten::Sent;
 use sdk::json::{self, Json};
 use sdk::schema::{EMPTY, TEXT};
-use crate::project::{Clip, DEFAULT_BPM, Host as Owner, Keeping, Project, Row, SEND_COUNT, warp};
+use crate::project::{Clip, DEFAULT_BPM, File, Host as Owner, Keeping, Project, Row, SEND_COUNT, warp};
+use crate::wav::Wave;
+use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
+
+pub struct Bounces {
+    pub render: bool,
+    pub waves: Vec<Arc<Wave>>,
+    pub named: Vec<String>,
+}
 
 pub trait Host {
     fn document(&self) -> Json;
@@ -45,6 +53,8 @@ pub trait Host {
     fn sampled(&self, steps: &[String], beats: &[f64]) -> Result<Vec<f64>, String>;
     fn sent(&self, project: &Project) -> Sent;
     fn fresh_row(&self, kind: &str) -> Option<Row>;
+    fn bounce_join(&self, parts: &[Clip], span: (i32, i32), bpm: f64, bounces: &mut Bounces) -> Result<File, String>;
+    fn keep_wave(&mut self, wave: Arc<Wave>);
     fn alike(&self, _clips: &[Clip], _like: usize) -> Vec<usize> {
         Vec::new()
     }

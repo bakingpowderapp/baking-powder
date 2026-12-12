@@ -30,5 +30,8 @@
   "tap4Side": 1,
   "tap5Ms": 30.25,
   "tap5Level": 0.1455,
-  "tapGainDb": 0.3
+  "tapGainDb": -0.6,
+  "tapLowCutHz": 87.9,
+  "earlyCross": 0.5,
+  "crossMs": 4.2
 }

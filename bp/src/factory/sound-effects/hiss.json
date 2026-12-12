@@ -38,11 +38,11 @@
       "kind": "reverb",
       "wet": 0.2123,
       "tank": "plate",
-      "preDelayMs": 129.6,
-      "inputGainDb": -0.1,
+      "preDelayMs": 127.7,
+      "inputGainDb": -0.3,
       "stereoInput": 1,
       "decayS": 5.7,
-      "sizeTimes": 1.11,
+      "sizeTimes": 1.02,
       "diffusion": 0.66,
       "lowDampHz": 56.3,
       "dampingHz": 4282.0914,
@@ -50,6 +50,7 @@
       "modRateHz": 0.7,
       "filter1": {"cutoffHz": 26.2},
       "filter2": {"cutoffHz": 14400},
+      "inputDiffusion": 0.93,
       "forwardLevel": 0.5887
     },
     {

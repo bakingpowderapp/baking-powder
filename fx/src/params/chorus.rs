@@ -86,18 +86,12 @@ impl ChorusStage {
     }
 }
 
-fn filter_description(key: &str) -> Option<&'static str> {
+fn describe(key: &str) -> Option<&'static str> {
     Some(match key {
         "filter1.on" => "filter on",
         "filter1.cutoffHz" => "cutoff; a 12 dB high-pass on the wet",
         "filter1.q" => "resonance; 0.71 is flat",
         "filter2.cutoffHz" => "cutoff; a 6 dB low-pass on the wet and feedback",
-        _ => return None,
-    })
-}
-
-fn describe(key: &str) -> Option<&'static str> {
-    filter_description(key).or(Some(match key {
         "mode" => "chorus mode: standard sweeps one tap, classic sweeps it on a log curve, ensemble sweeps three taps spacingMs apart",
         "shape" => "LFO shape",
         "depth" => "delay modulation depth",
@@ -117,7 +111,7 @@ fn describe(key: &str) -> Option<&'static str> {
         "crossfade" => "equal-power dry/wet crossfade",
         "dual" => "second tap at dualRatio times centerMs; a far tap takes its place outside ensemble",
         _ => return None,
-    }))
+    })
 }
 
 stage!(ChorusStage, "chorus", |_| false, describe);

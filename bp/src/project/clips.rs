@@ -1,11 +1,10 @@
 use std::ops::{Range, RangeInclusive};
 use super::{BEATS_PER_BAR, Curve, LONGEST_TICKS, TICKS_PER_BAR, TICKS_PER_BEAT, Track, VELOCITY, beats, bowed, ticks};
-use crate::arp::{Articulation, Join};
+use crate::arp::Articulation;
 use super::warp::{ENVELOPE_MAX, Loop};
 use crate::theory::{self, Fit};
 
 const PUSH: i32 = TICKS_PER_BEAT / 2;
-const JOIN_REACH: f64 = 1e-3;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct SongNote {
@@ -14,35 +13,6 @@ pub struct SongNote {
     pub pitch: u8,
     pub velocity: u8,
     pub articulation: Articulation,
-}
-
-pub(super) fn sung(notes: impl Iterator<Item = SongNote>) -> Vec<SongNote> {
-    let mut notes: Vec<SongNote> = notes.collect();
-    notes.sort_by(|a, b| a.start.total_cmp(&b.start));
-    hand_over(&mut notes);
-    notes
-}
-
-fn hand_over(notes: &mut [SongNote]) {
-    let ties: Vec<f64> = notes.iter().filter(|note| note.articulation.join != Join::Play).map(|note| note.start).collect();
-    if ties.is_empty() {
-        return;
-    }
-    let mut ending: Vec<usize> = (0..notes.len()).collect();
-    ending.sort_by(|&a, &b| notes[a].end.total_cmp(&notes[b].end));
-    let mut near: Vec<(f64, usize, usize)> = Vec::new();
-    for (tie, &start) in ties.iter().enumerate() {
-        let from = ending.partition_point(|&at| notes[at].end < start - JOIN_REACH);
-        near.extend(ending[from..].iter().take_while(|&&at| notes[at].end <= start + JOIN_REACH).filter(|&&at| notes[at].start < start).map(|&at| ((notes[at].end - start).abs(), at, tie)));
-    }
-    near.sort_by(|a, b| a.0.total_cmp(&b.0).then(notes[a.1].pitch.cmp(&notes[b.1].pitch)));
-    let (mut given, mut taken) = (vec![false; notes.len()], vec![false; ties.len()]);
-    for (_, at, tie) in near {
-        if !given[at] && !taken[tie] {
-            (given[at], taken[tie]) = (true, true);
-            notes[at].end = ties[tie];
-        }
-    }
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -654,7 +624,9 @@ impl Track {
     }
 
     pub fn song_notes(&self) -> Vec<SongNote> {
-        sung(self.placed())
+        let mut notes: Vec<SongNote> = self.placed().collect();
+        notes.sort_by(|a, b| a.start.total_cmp(&b.start));
+        notes
     }
 
     pub fn sounding(&self, beat: f64) -> Option<Sounding> {

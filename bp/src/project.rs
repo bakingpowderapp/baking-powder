@@ -440,7 +440,9 @@ impl Project {
             return self.tracks.get(track).map(Track::song_notes).unwrap_or_default();
         }
         let fed = fed | 1 << track;
-        clips::sung(self.tracks.iter().enumerate().filter(|&(source, _)| fed & (1 << source) != 0).flat_map(|(_, source)| source.placed()))
+        let mut notes: Vec<SongNote> = self.tracks.iter().enumerate().filter(|&(source, _)| fed & (1 << source) != 0).flat_map(|(_, source)| source.placed()).collect();
+        notes.sort_by(|a, b| a.start.total_cmp(&b.start));
+        notes
     }
 
     pub fn leading(&self, tracks: Vec<usize>) -> Vec<usize> {

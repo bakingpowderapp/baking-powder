@@ -92,6 +92,7 @@ pub(super) struct Landing {
     call: mcp::Call,
     path: String,
     reply: mcp::Reply,
+    unlanded: String,
 }
 
 struct Browsing {
@@ -154,7 +155,7 @@ pub(super) struct Agent {
     hearing: Option<Hearing>,
     heard_before: Vec<Remembered>,
     landing: Vec<Landing>,
-    lands_at: Option<String>,
+    lands_at: Option<(String, String)>,
     rendering: Option<mcp::Call>,
     flat: Vec<Flat>,
     unducked: Option<Project>,
@@ -226,7 +227,7 @@ impl Agent {
             return;
         };
         let landing = self.landing.remove(at);
-        landing.call.answer(if written { landing.reply } else { mcp::Reply::refused(format!("{path} could not be written")) });
+        landing.call.answer(if written { landing.reply } else { mcp::Reply::refused(landing.unlanded) });
     }
 
     pub(super) fn timed(&mut self, path: &str, frames: usize) {
@@ -285,6 +286,10 @@ impl Agent {
         let last = self.status.last().map_or_else(String::new, |(tool, since)| format!("; the last, {}, {} ago", tool.to_uppercase(), ago(since.as_secs())));
         format!("{}: {} since it connected{last}", client.to_uppercase(), counted(self.status.calls() as i32, "CALL"))
     }
+}
+
+fn unwritten(path: &str) -> String {
+    format!("{path} could not be written")
 }
 
 fn asking(asked: &Option<String>) -> String {
@@ -399,16 +404,16 @@ impl App {
                 self.agent.arrived.push_front(call);
                 return;
             };
-            if let Some(path) = self.agent.lands_at.take().filter(|_| !reply.failed) {
+            if let Some((path, unlanded)) = self.agent.lands_at.take().filter(|_| !reply.failed) {
                 call.release();
-                self.agent.landing.push(Landing { call, path, reply });
+                self.agent.landing.push(Landing { call, path, reply, unlanded });
                 continue;
             }
             if call.tool == mcp::EXPORT && !reply.failed {
                 match mcp::Sink::of(&self.shelves(), &call.args, "path") {
                     Ok(Some(to)) if to.written() || self.disk.exporting.is_some() => {
                         call.release();
-                        self.agent.landing.push(Landing { call, path: String::from(to.key()), reply: mcp::Reply::ok(reply.text) });
+                        self.agent.landing.push(Landing { call, path: String::from(to.key()), reply: mcp::Reply::ok(reply.text), unlanded: unwritten(to.key()) });
                     }
                     _ => call.answer(reply),
                 }
@@ -684,7 +689,7 @@ impl App {
                 mcp::Sink::File(path) => {
                     let reply = told(Wrote { at: &path, difference, bytes: None });
                     self.requests.push(Request::Exported { path: path.clone(), bytes });
-                    self.agent.landing.push(Landing { call: hearing.call, path, reply });
+                    self.agent.landing.push(Landing { call: hearing.call, unlanded: unwritten(&path), path, reply });
                 }
                 mcp::Sink::Held { name } => {
                     let fetch = self.agent.hold(&name, bytes);
@@ -1334,6 +1339,7 @@ impl Host for App {
     }
 
     fn trash(&mut self, path: String) {
+        self.agent.lands_at = Some((path.clone(), format!("{path} would not go to the trash")));
         self.requests.push(Request::Delete { path });
     }
 
@@ -1360,14 +1366,14 @@ impl Host for App {
         let (json, save) = self.file_json(!own);
         self.assured(save);
         self.requests.push(Request::Write { path: path.clone(), json, save });
-        self.agent.lands_at = Some(path.clone());
+        self.agent.lands_at = Some((path.clone(), unwritten(&path)));
         if own { format!("Saved to {path}, the project's own file") } else { format!("Saved to {path}, now the project's file") }
     }
 
     fn save_copy(&mut self, path: String) -> String {
         let json = self.copy_json();
         self.requests.push(Request::Exported { path: path.clone(), bytes: json.into_bytes() });
-        self.agent.lands_at = Some(path.clone());
+        self.agent.lands_at = Some((path.clone(), unwritten(&path)));
         format!("Wrote a copy to {path}; the project keeps its own file")
     }
 
@@ -1569,7 +1575,7 @@ impl Host for App {
     }
 
     fn keep(&mut self, path: String, text: String) {
-        self.agent.lands_at = Some(path.clone());
+        self.agent.lands_at = Some((path.clone(), unwritten(&path)));
         self.requests.push(Request::Exported { path, bytes: text.into_bytes() });
     }
 

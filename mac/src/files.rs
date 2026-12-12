@@ -345,12 +345,13 @@ pub(crate) fn rename(path: &str, name: &str) {
 
 pub(crate) fn trash(path: &str) {
     hold_access(path);
-    let Ok(cpath) = CString::new(path) else {
-        return;
-    };
-    let url: id = msg!(class(c"NSURL"), c"fileURLWithPath:", nsstring(&cpath));
-    let manager: id = msg!(class(c"NSFileManager"), c"defaultManager");
-    let _: Bool = msg!(manager, c"trashItemAtURL:resultingItemURL:error:", url, nil, nil);
+    let gone = CString::new(path).is_ok_and(|cpath| {
+        let url: id = msg!(class(c"NSURL"), c"fileURLWithPath:", nsstring(&cpath));
+        let manager: id = msg!(class(c"NSFileManager"), c"defaultManager");
+        let moved: Bool = msg!(manager, c"trashItemAtURL:resultingItemURL:error:", url, nil, nil);
+        moved != NO
+    });
+    with_app(|app| app.trashed(path, gone));
 }
 
 pub(crate) fn reveal(path: &str) {

@@ -1258,6 +1258,10 @@ impl App {
         true
     }
 
+    pub fn trashed(&mut self, path: &str, gone: bool) {
+        self.agent.landed(path, gone);
+    }
+
     pub fn exported(&mut self, path: String, written: bool) {
         self.note_export(&path, written);
         self.agent.landed(&path, written);

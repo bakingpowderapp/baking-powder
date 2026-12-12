@@ -208,13 +208,6 @@ fn crossovers<const N: usize>(json: Option<&Json>, default: [f64; N], floor: f64
     hz
 }
 
-fn starting_wet(kind: Kind) -> f64 {
-    match kind {
-        Kind::Reverb => Reverb::STARTING_WET,
-        _ => 1.0,
-    }
-}
-
 pub const RATE_MIN_HZ: f64 = 0.05;
 pub const RATE_MAX_HZ: f64 = 32.0;
 
@@ -238,7 +231,11 @@ pub struct Slot {
 
 impl Slot {
     pub fn new(kind: Kind) -> Slot {
-        Slot { wet: starting_wet(kind), bypass: false, times: 1, params: Params::default_for(kind) }
+        let params = match kind {
+            Kind::Motion => Params::Motion(Motion::FRESH),
+            _ => Params::default_for(kind),
+        };
+        Slot { wet: 1.0, bypass: false, times: 1, params }
     }
 
     pub fn kind(&self) -> Kind {
@@ -351,9 +348,7 @@ impl Slot {
 
     pub fn manual(kind: Kind, fields: &mut Fields) {
         fields.push("kind", Json::from(kind.name()));
-        let starting = starting_wet(kind);
-        let started = if starting < 1.0 { format!("; a new row starts at {starting}") } else { String::new() };
-        fields.manual("wet", bounded(1.0, 0.0..=1.0, false), &format!("how much of the row's output is the effect, the rest dry{started}"));
+        fields.manual("wet", bounded(1.0, 0.0..=1.0, false), "how much of the row's output is the effect, the rest dry");
         fields.manual("bypass", either(false), "the row passes sound through untouched");
         fields.manual("times", bounded(1.0, 1.0..=MAX_TIMES as f64, true), "the row sounds as this many copies of itself one after the other, each with the same settings, lanes and signal and its own state; its latency is multiplied, and every copy counts toward the rack's rows");
         kind.manual(fields);

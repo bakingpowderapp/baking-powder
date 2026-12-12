@@ -115,7 +115,7 @@ fn band_description(key: &str) -> String {
 }
 
 params!(Motion {
-    custom band_count: usize = MOTION_BANDS, "bandCount", format!("whole number 1 to {MOTION_BANDS}, default {MOTION_BANDS}: bands in use, from the lowest"), |p, d, f| f.number("bandCount", p.band_count as f64, d.band_count as f64), |json, d| number(json, "bandCount", d.band_count as f64).clamp(1.0, MOTION_BANDS as f64) as usize;
+    custom band_count: usize = MOTION_BANDS, "bandCount", format!("whole number 1 to {MOTION_BANDS}, default {MOTION_BANDS}: bands in use, from the lowest; a new row starts at 1, its band on chorus"), |p, d, f| f.number("bandCount", p.band_count as f64, d.band_count as f64), |json, d| number(json, "bandCount", d.band_count as f64).clamp(1.0, MOTION_BANDS as f64) as usize;
     custom crossovers_hz: [f64; MOTION_BANDS - 1] = [120.0, 800.0, 5000.0], "crossoversHz", "3 numbers in Hz, 30 to 20000, each at least 1.2 times the one below; default 120, 800, 5000", |p, d, f| if p.crossovers_hz != d.crossovers_hz { f.push("crossoversHz", Json::Array(p.crossovers_hz.iter().map(|hz| Json::Number(*hz)).collect())) }, |json, d| {
         let mut hz = d.crossovers_hz;
         for (slot, item) in hz.iter_mut().zip(items(json, "crossoversHz")) {
@@ -137,6 +137,11 @@ impl Motion {
     pub const MIN_CROSSOVER_HZ: f64 = 30.0;
     pub const MAX_CROSSOVER_HZ: f64 = 20_000.0;
     pub const CROSSOVER_RATIO: f64 = 1.2;
+    pub const FRESH: Motion = {
+        let mut bands = [MotionBand::DEFAULT; MOTION_BANDS];
+        bands[0].mode = MotionMode::Chorus;
+        Motion { band_count: 1, bands, ..Motion::DEFAULT }
+    };
     pub const FILTER_TRAYS: [&'static [usize]; MOTION_BANDS] = [&[0, 1], &[2, 3], &[4, 5], &[6, 7]];
 
     pub fn count(&self) -> usize {

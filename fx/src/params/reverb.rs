@@ -78,7 +78,6 @@ impl Reverb {
     pub const MAX_TAP_MS: f64 = 2000.0;
     pub const MAX_CROSS_MS: f64 = 80.0;
     pub const TAPS: usize = 5;
-    pub const STARTING_WET: f64 = 0.2;
 
     pub fn taps(&self) -> [(f64, Option<Division>, f64, f64, f64); Reverb::TAPS] {
         [

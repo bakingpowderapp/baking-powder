@@ -83,6 +83,10 @@ const BATCHES: u64 = u64::MAX >> RACK_ROWS;
 const QUIET: f32 = 1e-6;
 
 const BAND_METER_DB: f32 = -fx::STRIP_FLOOR_DB;
+const LEVEL_BITS: u32 = 8;
+const REDUCTION_BITS: u32 = 7;
+const STRIP_BITS: u32 = LEVEL_BITS + REDUCTION_BITS;
+const COUNT_AT: u32 = STRIP_BITS * FREAK_BANDS as u32;
 
 pub(crate) struct Meter {
     left: AtomicU32,
@@ -124,9 +128,7 @@ impl Gauges {
     }
 
     fn raise_strips(&self, slot: usize, bits: u64) {
-        let byte = |word: u64, shift: u32| word >> shift & u64::from(u8::MAX);
-        let louder = |held: u64| (0..u64::BITS).step_by(8).fold(0, |most, shift| most | (byte(held, shift).max(byte(bits, shift)) << shift));
-        let _ = self.strips[slot].fetch_update(Ordering::Relaxed, Ordering::Relaxed, |held| Some(louder(held)));
+        let _ = self.strips[slot].fetch_update(Ordering::Relaxed, Ordering::Relaxed, |held| Some(louder(held, bits)));
     }
 
     fn linger(&self, sounding: u64, batches: u64) {
@@ -145,14 +147,61 @@ fn unpack_gauge(bits: u64) -> (f32, f32) {
 
 type Strips = [[f32; 2]; FREAK_BANDS];
 
-const NO_STRIPS: [Strips; RACK_ROWS] = [fx::QUIET_STRIPS; RACK_ROWS];
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Banding {
+    count: usize,
+    strips: Strips,
+}
 
-fn unpack_strips(bits: u64) -> Strips {
-    let db = |word: u64| f32::from(word as u8) / f32::from(u8::MAX) * BAND_METER_DB;
-    std::array::from_fn(|band| {
-        let word = bits >> (16 * (FREAK_BANDS - 1 - band));
-        [db(word >> 8), db(word) - BAND_METER_DB]
+impl Banding {
+    const QUIET: Banding = Banding { count: 0, strips: fx::QUIET_STRIPS };
+
+    fn rebanded(self, moved: &fx::Rebanded, count: usize) -> Banding {
+        let mut strips = fx::QUIET_STRIPS;
+        for (from, to) in moved.bands.into_iter().enumerate() {
+            if let Some(strip) = to.and_then(|to| strips.get_mut(to)) {
+                *strip = self.strips[from];
+            }
+        }
+        Banding { count, strips }
+    }
+}
+
+const NO_STRIPS: [Banding; RACK_ROWS] = [Banding::QUIET; RACK_ROWS];
+
+fn steps(bits: u32) -> u64 {
+    (1 << bits) - 1
+}
+
+fn meter_steps(db: f32, bits: u32) -> u64 {
+    (db.clamp(0.0, BAND_METER_DB) / BAND_METER_DB * steps(bits) as f32).round() as u64
+}
+
+fn meter_db(word: u64, bits: u32) -> f32 {
+    (word & steps(bits)) as f32 / steps(bits) as f32 * BAND_METER_DB
+}
+
+fn pack_strips(strips: Strips, count: usize) -> u64 {
+    strips.iter().enumerate().fold((count as u64) << COUNT_AT, |bits, (band, [reduction, level])| {
+        let at = STRIP_BITS * band as u32;
+        bits | meter_steps(level + BAND_METER_DB, LEVEL_BITS) << at | meter_steps(*reduction, REDUCTION_BITS) << (at + LEVEL_BITS)
     })
+}
+
+fn unpack_strips(bits: u64) -> (usize, Strips) {
+    let strips = std::array::from_fn(|band| {
+        let word = bits >> (STRIP_BITS * band as u32);
+        [meter_db(word >> LEVEL_BITS, REDUCTION_BITS), meter_db(word, LEVEL_BITS) - BAND_METER_DB]
+    });
+    ((bits >> COUNT_AT) as usize, strips)
+}
+
+fn louder(held: u64, bits: u64) -> u64 {
+    if held >> COUNT_AT != bits >> COUNT_AT {
+        return bits;
+    }
+    let most = |at: u32, width: u32| (held >> at & steps(width)).max(bits >> at & steps(width)) << at;
+    (0..FREAK_BANDS as u32).map(|band| STRIP_BITS * band).fold(bits >> COUNT_AT << COUNT_AT, |all, at| all | most(at, LEVEL_BITS) | most(at + LEVEL_BITS, REDUCTION_BITS))
 }
 
 fn split_gauges(read: [(f32, f32); RACK_ROWS]) -> ([f32; RACK_ROWS], [f32; RACK_ROWS]) {
@@ -236,7 +285,7 @@ impl Meters {
         })
     }
 
-    fn take_strips(&self, host: Host) -> [Strips; RACK_ROWS] {
+    fn take_strips(&self, host: Host) -> [(usize, Strips); RACK_ROWS] {
         let gauges = self.gauges(host);
         std::array::from_fn(|slot| unpack_strips(gauges.strips[slot].swap(0, Ordering::Relaxed)))
     }

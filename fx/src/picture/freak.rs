@@ -287,10 +287,15 @@ fn band_at<P: Banded>(area: Rect, p: &P, x: i32) -> usize {
     p.crossovers()[..p.count() - 1].iter().filter(|hz| area.x + x_of_hz(**hz, area.w) <= x).count()
 }
 
+fn state_square(start: i32, end: i32, middle: i32) -> Rect {
+    let x = ((start + end - BUTTON) / 2).max(start + LABEL_PAD + METER_W + GAP).min(end - BUTTON);
+    Rect::new(x, middle - BUTTON / 2, BUTTON, BUTTON)
+}
+
 fn on_state_square<P: Banded>(area: Rect, p: &P, band: usize, x: i32, y: i32) -> bool {
     let edges = edges_of(area, p, None);
     let middle = area.y + area.h / 2;
-    edges[band + 1] - edges[band] >= CORNER && (2 * x - edges[band] - edges[band + 1]).abs() <= BUTTON && (y - middle).abs() <= BUTTON / 2
+    edges[band + 1] - edges[band] >= CORNER && state_square(edges[band], edges[band + 1], middle).contains(x, y)
 }
 
 fn edges_of<P: Banded>(area: Rect, p: &P, collapse: Option<(usize, Collapsed)>) -> [i32; FREAK_BANDS + 1] {
@@ -345,7 +350,7 @@ pub(crate) fn draw_banded<P: Banded>(list: &mut DrawList, inner: Rect, p: &P, st
         let ink = if on { Tone::Ink100 } else { Tone::Ink50 };
         list.text(start + LABEL_PAD, area.y + LABEL_PAD, &(band + 1).to_string(), ink, LABEL_SCALE);
         if end - start >= CORNER {
-            let square = Rect::new((start + end - BUTTON) / 2, middle - BUTTON / 2, BUTTON, BUTTON);
+            let square = state_square(start, end, middle);
             list.fill(square, Tone::Ground);
             draw_button(list, square.x, square.y, state.glyph());
         }

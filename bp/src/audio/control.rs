@@ -25,7 +25,7 @@ struct Mirror {
     level: (f32, f32),
     gauges: [f32; RACK_ROWS],
     signals: [f32; RACK_ROWS],
-    strips: [Strips; RACK_ROWS],
+    strips: [Banding; RACK_ROWS],
     plays: Vec<Play>,
     was: Option<usize>,
 }
@@ -38,7 +38,7 @@ struct SendMirror {
     level: (f32, f32),
     gauges: [f32; RACK_ROWS],
     signals: [f32; RACK_ROWS],
-    strips: [Strips; RACK_ROWS],
+    strips: [Banding; RACK_ROWS],
 }
 
 impl SendMirror {

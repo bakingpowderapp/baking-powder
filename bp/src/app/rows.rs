@@ -204,6 +204,11 @@ impl App {
     fn follow_rebanded(&mut self, host: Host, row: usize, moved: &Rebanded) {
         let held = self.held_strip();
         self.rebanded_lanes(host, row, moved, held);
+        if let Some(count) = self.project.rack(host).get(row).and_then(Row::band_count)
+            && let Some(audio) = self.audio.as_mut()
+        {
+            audio.rebanded(host, row, moved, count);
+        }
     }
 
     pub(super) fn rebanded_lanes(&mut self, host: Host, row: usize, moved: &Rebanded, held: Option<(Host, Armed)>) {

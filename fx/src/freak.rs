@@ -1610,9 +1610,9 @@ impl Unit for Freak {
                     }
                     y
                 };
-                let heard = y.wide();
-                peaks[b] = peaks[b].max(heard[0].abs()).max(heard[1].abs());
                 if audible[b] {
+                    let heard = y.wide();
+                    peaks[b] = peaks[b].max(heard[0].abs()).max(heard[1].abs());
                     wet_sum = wet_sum.plus(y);
                 }
             }

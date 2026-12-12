@@ -161,8 +161,8 @@ fn carried(was: &[Row], held: &[usize], now: &[Row]) -> Vec<usize> {
     lingering(now, &wanted)
 }
 
-fn followed(strips: &[Strips; RACK_ROWS], kept: &[Option<usize>]) -> [Strips; RACK_ROWS] {
-    std::array::from_fn(|slot| kept.get(slot).copied().flatten().and_then(|from| strips.get(from)).copied().unwrap_or(fx::QUIET_STRIPS))
+fn followed(strips: &[Banding; RACK_ROWS], kept: &[Option<usize>]) -> [Banding; RACK_ROWS] {
+    std::array::from_fn(|slot| kept.get(slot).copied().flatten().and_then(|from| strips.get(from)).copied().unwrap_or(Banding::QUIET))
 }
 
 fn row_moves(was: &RowTiming, now: &RowTiming) -> bool {

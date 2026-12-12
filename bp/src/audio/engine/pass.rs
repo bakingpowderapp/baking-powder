@@ -10,14 +10,6 @@ fn step_gauge(playing: Option<i64>) -> u64 {
     pack_gauge(0.0, playing.map_or(0.0, |step| (step + 1) as f32))
 }
 
-fn meter_byte(db: f32) -> u64 {
-    u64::from((db.clamp(0.0, BAND_METER_DB) / BAND_METER_DB * f32::from(u8::MAX)).round() as u8)
-}
-
-fn pack_strips(strips: [[f32; 2]; FREAK_BANDS]) -> u64 {
-    strips.iter().fold(0, |bits, [reduction, level]| (bits << 16) | (meter_byte(*reduction) << 8) | meter_byte(level + BAND_METER_DB))
-}
-
 pub(super) struct Pass<'a> {
     pub(super) meters: &'a Meters,
     pub(super) d: &'a Dispatch,
@@ -167,8 +159,8 @@ fn apply(pass: &Pass, insert: &mut Insert, position: usize, l: &mut [f32], r: &m
             if matches!(slot.kind(), fx::Kind::Utility) && pass.measured.is_some_and(|(from, to)| landing(to) > landing(from)) {
                 gauges.hold(position, level);
             }
-            if heard {
-                gauges.raise_strips(position, pack_strips(unit.strips()));
+            if heard && let Some(count) = slot.band_count() {
+                gauges.raise_strips(position, pack_strips(unit.strips(), count));
             }
         }
     }

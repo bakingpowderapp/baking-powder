@@ -33,25 +33,16 @@ fn percent(load: f32) -> u32 {
     (load * 100.0).round() as u32
 }
 
-fn heard_bands(row: Option<&Row>) -> [bool; FREAK_BANDS] {
-    match row {
-        Some(Row::Effect(effect)) => effect.heard_bands(),
-        _ => [false; FREAK_BANDS],
-    }
+fn fallen(was: Banding, (raised, taken): (usize, Strips), count: usize, fall_db: f32) -> Banding {
+    let was = if was.count == count { was.strips } else { fx::QUIET_STRIPS };
+    let taken = if raised == count { taken } else { fx::QUIET_STRIPS };
+    Banding { count, strips: std::array::from_fn(|band| [taken[band][0], taken[band][1].max(was[band][1] - fall_db)]) }
 }
 
-fn fallen(was: Strips, taken: Strips, heard: [bool; FREAK_BANDS], fall_db: f32) -> Strips {
-    std::array::from_fn(|band| {
-        let [reduction, level] = taken[band];
-        let rising = if heard[band] { level } else { -BAND_METER_DB };
-        [reduction, rising.max(was[band][1] - fall_db)]
-    })
-}
-
-fn watched(meters: &Meters, host: Host, rack: &[Row], fall_db: f32, gauges: &mut [f32; RACK_ROWS], signals: &mut [f32; RACK_ROWS], strips: &mut [Strips; RACK_ROWS]) -> bool {
+fn watched(meters: &Meters, host: Host, rack: &[Row], fall_db: f32, gauges: &mut [f32; RACK_ROWS], signals: &mut [f32; RACK_ROWS], strips: &mut [Banding; RACK_ROWS]) -> bool {
     let (read, signalled) = split_gauges(meters.read(host, rack));
     let taken = meters.take_strips(host);
-    let banded = std::array::from_fn(|slot| fallen(strips[slot], taken[slot], heard_bands(rack.get(slot)), fall_db));
+    let banded = std::array::from_fn(|slot| fallen(strips[slot], taken[slot], rack.get(slot).and_then(Row::band_count).unwrap_or(0), fall_db));
     let changed = read != *gauges || signalled != *signals || banded != *strips;
     (*gauges, *signals, *strips) = (read, signalled, banded);
     changed
@@ -62,7 +53,7 @@ struct Watched<'a> {
     places: &'a [usize],
     gauges: &'a [f32; RACK_ROWS],
     signals: &'a [f32; RACK_ROWS],
-    strips: &'a [Strips; RACK_ROWS],
+    strips: &'a [Banding; RACK_ROWS],
 }
 
 impl Watched<'_> {
@@ -79,7 +70,7 @@ impl Watched<'_> {
 
     fn strips(&self, row: usize) -> Strips {
         let slots = copies(self.places, row);
-        let read = |slot: usize| self.strips.get(slot).copied().unwrap_or(fx::QUIET_STRIPS);
+        let read = |slot: usize| self.strips.get(slot).map_or(fx::QUIET_STRIPS, |banding| banding.strips);
         let last = read(slots.end.saturating_sub(1));
         std::array::from_fn(|band| [slots.clone().map(|slot| read(slot)[band][0]).sum(), last[band][1]])
     }
@@ -250,6 +241,22 @@ impl Audio {
 
     pub fn strips(&self, host: Host, index: usize) -> [[f32; 2]; FREAK_BANDS] {
         self.watched(host).map_or(fx::QUIET_STRIPS, |watched| watched.strips(index))
+    }
+
+    pub fn rebanded(&mut self, host: Host, row: usize, moved: &fx::Rebanded, count: usize) {
+        let held = match host {
+            Host::Track(track) => self.tracks.get_mut(track).map(|mirror| (&mirror.places, &mut mirror.strips)),
+            Host::Send(send) => self.sends.get_mut(send).map(|mirror| (&mirror.places, &mut mirror.strips)),
+            Host::Master => Some((&self.master.places, &mut self.master.strips)),
+        };
+        let Some((places, strips)) = held else {
+            return;
+        };
+        for slot in copies(places, row) {
+            if let Some(banding) = strips.get_mut(slot) {
+                *banding = banding.rebanded(moved, count);
+            }
+        }
     }
 
     pub fn send_level(&self, send: usize) -> (f32, f32) {

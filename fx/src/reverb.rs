@@ -983,6 +983,7 @@ pub struct Reverb {
     adrift: bool,
     pace: Pace,
     peak: Peak,
+    reach: usize,
     silence: Silence,
 }
 
@@ -1076,6 +1077,7 @@ impl Unit for Reverb {
             adrift: true,
             pace: Pace::at(sample_rate),
             peak: Peak::new(longest),
+            reach: 0,
             silence: Silence::default(),
         }
     }
@@ -1089,6 +1091,14 @@ impl Unit for Reverb {
 
     fn holding(&self) -> bool {
         self.controls.is_some_and(|z| z.freeze > f64::from(FREEZE_EPS))
+    }
+
+    fn reach(&self) -> Option<usize> {
+        (!self.holding()).then_some(self.reach)
+    }
+
+    fn farthest(&self) -> usize {
+        Reverb::longest_reach(self.sample_rate, &self.plate)
     }
 
     fn process(&mut self, l: &mut [f32], r: &mut [f32], params: &params::Reverb, wet: f32, clock: &Clock) {
@@ -1199,8 +1209,8 @@ impl Reverb {
             shimmered = shimmering;
 
             let (dry_l, dry_r) = (l[i], r[i]);
-            let reach = (z.pre_delay + round * t.size).ceil() as usize;
-            let cap = self.pace.loop_ceiling(self.peak.hear(dry_l.abs().max(dry_r.abs()), reach, &self.pace));
+            self.reach = (z.pre_delay + round * t.size).ceil() as usize;
+            let cap = self.pace.loop_ceiling(self.peak.hear(dry_l.abs().max(dry_r.abs()), self.reach, &self.pace));
             self.mid.pre.push(0.5 * (dry_l + dry_r));
             self.side.pre.push(0.5 * (dry_l - dry_r));
             let base = f64::from(z.pre_delay) + 1.0;

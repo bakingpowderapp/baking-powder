@@ -53,7 +53,7 @@ fn apply(pass: &Pass, insert: &mut Insert, position: usize, l: &mut [f32], r: &m
             }
             if heard {
                 let clock = d.behind(upstream, pass.segments);
-                net.guard(slot, l, r, |l, r| {
+                net.guard(slot, unit, l, r, |unit, l, r| {
                     match pass.measured.filter(|_| slot.kind().meters_reduction()) {
                         Some((from, to)) => {
                             let edge = |frame: i64| (frame + upstream as i64 - d.now).clamp(0, n as i64) as usize;
@@ -127,7 +127,7 @@ pub(super) fn run_twin(rows: &Rows, d: &Dispatch, segments: &Segments, measured:
                 }
                 let clock = d.behind(upstream, segments);
                 let Twin { unit, net, warm, level, vision: seen } = twin;
-                net.guard(slot, l, r, |l, r| {
+                net.guard(slot, unit, l, r, |unit, l, r| {
                     match measured.filter(|_| slot.kind().meters_reduction()) {
                         Some((from, to)) => {
                             let edge = |frame: i64| (frame + upstream as i64 - d.now).clamp(0, n as i64) as usize;

@@ -85,6 +85,14 @@ pub trait Unit {
         false
     }
 
+    fn reach(&self) -> Option<usize> {
+        (!self.holding()).then_some(0)
+    }
+
+    fn farthest(&self) -> usize {
+        0
+    }
+
     fn feed(&mut self, _: &[f32], _: &[f32]) {}
 
     fn starve(&mut self) {}
@@ -257,6 +265,18 @@ macro_rules! effects {
             pub fn holding(&self) -> bool {
                 match self {
                     $(Effect::$kind(unit) => unit.holding(),)+
+                }
+            }
+
+            pub fn reach(&self) -> Option<usize> {
+                match self {
+                    $(Effect::$kind(unit) => unit.reach(),)+
+                }
+            }
+
+            pub fn farthest(&self) -> usize {
+                match self {
+                    $(Effect::$kind(unit) => unit.farthest(),)+
                 }
             }
 

@@ -341,6 +341,10 @@ impl Unit for Repeat {
         self.last = None;
     }
 
+    fn reach(&self) -> Option<usize> {
+        (self.roll.is_none() && self.voices.iter().all(|voice| !voice.held && voice.gain <= 0.0)).then_some(0)
+    }
+
     fn gauge(&self) -> f32 {
         self.through
     }

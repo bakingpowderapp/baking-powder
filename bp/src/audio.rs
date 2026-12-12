@@ -306,7 +306,8 @@ pub(crate) struct Twin {
 
 impl Twin {
     fn new(slot: &fx::Slot, sample_rate: f64, max_frames: usize) -> Twin {
-        Twin { unit: Effect::new(slot.kind(), sample_rate, max_frames), net: Net::new(sample_rate, max_frames), warm: Warm::SETTLED, level: 0.0, vision: None }
+        let unit = Effect::new(slot.kind(), sample_rate, max_frames);
+        Twin { net: Net::new(sample_rate, max_frames, &unit), unit, warm: Warm::SETTLED, level: 0.0, vision: None }
     }
 }
 
@@ -350,7 +351,10 @@ impl Insert {
         match row {
             Row::Midi(midi) => Insert::Midi { row: midi, runner: Box::new(Runner::new(midi.heard())), stream: Box::new(Stream::new(max_frames)) },
             Row::Core(layer) => Insert::Core { layer: Box::new(layer), core: Box::new(Core::new(sample_rate, layer.patch)), stream: Box::new(Stream::new(max_frames)), l: vec![0.0; max_frames], r: vec![0.0; max_frames], pass: 0 },
-            Row::Effect(slot) => Insert::Effect { slot, unit: Effect::new(slot.kind(), sample_rate, max_frames), net: Net::new(sample_rate, max_frames), vision: None, capture: None, warm: Warm::SETTLED, twin: twinned.then(|| Box::new(Twin::new(&slot, sample_rate, max_frames))) },
+            Row::Effect(slot) => {
+                let unit = Effect::new(slot.kind(), sample_rate, max_frames);
+                Insert::Effect { slot, net: Net::new(sample_rate, max_frames, &unit), unit, vision: None, capture: None, warm: Warm::SETTLED, twin: twinned.then(|| Box::new(Twin::new(&slot, sample_rate, max_frames))) }
+            }
             Row::Bus(bus) => Insert::Bus { levels: bus.levels.map(|level| level as f32), master: bus.master, l: vec![0.0; max_frames], r: vec![0.0; max_frames] },
         }
     }

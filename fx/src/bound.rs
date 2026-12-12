@@ -50,6 +50,10 @@ impl Pace {
     pub(crate) fn loop_ceiling(&self, peak: f32) -> f32 {
         (self.loop_headroom * peak).max(self.loop_floor)
     }
+
+    pub(crate) fn fallen(&self, level: f32) -> f32 {
+        level * self.fall
+    }
 }
 
 #[derive(Clone, Copy)]

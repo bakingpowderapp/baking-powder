@@ -805,6 +805,7 @@ pub struct Delay {
     guard_env: f32,
     guard: f32,
     peak: Peak,
+    reach: usize,
     echo_guard: Rider,
     centre_guard: Rider,
     output_guard: Rider,
@@ -886,6 +887,7 @@ impl Unit for Delay {
             guard_env: 0.0,
             guard: 1.0,
             peak: Peak::new(Delay::longest_reach(sample_rate)),
+            reach: 0,
             echo_guard: Rider::OPEN,
             centre_guard: Rider::OPEN,
             output_guard: Rider::OPEN,
@@ -910,6 +912,14 @@ impl Unit for Delay {
 
     fn holding(&self) -> bool {
         self.knobs.is_some_and(|knobs| knobs.holding())
+    }
+
+    fn reach(&self) -> Option<usize> {
+        (!self.holding()).then_some(self.reach)
+    }
+
+    fn farthest(&self) -> usize {
+        Delay::longest_reach(self.sample_rate)
     }
 
     fn process(&mut self, l: &mut [f32], r: &mut [f32], params: &params::Delay, wet: f32, clock: &Clock) {
@@ -1014,7 +1024,8 @@ impl Unit for Delay {
             let centred = params.level_c > 0.0 || knobs.centre > CENTRE_FLOOR;
             let splices = self.left.splice.deepest.max(self.right.splice.deepest).max(self.centre.splice.deepest) as f32;
             let longest = knobs.tap_l.max(knobs.tap_r + share * knobs.tap_l).max(if centred { knobs.tap_c } else { 0.0 });
-            let peak = self.peak.hear(key, (longest + splices + margin) as usize, &pace);
+            self.reach = (longest + splices + margin) as usize;
+            let peak = self.peak.hear(key, self.reach, &pace);
             let (echo_cap, cap) = (pace.loop_ceiling(peak), pace.ceiling(peak));
             let depth = knobs.modulation * knobs.modulation;
             let (delay_l, delay_r) = if depth == 0.0 {

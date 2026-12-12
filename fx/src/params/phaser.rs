@@ -57,7 +57,7 @@ fn describe(key: &str) -> Option<&'static str> {
         "stageOffset" => "second phaser stage offset",
         "depthOctaves" => "sweep depth in octaves",
         "centerHz" => "sweep centre frequency",
-        "stageClamp" => "clamp each stage between sweepFloorHz and sweepCeilingHz, not just the centre",
+        "stageClamp" => "let the centre sweep past sweepFloorHz and sweepCeilingHz, each stage still held between them; acts only when stageSpreadOctaves is above 0",
         "sweepFloorHz" => "lowest stage frequency",
         "sweepCeilingHz" => "highest stage frequency",
         "stageSpreadOctaves" => "stage spacing in octaves around the centre",

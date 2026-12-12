@@ -34,6 +34,10 @@ fn unfar<const N: usize>(p: &Chorus) -> bool {
     beyond_band::<N>(p) || !p.bands[N].stage.far_tap()
 }
 
+fn far<const N: usize>(p: &Chorus) -> bool {
+    beyond_band::<N>(p) || p.bands[N].stage.far_tap()
+}
+
 fn unpaired<const N: usize>(p: &Chorus) -> bool {
     beyond_band::<N>(p) || !p.bands[N].stage.paired()
 }
@@ -80,7 +84,7 @@ macro_rules! band_view {
                 wet::<ChorusStage, $n>(),
                 desc(unless(wide(toggle(7, 4, "CROSSFADE", $band, "CROSSFADE", flag!(bands[$n].stage.crossfade)), 3), beyond_band::<$n>), "Equal-power dry/wet crossfade"),
                 title(6, 7, "SECOND TAP"),
-                desc(unless(wide(toggle(7, 7, "DUAL", $band, "DUAL", flag!(bands[$n].stage.dual)), 2), beyond_band::<$n>), "Second tap at RATIO times CENTER"),
+                desc(unless(wide(toggle(7, 7, "DUAL", $band, "DUAL", flag!(bands[$n].stage.dual)), 2), far::<$n>), "Second tap at RATIO times CENTER"),
                 desc(unless(wide(value(Rise, 7, 9, "DELAY", $chorus.far_center, MillisHundredths), 2), ensemble::<$n>), "Second-tap delay on the same LFO; 0 is off"),
                 desc(unless(wide(value(Rise, 7, 11, "PHASE", $chorus.far_phase, Degrees), 2), unfar::<$n>), "Second-tap phase relative to the first"),
                 desc(unless(wide(value(Rise, 7, 13, "LEVEL", $chorus.pair_level, Percent), 3), unpaired::<$n>), "Level of each tap when two play"),

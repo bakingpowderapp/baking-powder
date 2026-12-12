@@ -121,7 +121,6 @@ fn lfo_description(key: &str) -> Option<&'static str> {
         "spread" => "left/right LFO phase offset",
         "startPhase" => "LFO phase at beat 0",
         "width" => "wet width",
-        "dry" => "dry kept as wet rises; 0 crossfades, 1 keeps full dry",
         _ => return None,
     })
 }

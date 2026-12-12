@@ -21,6 +21,10 @@ fn unsynced<const N: usize>(p: &Phaser) -> bool {
     beyond_band::<N>(p) || !p.bands[N].stage.sync
 }
 
+fn aligned<const N: usize>(p: &Phaser) -> bool {
+    beyond_band::<N>(p) || p.bands[N].stage.stage_spread <= 0.0
+}
+
 fn single<const N: usize>(p: &Phaser) -> bool {
     beyond_band::<N>(p) || p.bands[N].stage.routing == Routing::Single
 }
@@ -58,7 +62,7 @@ macro_rules! band_view {
                 title(6, 7, "STAGES"),
                 desc(unless(pick(7, 7, 2, $band, "STAGES", field!(|p| stage_index(p, $n), |p, v| set_stages(p, $n, v)), &STAGE_LABELS), beyond_band::<$n>), "Phaser stage count"),
                 desc(unless(wide(value(Rise, 7, 9, "SPACING", $phaser.stage_spread, Octaves), 2), beyond_band::<$n>), "Stage spacing in octaves around CENTER; 0 aligns stages"),
-                desc(unless(wide(toggle(7, 11, "CLAMP", $band, "STAGE CLAMP", flag!(bands[$n].stage.stage_clamp)), 2), beyond_band::<$n>), "Clamp each stage between FLOOR and CEILING, not just the center"),
+                desc(unless(wide(toggle(7, 11, "CLAMP", $band, "STAGE CLAMP", flag!(bands[$n].stage.stage_clamp)), 2), aligned::<$n>), "Let the center sweep past FLOOR and CEILING; each stage still stops there"),
             ],
             $n,
         )

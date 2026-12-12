@@ -3,7 +3,7 @@ use super::{aim, arrange, counted, harmony, library, notes, path, presets};
 use crate::arp::Arp;
 use sdk::json::{Json, tidy};
 use crate::project::codec::{clip_from_json, fade_to_json, fades_from_json};
-use crate::project::{Clip, DEFAULT_BPM, Host as Owner, LEAST_BPM, LONGEST_TICKS, MOST_BPM, Note, Project, Row, SEND_COUNT, Slope, SongNote, TRACKS, beats, moved_index, plays_no_core, removed_index, ticks, warp};
+use crate::project::{Clip, DEFAULT_BPM, Host as Owner, LEAST_BPM, LONGEST_TICKS, MOST_BPM, Note, Project, RACK_ROWS, Row, SEND_COUNT, Slope, SongNote, TRACKS, beats, moved_index, plays_no_core, removed_index, ticks, warp};
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -19,6 +19,7 @@ const LABELS: [&str; 3] = ["name", "kind", "param"];
 const TRACK_KEYS: [&str; 2] = ["sourceTrack", "follows"];
 const VALUE: &str = "value";
 const RACK: &str = "rack";
+const LANES: [&str; 2] = ["curves", "lfos"];
 const IMPORTING: &str = "importing ";
 const UPLOADED: &str = "importing upload ";
 const OPERATIONS: [&str; 18] = [VALUE, "scale", "transpose", "fit", "insert", "remove", "copy", "cut", "join", "duplicate", "move", "match", "flatten", "quantize", "double", "halve", "reverse", "chords"];
@@ -400,17 +401,21 @@ pub(super) fn written(host: &mut dyn Host, args: &Json) -> Result<String, String
     host.adopt(stopped.as_ref().unwrap_or(&next))?;
     let kept = host.document();
     let displaced = aim::displaced(stopped.as_ref().unwrap_or(&next), &kept);
-    let explained = |line: &String| displaced.iter().any(|(at, _)| line.strip_prefix(at.as_str()).is_some_and(|rest| rest.starts_with([' ', ':', '/'])));
+    let explaining: Vec<String> = displaced.iter().map(|(at, _)| racks.landed(&path::steps(at)).map_or_else(|| at.clone(), |steps| path::joined(&steps))).collect();
+    let explained = |line: &String| explaining.iter().any(|at| line.strip_prefix(at.as_str()).is_some_and(|rest| rest.starts_with([' ', ':', '/'])));
     let details = flag_arg(args, "details");
-    let mut out = if details || (count == 1 && edits[0].did.is_none()) { told(&edits, &next, &kept) } else { format!("Applied {}", counted(count, "edit")) };
+    let mut out = if details || (count == 1 && edits[0].did.is_none()) { told(&edits, &next, &kept, &racks) } else { format!("Applied {}", counted(count, "edit")) };
     let changes = path::changes(&current, &kept);
-    let (mut lines, mut arps, mut seen) = (Vec::new(), Vec::new(), Vec::new());
+    let sent = |at: &[String]| edits.iter().any(|edit| edit.did.is_none() && edit.sent != Json::Null && at.starts_with(&edit.steps));
+    let (mut lines, mut arps, mut seen) = (racks.dropped(&next, sent), Vec::new(), Vec::new());
     let own = |at: &str| {
-        let steps = racks.written(&path::steps(at));
+        let steps = racks.written(&path::steps(at))?;
         if sounds.as_sent.iter().any(|kept| steps.starts_with(kept)) { path::locate(&next, &steps) } else { said(&edits, &typed, &path::joined(&steps)) }
     };
     for (edit, typed) in edits.iter().zip(&typed) {
-        let steps = racks.landed(&edit.steps);
+        let Some(steps) = racks.landed(&edit.steps) else {
+            continue;
+        };
         if seen.contains(&steps) {
             continue;
         }
@@ -429,7 +434,9 @@ pub(super) fn written(host: &mut dyn Host, args: &Json) -> Result<String, String
                 path::arps(typed, &mut edit.steps.clone(), &mut found);
                 for at in found {
                     let said = chose(typed, &edit.steps, &at);
-                    let at = racks.landed(&at);
+                    let Some(at) = racks.landed(&at) else {
+                        continue;
+                    };
                     match arps.iter_mut().find(|(_, known)| *known == at) {
                         Some(known) => known.0 |= said,
                         None => arps.push((said, at)),
@@ -491,7 +498,36 @@ pub(super) fn written(host: &mut dyn Host, args: &Json) -> Result<String, String
 }
 
 struct Racks {
-    moved: Vec<(Vec<String>, Vec<usize>)>,
+    moved: Vec<Relaid>,
+}
+
+struct Relaid {
+    owner: Vec<String>,
+    rows: usize,
+    landed: Vec<Option<usize>>,
+    lanes: Vec<(&'static str, Vec<Option<usize>>)>,
+}
+
+impl Relaid {
+    fn at(&self, key: &str) -> Vec<String> {
+        [&self.owner[..], &[String::from(key)]].concat()
+    }
+
+    fn list(&self, key: &str) -> Option<&[Option<usize>]> {
+        if key == RACK {
+            return Some(&self.landed);
+        }
+        self.lanes.iter().find(|(known, _)| *known == key).map(|(_, list)| &list[..])
+    }
+
+    fn row(&self, row: usize) -> usize {
+        self.landed.get(row).copied().flatten().unwrap_or(row)
+    }
+
+    fn riding(&self) -> Vec<String> {
+        let gone = |list: &[Option<usize>]| list.iter().filter(|kept| kept.is_none()).count();
+        self.lanes.iter().map(|(key, list)| (gone(list), if *key == "lfos" { "LFO lane" } else { "curve" })).filter(|(count, _)| *count > 0).map(|(count, noun)| counted(count, noun)).collect()
+    }
 }
 
 impl Racks {
@@ -504,30 +540,36 @@ impl Racks {
         let returns = (0..SEND_COUNT).map(|send| (Owner::Send(send), owned("returns", send)));
         let mut moved = Vec::new();
         for (host, owner) in tracks.chain(returns).chain(std::iter::once((Owner::Master, vec![String::from("master")]))) {
-            let entries = path::locate(document, &[&owner[..], &[String::from(RACK)]].concat()).and_then(Json::as_array).unwrap_or(&[]);
-            let mut dropped = project.rack(host).len()..;
-            let landed: Vec<usize> = entries.iter().enumerate().map(|(index, entry)| Row::from_json(entry).and_then(|_| presets::settled(&project, host, entries, index)).or_else(|| dropped.next()).unwrap_or(index)).collect();
-            if landed.iter().enumerate().any(|(index, row)| index != *row) {
-                moved.push((owner, landed));
+            let listed = |key: &str| path::locate(document, &[&owner[..], &[String::from(key)]].concat()).and_then(Json::as_array);
+            let Some(entries) = listed(RACK) else {
+                continue;
+            };
+            let rows = project.rack(host).len();
+            let landed: Vec<Option<usize>> = entries.iter().enumerate().map(|(index, entry)| Row::from_json(entry).and_then(|_| presets::settled(&project, host, entries, index))).collect();
+            if landed.len() == rows && landed.iter().enumerate().all(|(index, row)| *row == Some(index)) {
+                continue;
             }
+            let lanes = LANES.into_iter().map(|key| (key, kept_lanes(listed(key).unwrap_or(&[]), &landed))).collect();
+            moved.push(Relaid { owner, rows, landed, lanes });
         }
         Racks { moved }
     }
 
     fn relaid<'a>(&self, document: &'a Json) -> Result<Cow<'a, Json>, String> {
         let mut relaid = Cow::Borrowed(document);
-        for (owner, landed) in &self.moved {
-            let at = |key: &str| [&owner[..], &[String::from(key)]].concat();
-            let entries = path::locate(document, &at(RACK)).and_then(Json::as_array).unwrap_or(&[]);
-            let mut rows = vec![Json::Null; landed.iter().max().map_or(0, |last| last + 1)];
-            for (entry, row) in entries.iter().zip(landed) {
-                rows[*row] = entry.clone();
+        for rack in &self.moved {
+            let entries = path::locate(document, &rack.at(RACK)).and_then(Json::as_array).unwrap_or(&[]);
+            let mut rows = vec![Json::Null; rack.rows];
+            for (entry, row) in entries.iter().zip(&rack.landed) {
+                if let Some(slot) = row.and_then(|row| rows.get_mut(row)) {
+                    *slot = entry.clone();
+                }
             }
-            path::place(relaid.to_mut(), &at(RACK), Json::Array(rows))?;
-            for key in ["curves", "lfos"] {
-                if let Some(Json::Array(lanes)) = path::locate(document, &at(key)) {
-                    let lanes = lanes.iter().map(|lane| arrange::rerowed(lane, &|row| landed.get(row).copied().unwrap_or(row))).collect();
-                    path::place(relaid.to_mut(), &at(key), Json::Array(lanes))?;
+            path::place(relaid.to_mut(), &rack.at(RACK), Json::Array(rows))?;
+            for (key, kept) in &rack.lanes {
+                if let Some(Json::Array(lanes)) = path::locate(document, &rack.at(key)) {
+                    let lanes = lanes.iter().zip(kept).filter(|(_, kept)| kept.is_some()).map(|(lane, _)| arrange::rerowed(lane, &|row| rack.row(row))).collect();
+                    path::place(relaid.to_mut(), &rack.at(key), Json::Array(lanes))?;
                 }
             }
         }
@@ -536,14 +578,14 @@ impl Racks {
 
     fn relanded(&self, kept: &Json) -> Vec<String> {
         let mut out = Vec::new();
-        for (owner, landed) in &self.moved {
-            let at = [&owner[..], &[String::from(RACK)]].concat();
+        for rack in &self.moved {
+            let at = rack.at(RACK);
             let rows = path::locate(kept, &at).and_then(Json::as_array).unwrap_or(&[]);
-            let (written, now): (Vec<String>, Vec<String>) = landed.iter().enumerate().filter(|(written, row)| written != *row && **row < rows.len()).map(|(written, row)| (written.to_string(), row.to_string())).unzip();
+            let (written, now): (Vec<String>, Vec<String>) = rack.landed.iter().enumerate().filter_map(|(written, row)| row.filter(|row| *row != written && *row < rows.len()).map(|row| (written.to_string(), row.to_string()))).unzip();
             if written.is_empty() {
                 continue;
             }
-            let added: Vec<String> = (0..rows.len()).filter(|row| !landed.contains(row)).map(|row| format!("a {} row at {row}", rows[row].get("kind").and_then(Json::as_str).unwrap_or("default"))).collect();
+            let added: Vec<String> = (0..rows.len()).filter(|row| !rack.landed.contains(&Some(*row))).map(|row| format!("a {} row at {row}", rows[row].get("kind").and_then(Json::as_str).unwrap_or("default"))).collect();
             let adding = if added.is_empty() { String::new() } else { format!(", the app adding {}", added.join(" and ")) };
             let (noun, sit) = if written.len() == 1 { ("row", "sits") } else { ("rows", "sit") };
             out.push(format!("{}: {noun} written {} {sit} at {}{adding}", path::joined(&at), written.join(", "), now.join(", ")));
@@ -551,27 +593,69 @@ impl Racks {
         out
     }
 
-    fn landed(&self, steps: &[String]) -> Vec<String> {
-        self.renumbered(steps, |landed, row| landed.get(row).copied())
+    fn dropped(&self, document: &Json, sent: impl Fn(&[String]) -> bool) -> Vec<String> {
+        let mut lines = Vec::new();
+        for rack in &self.moved {
+            let list = rack.at(RACK);
+            let entries = path::locate(document, &list).and_then(Json::as_array).unwrap_or(&[]);
+            let gone: Vec<String> = entries
+                .iter()
+                .zip(&rack.landed)
+                .enumerate()
+                .filter(|(_, (_, row))| row.is_none())
+                .map(|(index, (entry, _))| {
+                    let at = if sent(&[&list[..], &[index.to_string()]].concat()) { "sent at" } else { "at" };
+                    match entry.get("kind").and_then(Json::as_str) {
+                        Some(kind) => format!("the {kind} {at} row {index}"),
+                        None => format!("{} {at} row {index}", path::short(entry)),
+                    }
+                })
+                .collect();
+            if gone.is_empty() {
+                continue;
+            }
+            let counts = if sent(&list) { format!("{} sent, {} kept; ", counted(entries.len(), "item"), entries.len() - gone.len()) } else { String::new() };
+            let riding = rack.riding();
+            let lanes = if riding.is_empty() { String::new() } else { format!(", with the {} on {}", riding.join(" and "), if gone.len() == 1 { "it" } else { "them" }) };
+            lines.push(format!("{}: {counts}dropped {}{lanes}", path::joined(&list), gone.join(" and ")));
+        }
+        lines
     }
 
-    fn written(&self, steps: &[String]) -> Vec<String> {
-        self.renumbered(steps, |landed, row| landed.iter().position(|at| *at == row))
+    fn relays(&self, steps: &[String]) -> bool {
+        self.moved.iter().any(|rack| steps.len() == rack.owner.len() + 2 && steps.starts_with(&rack.at(RACK)))
     }
 
-    fn renumbered(&self, steps: &[String], to: impl Fn(&[usize], usize) -> Option<usize>) -> Vec<String> {
+    fn landed(&self, steps: &[String]) -> Option<Vec<String>> {
+        self.renumbered(steps, |list, index| list.get(index).copied())
+    }
+
+    fn written(&self, steps: &[String]) -> Option<Vec<String>> {
+        self.renumbered(steps, |list, index| Some(list.iter().position(|at| *at == Some(index))))
+    }
+
+    fn renumbered(&self, steps: &[String], to: impl Fn(&[Option<usize>], usize) -> Option<Option<usize>>) -> Option<Vec<String>> {
         let mut steps = steps.to_vec();
-        for (owner, landed) in &self.moved {
-            let at = owner.len() + 1;
-            if steps.starts_with(owner)
-                && steps.get(owner.len()).is_some_and(|step| step == RACK)
-                && let Some(row) = steps.get(at).and_then(|row| row.parse().ok()).and_then(|row| to(landed, row))
-            {
-                steps[at] = row.to_string();
+        for rack in &self.moved {
+            let at = rack.owner.len() + 1;
+            let list = steps.get(rack.owner.len()).filter(|_| steps.starts_with(&rack.owner)).and_then(|key| rack.list(key));
+            if let Some(index) = list.zip(steps.get(at).and_then(|index| index.parse().ok())).and_then(|(list, index)| to(list, index)) {
+                steps[at] = index?.to_string();
             }
         }
-        steps
+        Some(steps)
     }
+}
+
+fn kept_lanes(lanes: &[Json], landed: &[Option<usize>]) -> Vec<Option<usize>> {
+    let mut kept = 0..;
+    lanes
+        .iter()
+        .map(|lane| {
+            let gone = lane.get("row").and_then(|row| row.as_index(RACK_ROWS)).is_some_and(|row| landed.get(row).is_some_and(Option::is_none));
+            if gone { None } else { kept.next() }
+        })
+        .collect()
 }
 
 fn parted<'a>(next: &'a Json, edits: &[Edit]) -> Result<Cow<'a, Json>, String> {
@@ -654,7 +738,7 @@ fn replayed(then: &Json, edits: &[Edit], typed: &[Json], again: &[Option<Vec<Str
     Ok(was)
 }
 
-fn told(edits: &[Edit], next: &Json, kept: &Json) -> String {
+fn told(edits: &[Edit], next: &Json, kept: &Json, racks: &Racks) -> String {
     let mut said: Vec<String> = edits.iter().filter_map(|edit| edit.did.clone()).collect();
     said.dedup();
     let plain: Vec<&Edit> = edits.iter().filter(|edit| edit.did.is_none()).collect();
@@ -663,6 +747,7 @@ fn told(edits: &[Edit], next: &Json, kept: &Json) -> String {
         [one] => {
             let at = path::joined(&one.steps);
             said.push(match (&one.sent, path::locate(kept, &one.steps)) {
+                (Json::Null, _) if racks.relays(&one.steps) => format!("Removed {at}"),
                 (Json::Null, Some(_)) if shortened(next, kept, &one.steps) => format!("Removed {at}; the items after it moved up one"),
                 (Json::Null, Some(still)) => format!("{at} is still there as {}", path::short(still)),
                 (Json::Null, None) => format!("Removed {at}"),

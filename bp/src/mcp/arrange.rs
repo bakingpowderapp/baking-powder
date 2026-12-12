@@ -446,14 +446,18 @@ fn unracked(document: &Json, steps: &[String]) -> Result<Option<Vec<Edit>>, Stri
         return Err(format!("{at} is the track's only Core, and a MIDI track keeps one"));
     }
     let kind = presets::kind_of(&rack[index]).unwrap_or_default();
-    let below = rack.len() - 1 - index;
-    let (gone, later) = (aimed(project.automation(host), |row| row == index), aimed(project.automation(host), |row| row > index));
+    let (rows, lanes) = (rack.len(), project.automation(host).clone());
     project.remove_row(host, index);
     project.tidy_rack(host);
     if let (true, Host::Track(track)) = (core, host) {
         project.tracks[track].forget_sound();
     }
-    let said = listed([tally(below, "row", " below moved up one"), gone.map(|gone| format!("{gone} on it dropped")), later.map(|later| format!("{later} below renumbered"))], "nothing else moved");
+    let tidied = (project.rack(host).len() + 1 < rows).then(|| if index + 1 == rows { index - 1 } else { rows - 1 });
+    let below = rows - 1 - index - usize::from(tidied.is_some_and(|last| last > index));
+    let (gone, later) = (aimed(&lanes, |row| row == index || Some(row) == tidied), aimed(&lanes, |row| row > index && Some(row) != tidied));
+    let bus = tidied.map(|last| format!("the bus row at {}/{last}, left last with no row below it to split off, removed with it", path::joined(&steps[..steps.len() - 1])));
+    let on = if tidied.is_some() { "on them" } else { "on it" };
+    let said = listed([tally(below, "row", " below moved up one"), bus, gone.map(|gone| format!("{gone} {on} dropped")), later.map(|later| format!("{later} below renumbered"))], "nothing else moved");
     owned(&project, owner, format!("Removed the {kind} row at {at}: {said}"), None).map(|edits| Some(renumbering(edits, &steps[..steps.len() - 1], vec![Shift::Remove(written)])))
 }
 

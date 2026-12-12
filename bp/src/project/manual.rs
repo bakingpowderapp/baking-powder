@@ -63,7 +63,7 @@ fn track() -> Json {
     Track::mixer_document(&blank, &mut fields);
     fields.push("sendLevels", Json::from(format!("{SEND_COUNT} numbers 0 to 1, default 0: post-fader sends A-P")));
     fields.push("rack", rack(&format!("up to {RACK_ROWS} serial rows; a MIDI track's row 0 is a midi row, fixed, and a core follows; a rack without one first takes there its first midi row with no core below it in its bus, or a default; a midi row further down plays the midi row above into the cores below it; audio/group take effects alone")));
-    fields.push("clips", listed("clips in any order", clip()));
+    fields.push("clips", listed("clips written in any order, kept in startBeat order", clip()));
     fields.push("curves", listed("automation curves, one per lane", curve()));
     fields.push("lfos", listed("one LFO per lane; it replaces the lane's curve, while lfoParam curves move it", lfo()));
     fields.into_json()

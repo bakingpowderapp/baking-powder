@@ -19,6 +19,7 @@ const LABELS: [&str; 3] = ["name", "kind", "param"];
 const TRACK_KEYS: [&str; 2] = ["sourceTrack", "follows"];
 const VALUE: &str = "value";
 const RACK: &str = "rack";
+const CLIPS: &str = "clips";
 const LANES: [&str; 2] = ["curves", "lfos"];
 const IMPORTING: &str = "importing ";
 const UPLOADED: &str = "importing upload ";
@@ -397,7 +398,8 @@ pub(super) fn written(host: &mut dyn Host, args: &Json) -> Result<String, String
         host.follow(&shifts);
     }
     let racks = Racks::of(&next);
-    let asked = racks.relaid(&next)?;
+    let clips = Clips::of(&next);
+    let asked = clips.relaid(racks.relaid(&next)?)?;
     host.adopt(stopped.as_ref().unwrap_or(&next))?;
     let kept = host.document();
     let displaced = aim::displaced(stopped.as_ref().unwrap_or(&next), &kept);
@@ -408,12 +410,13 @@ pub(super) fn written(host: &mut dyn Host, args: &Json) -> Result<String, String
     let changes = path::changes(&current, &kept);
     let sent = |at: &[String]| edits.iter().any(|edit| edit.did.is_none() && edit.sent != Json::Null && at.starts_with(&edit.steps));
     let (mut lines, mut arps, mut seen) = (racks.dropped(&next, sent), Vec::new(), Vec::new());
+    lines.extend(clips.dropped(&next, sent));
     let own = |at: &str| {
-        let steps = racks.written(&path::steps(at))?;
+        let steps = clips.written(&racks.written(&path::steps(at))?)?;
         if sounds.as_sent.iter().any(|kept| steps.starts_with(kept)) { path::locate(&next, &steps) } else { said(&edits, &typed, &path::joined(&steps)) }
     };
     for (edit, typed) in edits.iter().zip(&typed) {
-        let Some(steps) = racks.landed(&edit.steps) else {
+        let Some(steps) = racks.landed(&edit.steps).and_then(|steps| clips.landed(&steps)) else {
             continue;
         };
         if seen.contains(&steps) {
@@ -456,7 +459,7 @@ pub(super) fn written(host: &mut dyn Host, args: &Json) -> Result<String, String
     }
     let lines: Vec<String> = lines.iter().enumerate().filter(|(index, line)| !lines[..*index].contains(line) && !explained(line)).map(|(_, line)| line.clone()).collect();
     let mut unheard: Vec<String> = arps.iter().filter(|(_, at)| path::reached(&changes, at)).filter_map(|(chose, at)| unheard(&kept, at, *chose)).collect();
-    unheard.extend(silent(&kept, &changes));
+    unheard.extend(silent(&kept, &changes, &clips));
     unheard.extend(unplayed(&kept, &changes));
     let relanded = racks.relanded(&kept);
     let overlaps = overlapping(&kept, &changes);
@@ -488,6 +491,7 @@ pub(super) fn written(host: &mut dyn Host, args: &Json) -> Result<String, String
     listed(&mut out, STRAYED, &strayed);
     listed(&mut out, "Named as the app names a new track:", &named);
     listed(&mut out, "Rack rows landed elsewhere, so read and write them there:", &relanded);
+    listed(&mut out, "Clips landed elsewhere, so read and write them there:", &clips.relanded());
     listed(&mut out, "Notes:", &played);
     listed(&mut out, "Preset pitch:", &sounds.pitch);
     listed(&mut out, DISPLACED, &displaced.into_iter().map(|(at, why)| format!("{at}: {why}")).collect::<Vec<_>>());
@@ -641,6 +645,79 @@ impl Racks {
             let list = steps.get(rack.owner.len()).filter(|_| steps.starts_with(&rack.owner)).and_then(|key| rack.list(key));
             if let Some(index) = list.zip(steps.get(at).and_then(|index| index.parse().ok())).and_then(|(list, index)| to(list, index)) {
                 steps[at] = index?.to_string();
+            }
+        }
+        Some(steps)
+    }
+}
+
+struct Clips {
+    moved: Vec<(Vec<String>, Vec<Option<usize>>)>,
+}
+
+impl Clips {
+    fn of(document: &Json) -> Clips {
+        let tracks = document.get("tracks").and_then(Json::as_array).map_or(0, |tracks| tracks.len().min(TRACKS));
+        let lists = (0..tracks).map(|track| (vec![String::from("tracks"), track.to_string(), String::from(CLIPS)], arrange::sorted_slots(document, track)));
+        Clips { moved: lists.filter(|(_, landed)| landed.iter().enumerate().any(|(index, at)| *at != Some(index))).collect() }
+    }
+
+    fn relaid<'a>(&self, mut relaid: Cow<'a, Json>) -> Result<Cow<'a, Json>, String> {
+        for (list, landed) in &self.moved {
+            let entries = path::locate(&relaid, list).and_then(Json::as_array).unwrap_or(&[]);
+            let mut kept = vec![Json::Null; landed.iter().flatten().count()];
+            for (entry, at) in entries.iter().zip(landed) {
+                if let Some(slot) = at.and_then(|at| kept.get_mut(at)) {
+                    *slot = entry.clone();
+                }
+            }
+            path::place(relaid.to_mut(), list, Json::Array(kept))?;
+        }
+        Ok(relaid)
+    }
+
+    fn relanded(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        for (list, landed) in &self.moved {
+            let (written, now): (Vec<String>, Vec<String>) = landed.iter().enumerate().filter_map(|(written, at)| at.filter(|at| *at != written).map(|at| (written.to_string(), at.to_string()))).unzip();
+            if !written.is_empty() {
+                let (noun, sit) = if written.len() == 1 { ("clip", "sits") } else { ("clips", "sit") };
+                out.push(format!("{}: {noun} written {} {sit} at {}, a track keeping its clips in startBeat order", path::joined(list), written.join(", "), now.join(", ")));
+            }
+        }
+        out
+    }
+
+    fn dropped(&self, document: &Json, sent: impl Fn(&[String]) -> bool) -> Vec<String> {
+        let mut lines = Vec::new();
+        for (list, landed) in &self.moved {
+            let gone: Vec<String> = landed.iter().enumerate().filter(|(_, at)| at.is_none()).map(|(index, _)| index.to_string()).collect();
+            if gone.is_empty() {
+                continue;
+            }
+            let entries = path::locate(document, list).and_then(Json::as_array).map_or(0, <[Json]>::len);
+            let counts = if sent(list) { format!("{} sent, {} kept; ", counted(entries, "item"), entries - gone.len()) } else { String::new() };
+            let noun = if gone.len() == 1 { "clip" } else { "clips" };
+            lines.push(format!("{}: {counts}dropped {noun} {}, as a clip starts at beat 0 or later, lasts a tick, 1/960 beat, or more and ends by beat {}", path::joined(list), gone.join(" and "), beats(LONGEST_TICKS)));
+        }
+        lines
+    }
+
+    fn landed(&self, steps: &[String]) -> Option<Vec<String>> {
+        self.renumbered(steps, |landed, index| landed.get(index).copied())
+    }
+
+    fn written(&self, steps: &[String]) -> Option<Vec<String>> {
+        self.renumbered(steps, |landed, index| Some(landed.iter().position(|at| *at == Some(index))))
+    }
+
+    fn renumbered(&self, steps: &[String], to: impl Fn(&[Option<usize>], usize) -> Option<Option<usize>>) -> Option<Vec<String>> {
+        let mut steps = steps.to_vec();
+        for (list, landed) in &self.moved {
+            if steps.starts_with(list)
+                && let Some(index) = steps.get(list.len()).and_then(|index| index.parse().ok()).and_then(|index| to(landed, index))
+            {
+                steps[list.len()] = index?.to_string();
             }
         }
         Some(steps)
@@ -982,7 +1059,7 @@ fn sounding(clip: &Clip) -> Vec<Sounded> {
     clip.notes.iter().filter_map(placed).collect()
 }
 
-fn silent(kept: &Json, changes: &[path::Change]) -> Vec<String> {
+fn silent(kept: &Json, changes: &[path::Change], clips: &Clips) -> Vec<String> {
     let pool: Vec<&str> = kept.get("waves").and_then(Json::as_array).unwrap_or(&[]).iter().filter_map(|wave| wave.get("name")).filter_map(Json::as_str).collect();
     let mut out = Vec::new();
     for (track, owner) in kept.get("tracks").and_then(Json::as_array).unwrap_or(&[]).iter().enumerate() {
@@ -1013,7 +1090,7 @@ fn silent(kept: &Json, changes: &[path::Change]) -> Vec<String> {
             }
             let grown: Vec<String> = at.iter().cloned().chain(std::iter::once(String::from("lengthBeats"))).collect();
             let ends = notes.iter().map(|note| begins(note) + note.get("lengthBeats").and_then(Json::as_f64).unwrap_or(0.0)).fold(0.0, f64::max);
-            if let Some(before) = path::before(changes, &grown).and_then(Json::as_f64)
+            if let Some(before) = clips.written(&grown).and_then(|was| path::before(changes, &was)).and_then(Json::as_f64)
                 && before < length
                 && !notes.is_empty()
                 && ends <= before

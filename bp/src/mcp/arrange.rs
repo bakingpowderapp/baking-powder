@@ -1089,10 +1089,19 @@ fn named(places: &[String]) -> String {
 }
 
 fn sorted_slot(document: &Json, track: usize, written: usize) -> Option<usize> {
-    let entries = document.get("tracks")?.as_array()?.get(track)?.get("clips")?.as_array()?;
+    sorted_slots(document, track).get(written).copied().flatten()
+}
+
+pub(super) fn sorted_slots(document: &Json, track: usize) -> Vec<Option<usize>> {
+    let entries = document.get("tracks").and_then(Json::as_array).and_then(|tracks| tracks.get(track)).and_then(|owner| owner.get("clips")).and_then(Json::as_array).unwrap_or(&[]);
     let starts: Vec<Option<i32>> = entries.iter().map(|entry| clip_from_json(entry).map(|clip| clip.start)).collect();
-    let start = (*starts.get(written)?)?;
-    Some(starts.iter().flatten().filter(|other| **other < start).count() + starts[..written].iter().flatten().filter(|other| **other == start).count())
+    let mut order: Vec<usize> = (0..starts.len()).filter(|index| starts[*index].is_some()).collect();
+    order.sort_by_key(|index| starts[*index]);
+    let mut slots = vec![None; starts.len()];
+    for (slot, index) in order.into_iter().enumerate() {
+        slots[index] = Some(slot);
+    }
+    slots
 }
 
 fn shifting(edits: Vec<Edit>, shifts: Vec<Shift>) -> Vec<Edit> {

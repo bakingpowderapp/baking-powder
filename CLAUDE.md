@@ -59,4 +59,4 @@ A multi-platform DAW in Rust. Every rule here is 35 words at most.
 
 ## History
 
-26. Chorus, Flanger and Phaser were trimmed in 26538b4, 0249c85 and 6758deb; every removed control lives in archive d442659. docs/notable-commits.md lists notable commits.
+26. [docs/notable-commits.md](docs/notable-commits.md) lists notable commits, including where to restore controls trimmed from Chorus, Flanger and Phaser.

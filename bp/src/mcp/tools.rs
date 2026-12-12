@@ -151,11 +151,14 @@ fn undone(host: &mut dyn Host, args: &Json) -> Result<String, String> {
 
 fn read(host: &mut dyn Host, args: &Json) -> Result<(String, Option<u64>), String> {
     let steps = path::steps(text_arg(args, "path").unwrap_or(""));
-    let asked = revision_arg(args, "revision")?;
-    if let Some(revision) = revision_arg(args, "since")? {
+    let (asked, after, span) = (revision_arg(args, "revision")?, revision_arg(args, "since")?, beats_arg(args, "fromBeat and untilBeat go together, untilBeat after fromBeat; or leave both out")?);
+    if [asked.is_some(), after.is_some(), span.is_some()].into_iter().filter(|given| *given).count() > 1 {
+        return Err(String::from("revision reads the song as it stood then, since lists what changed after a revision, and fromBeat with untilBeat samples the song as it is now; a read takes one of the three"));
+    }
+    if let Some(revision) = after {
         return since(host, revision, &steps).map(|text| (text, None));
     }
-    if let Some(span) = beats_arg(args, "fromBeat and untilBeat go together, untilBeat after fromBeat; or leave both out")? {
+    if let Some(span) = span {
         return sampled(host, &steps, span).map(|text| (text, None));
     }
     let (mut document, revision) = match asked {

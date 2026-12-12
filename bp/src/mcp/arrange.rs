@@ -1186,7 +1186,7 @@ pub(super) fn flattened(app: &dyn tools::Host, document: &Json, steps: &[String]
             let clips = if was.clips.len() == now.clips.len() { String::new() } else { format!(", {} before", was.clips.len()) };
             let mut did = format!("Flattened {at}: {}{clips}, its arp off, velocity 127 and transposeSemitones 0{above}", printed(&project, index));
             if let Some(lanes) = lanes_said(was.automation.curves.len() - now.automation.curves.len(), was.automation.lfos.len() - now.automation.lfos.len()) {
-                did.push_str(&format!("; {lanes} on {} dropped, the print holding what they did", if fed > 0 { "those rows" } else { "it" }));
+                did.push_str(&format!("; {lanes} on the midi rows printed dropped, the print holding what they did"));
             }
             if let Some(source) = was.follows {
                 did.push_str(&format!("; follows {source} dropped, the print holding the notes it gave"));
@@ -1206,7 +1206,7 @@ pub(super) fn flattened(app: &dyn tools::Host, document: &Json, steps: &[String]
                 did.push_str(&format!("; {lanes} on {at} dropped, the print holding what they did"));
             }
             let followers = project.tracks.iter().filter(|track| track.follows == Some(landed)).count();
-            if let Some(tracks) = tally(followers, "track", &format!(" following tracks/{index} now follow tracks/{landed}, which plays their notes")) {
+            if let Some(tracks) = tally(followers, "track", &format!(" following tracks/{index} now follow tracks/{landed}, which sends the notes they followed")) {
                 did.push_str(&format!("; {tracks}"));
             }
             edits(&project, document, Scope::Whole, marks, marks, &did).map(|edits| shifting(edits, vec![Shift::Insert(landed)]))

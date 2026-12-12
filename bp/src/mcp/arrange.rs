@@ -481,7 +481,7 @@ fn moved_track(document: &Json, index: &str, to: usize) -> Result<Vec<Edit>, Str
         return edits(&project, document, Scope::Whole, marks, marks, &format!("{} already sits at tracks/{at}: nothing moved", name.trim_start()));
     }
     let before = others.get(to).copied().unwrap_or(count);
-    let (group, was_inside) = (project.tracks[at].group, project.tracks[at].inside);
+    let group = project.tracks[at].group;
     let under = to.checked_sub(1).map(|above| &project.tracks[others[above]]).is_some_and(|above| above.group || above.inside);
     if group && under && project.tracks.get(before).is_some_and(|below| below.inside) {
         return Err(among(to));
@@ -490,6 +490,8 @@ fn moved_track(document: &Json, index: &str, to: usize) -> Result<Vec<Edit>, Str
     let mut order = others.clone();
     order.splice(to..to, moving.iter().copied());
     let renumbered = sources(&project).into_iter().filter(|source| order.get(*source) != Some(source)).count();
+    let passed = order.iter().enumerate().filter(|&(new, &old)| new != old && !moving.contains(&old)).count();
+    let left = project.group_of(at).and_then(|group| order.iter().position(|&old| old == group));
     let members: Vec<bool> = moving.iter().map(|&track| project.group_of(track).is_some_and(|group| moving.contains(&group))).collect();
     let above = moving.iter().filter(|&&track| track < before).count();
     let sunk = moving[..above].iter().enumerate().map(|(sunk, &track)| Shift::Move(track - sunk, before - 1));
@@ -505,13 +507,17 @@ fn moved_track(document: &Json, index: &str, to: usize) -> Result<Vec<Edit>, Str
             track.inside = member || inside;
         }
     }
-    let grouping = match (was_inside, inside) {
-        _ if group => None,
-        (false, true) => Some(String::from("joined the group it landed in")),
-        (true, false) => Some(String::from("left its group")),
-        _ => None,
+    let named = |group: usize| format!("the group {} at tracks/{group}", project.tracks[group].name);
+    let grouping = match (left, project.group_of(to)) {
+        (left, joined) if group || left == joined => None,
+        (None, Some(joined)) => Some(format!("joined {}", named(joined))),
+        (Some(left), None) => Some(format!("left {}", named(left))),
+        (Some(left), Some(joined)) => Some(format!("left {} and joined {}", named(left), named(joined))),
+        (None, None) => None,
     };
-    let said = listed([tally(moving.len() - 1, "member", " with it"), grouping, tally(renumbered, "track reference", " renumbered, sourceTrack and follows")], "nothing else changed");
+    let by = if moving.len() == 1 { String::from("one") } else { moving.len().to_string() };
+    let shifted = tally(passed, "track", &format!(" between moved {} {by}", if to < at { "down" } else { "up" }));
+    let said = listed([tally(moving.len() - 1, "member", " with it"), shifted, grouping, tally(renumbered, "track reference", " renumbered, sourceTrack and follows")], "nothing else changed");
     edits(&project, document, Scope::Whole, marks, marks, &format!("Moved{name} from tracks/{at} to tracks/{to}: {said}")).map(|edits| shifting(edits, shifts))
 }
 

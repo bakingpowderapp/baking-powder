@@ -365,6 +365,9 @@ pub(super) fn written(host: &mut dyn Host, args: &Json) -> Result<String, String
     if let Some(crowded) = arrange::crowded(&next).filter(|_| arrange::crowded(&current).is_none()) {
         return Err(format!("Nothing written: {crowded}"));
     }
+    if let Some(over) = overfull(&next).filter(|_| overfull(&current).is_none()) {
+        return Err(format!("Nothing written: {over}"));
+    }
     let elsewhere = match &stale {
         Some((revision, then, moved)) => {
             let mut reached: Vec<Vec<String>> = edits.iter().map(|edit| edit.steps.clone()).collect();
@@ -853,6 +856,15 @@ fn astray(key: &str, lane: &Json, why: Laned) -> String {
         Laned::Unread => String::from("none of its nodes reads; each takes a beat or bar and a value"),
         Laned::Doubled => format!("a second {} on its lane; the lane keeps its first", if lfo { "LFO" } else { "curve" }),
         Laned::Waved | Laned::At(_) => String::from("a curve on a lane whose LFO plays instead"),
+    }
+}
+
+fn overfull(document: &Json) -> Option<String> {
+    let count = |key: &str| document.get(key).and_then(Json::as_array).map_or(0, <[Json]>::len);
+    match (count("tracks"), count("returns")) {
+        (tracks, _) if tracks > TRACKS => Some(format!("tracks would hold {tracks}, and a song holds {TRACKS} at most")),
+        (_, returns) if returns > SEND_COUNT => Some(format!("returns would hold {returns}, and a song holds {SEND_COUNT}, one for each send A-P")),
+        _ => None,
     }
 }
 

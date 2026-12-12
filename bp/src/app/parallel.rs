@@ -9,6 +9,11 @@ use std::ops::Range;
 const TV_ROWS: i32 = face::READOUT_ROWS;
 const CHAIN_ROWS: usize = (face::ROWS - TV_ROWS - 1) as usize;
 
+fn band_copies(rows: &[Copied]) -> Vec<&Copied> {
+    let copies: Vec<Row> = rows.iter().map(|copied| copied.row).collect();
+    tops(&copies).into_iter().filter(|&at| copies[at].chainable()).map(|at| &rows[at]).collect()
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Column {
     Rack,
@@ -190,7 +195,7 @@ impl App {
         match column {
             Column::Rack => self.offer(),
             Column::Band(_) => {
-                let paste = matches!(&self.clipboard, Clipboard::Rows { rows, .. } if !rows.is_empty() && rows.iter().all(|copied| copied.row.chainable()));
+                let paste = matches!(&self.clipboard, Clipboard::Rows { rows, .. } if !band_copies(rows).is_empty());
                 Offer { cores: self.project.cores(self.host()), paste, chained: true }
             }
         }
@@ -405,7 +410,7 @@ impl App {
     }
 
     fn land_in_column(&mut self, target: Column, row: usize, (place, at): (usize, usize)) {
-        let host = self.host();
+        let (host, head) = (self.host(), self.open_head());
         let moved = match target {
             Column::Rack if self.lone() => {
                 if self.crowds(1, 0) {
@@ -423,13 +428,33 @@ impl App {
             },
         };
         self.rows_moved(host, &moved);
-        let Some(landed) = moved.get(row).copied().flatten() else {
+        if let Some(landed) = moved.get(row).copied().flatten() {
+            self.unpick_rows();
+            self.sync_bands();
+            let (rack, rows) = self.column_parts(target);
+            rack.pick(rows, vec![landed]);
+        }
+        self.keep_panel(head, &moved);
+    }
+
+    pub(super) fn open_head(&self) -> Option<usize> {
+        let (host, row) = self.shown()?;
+        chained(self.project.rack(host), row).map(|(head, _)| head)
+    }
+
+    pub(super) fn keep_panel(&mut self, head: Option<usize>, moved: &[Option<usize>]) {
+        let Some(head) = head.and_then(|head| moved.get(head).copied().flatten()) else {
             return;
         };
-        self.unpick_rows();
-        self.sync_bands();
-        let (rack, rows) = self.column_parts(target);
-        rack.pick(rows, vec![landed]);
+        match self.open.and_then(|open| chained(self.project.rack(self.host()), open)) {
+            Some((at, band)) if at == head => self.parallel.tv.band = Some(band),
+            _ => self.reopen_head(head),
+        }
+    }
+
+    fn reopen_head(&mut self, head: usize) {
+        self.open = Some(head);
+        self.rack_action(Action::Open(head));
     }
 
     fn land_band(&mut self, head: usize, band: usize, rows: Vec<Row>) -> Vec<usize> {
@@ -451,7 +476,7 @@ impl App {
         let Some((host, head)) = self.parallel_focus() else {
             return false;
         };
-        let kept: Vec<&Copied> = rows.iter().filter(|copied| copied.row.chainable()).collect();
+        let kept = band_copies(rows);
         let here = song == self.disk.song;
         let signalled: Vec<Row> = kept.iter().map(|copied| if here { self.project.signalled_on(host, copied.row) } else { copied.row.renumbered(|_| None) }).collect();
         let pasted = self.land_band(head, band, signalled);
@@ -576,10 +601,7 @@ impl App {
         let gone = self.parallel.tv.take_gone();
         self.shed(host, head, was, gone);
         if self.parallel_focus() != Some((host, head)) {
-            let band = self.parallel.tv.band;
-            self.rack_action(Action::Open(head));
-            self.parallel.tv.band = band;
-            self.follow_bands();
+            self.reopen_head(head);
         }
     }
 

@@ -195,7 +195,13 @@ impl App {
                 self.roll.paste(&mut self.project.tracks[track].clips[index], &notes)
             }
             Clipboard::Setting(setting) => self.core_shown() && self.paste_setting(&setting),
-            Clipboard::Rows { rows, song, .. } => self.core_shown() && self.paste_rows(&rows, song),
+            Clipboard::Rows { rows, song, .. } => {
+                self.core_shown()
+                    && match self.picking() {
+                        Some(Column::Band(band)) => self.paste_band(band, &rows, song),
+                        Some(Column::Rack) | None => self.paste_rows(&rows, song),
+                    }
+            }
             Clipboard::Region(passages) => self.paste_region(passages),
             Clipboard::Clips(pieces) => {
                 let Some((top, at)) = self.selection.paste_point.filter(|(track, _)| *track < self.project.tracks.len()).or_else(|| self.landing(self.selection.track).map(|top| (top, self.play_from))) else {

@@ -1,7 +1,6 @@
 use super::*;
 use super::automation::Armed;
 use super::edit::{Clipboard, Copied, Setting};
-use crate::project::chained;
 
 const MATCH_ALL: &str = "MATCH ALL";
 const RACK: &str = "RACK";
@@ -93,25 +92,24 @@ impl App {
                 if from.min(to) == 0 && rack[0].is_midi() {
                     return;
                 }
+                let head = self.open_head();
                 let moved = self.project.move_row(host, from, to);
                 self.rows_moved(host, &moved);
+                self.keep_panel(head, &moved);
             }
             Action::Remove(index) => {
                 if (rack[index].is_core() && cores <= 1 && allowed == Cores::Required) || (index == 0 && rack[index].is_midi()) {
                     return;
                 }
                 let removed_core = rack[index].is_core();
-                let head = chained(rack, index).filter(|_| self.open == Some(index)).map(|(head, _)| head);
+                let head = self.open_head();
                 let moved = self.project.remove_row(host, index);
                 self.project.tidy_rack(host);
                 if removed_core && let Some(track) = host.track() {
                     self.project.tracks[track].forget_sound();
                 }
                 self.rows_removed(host, &moved);
-                if let Some(head) = head.and_then(|head| moved.get(head).copied().flatten()) {
-                    self.open = Some(head);
-                    self.follow_bands();
-                }
+                self.keep_panel(head, &moved);
             }
             Action::RemovePicked => {
                 self.delete_picked_rows();

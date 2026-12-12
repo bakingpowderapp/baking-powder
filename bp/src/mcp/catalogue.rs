@@ -48,7 +48,7 @@ struct Tool {
 
 const PATH: Arg = Arg { name: "path", shape: Shape::Text, about: "Zero-based document path, e.g. tracks/2/clips/0. Omit for the whole project.", required: false };
 const NOTES: Arg = Arg { name: "notes", shape: Shape::Flag, about: "Expand notes; otherwise return folded references.", required: false };
-const OUTLINE: Arg = Arg { name: "outline", shape: Shape::Flag, about: "Also fold clips, racks, curves, LFOs and palette; notes true keeps clips and notes.", required: false };
+const OUTLINE: Arg = Arg { name: "outline", shape: Shape::Flag, about: "Also fold clips, racks, curves, LFOs and palette beneath path; notes true keeps clips and notes.", required: false };
 const SINCE: Arg = Arg { name: "since", shape: Shape::Whole, about: "Return changes since this revision, optionally under path; the reply's now is the current revision.", required: false };
 const READ_REVISION: Arg = Arg { name: "revision", shape: Shape::Whole, about: "Read path as it stood at this revision, among the last 32 kept; write the value back to restore it.", required: false };
 const READ_FROM: Arg = Arg { name: "fromBeat", shape: Shape::Number, about: "With untilBeat, sample the knob, gain or send at path across these beats: curves and LFOs combined.", required: false };
@@ -139,7 +139,7 @@ const DIFFERENCE: Arg = Arg { name: "difference", shape: Shape::Text, about: "Wi
 const CEILING: Arg = Arg { name: "ceilingDb", shape: Shape::Number, about: "The true peak the master may reach before its clamp, -60 to 0 dB; default 0, full scale; -1 before uploading a song.", required: false };
 
 const TOOLS: &[Tool] = &[
-    Tool { name: "read", about: "Read project state, selection and transport; whole reads include revision, path reads give it after the value, and projectPath and projectName tell which file is open. Notes fold unless requested or path enters clips; default large reads auto-outline. Absent keys report defaults. fromBeat and untilBeat sample a modulated key.", args: &[PATH, NOTES, OUTLINE, SINCE, READ_REVISION, READ_FROM, READ_UNTIL], effect: Effect::Reads },
+    Tool { name: "read", about: "Read project state, selection and transport; whole reads include revision, path reads give it after the value, and projectPath and projectName tell which file is open. Notes fold unless requested or path enters clips; default large reads auto-outline; folding stays beneath path, so a folded line's path reads it whole. Absent keys report defaults. fromBeat and untilBeat sample a modulated key.", args: &[PATH, NOTES, OUTLINE, SINCE, READ_REVISION, READ_FROM, READ_UNTIL], effect: Effect::Reads },
     Tool { name: "write", about: "Replace JSON or apply an operation as one undo step. For presets, wave paths and uploads, and note patterns, see manual path guide.", args: &[VALUE, WRITE_PATH, EDITS, SCALE, TRANSPOSE, FIT, INSERT, REMOVE, COPY, CUT, JOIN, DUPLICATE, MOVE, MATCH, FLATTEN, QUANTIZE, DOUBLE, HALVE, REVERSE, CHORDS, WRITE_FROM, WRITE_UNTIL, WRITE_TO, COPIES, ABOVE, BELOW, PICKED, UNCHANGED, PREVIEW, WRITE_DETAILS], effect: Effect::Edits },
     Tool { name: "manual", about: "Key types, ranges and defaults; narrow with path, row or find. Large sections fold.", args: &[MANUAL_PATH, ROW, SIFT], effect: Effect::Reads },
     Tool { name: "play", about: "Start playback from beat or the start mark, restarting if playing; untilBeat sets a repeating loop.", args: &[BEAT, UNTIL], effect: Effect::Edits },

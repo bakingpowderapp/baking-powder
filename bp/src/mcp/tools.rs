@@ -176,26 +176,23 @@ fn read(host: &mut dyn Host, args: &Json) -> Result<(String, Option<u64>), Strin
     }
     let outline = flag_arg(args, "outline");
     let notes = flag_arg(args, "notes") || steps.iter().any(|step| step == "clips");
-    if outline || !notes {
-        path::fold(&mut document, "", None, !notes, outline);
-    }
     let beside = (!steps.is_empty()).then_some(revision);
-    if let Some(written) = path::locate(&document, &steps).map(Json::write) {
+    let at = path::joined(&steps);
+    if path::locate(&document, &steps).is_some() {
+        let mut found = taken(document, &steps);
+        if outline || !notes {
+            path::fold(&mut found, &at, None, !notes, outline);
+        }
+        let written = found.write();
         if outline || notes || written.len() <= MOST_REPLY_BYTES {
             return Ok((written, beside));
         }
-        path::fold(&mut document, "", None, true, true);
-        let outlined = match path::locate(&document, &steps).cloned() {
-            Some(Json::Object(mut fields)) => {
-                fields.insert(0, (String::from("outlined"), Json::String(format!("{} bytes whole, past the {MOST_REPLY_BYTES} a reply holds; read a folded line's path for it whole", written.len()))));
-                Json::Object(fields).write()
-            }
-            Some(other) => other.write(),
-            None => written,
-        };
-        return Ok((outlined, beside));
+        path::fold(&mut found, &at, None, true, true);
+        if let Json::Object(fields) = &mut found {
+            fields.insert(0, (String::from("outlined"), Json::String(format!("{} bytes whole, past the {MOST_REPLY_BYTES} a reply holds; read a folded line's path for it whole", written.len()))));
+        }
+        return Ok((found.write(), beside));
     }
-    let at = path::joined(&steps);
     let manual = host.manual();
     let line = path::manual_for(&manual, &document, &steps).ok_or_else(|| path::missing(&document, &steps))?;
     let mut fields = vec![("path", Json::String(at.clone())), ("stored", Json::Bool(false)), ("revision", Json::Number(revision as f64))];
@@ -209,6 +206,14 @@ fn read(host: &mut dyn Host, args: &Json) -> Result<(String, Option<u64>), Strin
         _ => fields.push(("about", Json::String(format!("not written; manual at {at} gives its shape")))),
     }
     Ok((object(fields).write(), None))
+}
+
+fn taken(json: Json, steps: &[String]) -> Json {
+    steps.iter().fold(json, |here, step| match here {
+        Json::Object(fields) => fields.into_iter().find(|(key, _)| key == step).map_or(Json::Null, |(_, value)| value),
+        Json::Array(items) => step.parse::<usize>().ok().and_then(|index| items.into_iter().nth(index)).unwrap_or(Json::Null),
+        _ => Json::Null,
+    })
 }
 
 fn default_in(line: &str) -> Option<Json> {

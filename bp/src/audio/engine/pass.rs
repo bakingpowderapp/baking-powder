@@ -29,6 +29,8 @@ pub(super) struct Pass<'a> {
 
 const REST_CURVE: [f32; sdk::spectrum::CURVE] = [0.0; sdk::spectrum::CURVE];
 
+static HUSH: [f32; 256] = [0.0; 256];
+
 struct Group {
     bands: [Range<usize>; CHAINS],
     end: usize,
@@ -71,10 +73,23 @@ fn run_band(rows: &Rows, band: Range<usize>, sample_rate: f64, l: &mut [f32], r:
     latency
 }
 
-fn rest(pass: &Pass, position: usize) {
+fn rest(pass: &Pass, rows: &Rows, position: usize, n: usize) {
     let gauges = pass.meters.gauges(pass.host);
     gauges.rows[position].store(pack_gauge(0.0, f32::NEG_INFINITY), Ordering::Relaxed);
     gauges.strips[position].store(0, Ordering::Relaxed);
+    let Some(tap) = tap_for(pass.meters, &pass.d.targets, pass.host.insert(position)) else {
+        return;
+    };
+    for start in (0..n).step_by(HUSH.len()) {
+        let hush = &HUSH[..HUSH.len().min(n - start)];
+        tap.write(hush, hush);
+    }
+    if let Some(row) = grab(&rows[position])
+        && let Some(Insert::Effect { unit, .. }) = row.as_ref()
+        && unit.curve().is_some()
+    {
+        tap.write_curve(&REST_CURVE);
+    }
 }
 
 fn run_group(pass: &Pass, rows: &Rows, head: &mut Insert, position: usize, group: &Group, l: &mut [f32], r: &mut [f32], stamped: bool, upstream: usize, lead: &mut dyn FnMut(usize, &mut [f32], &mut [f32]) -> (usize, usize)) -> u64 {
@@ -88,7 +103,7 @@ fn run_group(pass: &Pass, rows: &Rows, head: &mut Insert, position: usize, group
     let mut chain = |band: usize, l: &mut [f32], r: &mut [f32]| run_band(rows, group.bands[band].clone(), pass.d.clock.sample_rate, l, r, &mut play);
     apply(pass, head, position, l, r, stamped, upstream, Some(&mut chain));
     for at in group.rows().filter(|at| ran & (1 << at) == 0) {
-        rest(pass, at);
+        rest(pass, rows, at, l.len());
     }
     ran
 }

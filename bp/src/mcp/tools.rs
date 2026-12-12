@@ -196,6 +196,9 @@ fn read(host: &mut dyn Host, args: &Json) -> Result<(String, Option<u64>), Strin
         }
         return Ok((found.write(), beside));
     }
+    if past_list(&document, &steps) {
+        return Err(path::missing(&document, &steps));
+    }
     let manual = host.manual();
     let line = path::manual_for(&manual, &document, &steps).ok_or_else(|| path::missing(&document, &steps))?;
     let mut fields = vec![("path", Json::String(at.clone())), ("stored", Json::Bool(false)), ("revision", Json::Number(revision as f64))];
@@ -209,6 +212,17 @@ fn read(host: &mut dyn Host, args: &Json) -> Result<(String, Option<u64>), Strin
         _ => fields.push(("about", Json::String(format!("not written; manual at {at} gives its shape")))),
     }
     Ok((object(fields).write(), None))
+}
+
+fn past_list(document: &Json, steps: &[String]) -> bool {
+    let mut here = document;
+    for step in steps {
+        match path::locate(here, std::slice::from_ref(step)) {
+            Some(next) => here = next,
+            None => return matches!(here, Json::Array(_)),
+        }
+    }
+    false
 }
 
 fn taken(json: Json, steps: &[String]) -> Json {

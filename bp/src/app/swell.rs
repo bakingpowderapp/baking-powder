@@ -116,6 +116,23 @@ impl App {
             None => format!("no swell, since nothing rang above -60 dB after beat {}", beats(end)),
         };
         let placed = swell.as_ref().map(|(clip, _)| clip.start);
+        let mixed = mix_lanes(&original.automation);
+        let dropped = [(original.automation.curves.len() - mixed.curves.len(), "curve"), (original.automation.lfos.len() - mixed.lfos.len(), "LFO lane")].into_iter().filter(|(count, _)| *count > 0).map(|(count, noun)| mcp::counted(count, noun)).collect::<Vec<_>>();
+        let mut kept = match original.clips.len() - 1 {
+            0 => String::new(),
+            others if original.rack.is_empty() => format!(", its other {} kept", mcp::counted(others, "clip")),
+            others => format!(", its other {} kept, playing without that rack now", mcp::counted(others, "clip")),
+        };
+        if !dropped.is_empty() {
+            kept.push_str(&format!("; {} on the track dropped, its gain and send lanes kept", dropped.join(" and ")));
+        }
+        if let Some(source) = original.follows {
+            kept.push_str(&format!("; its follows {source} dropped"));
+        }
+        let followers: Vec<String> = self.project.tracks.iter().enumerate().filter(|(_, follower)| follower.follows == Some(track)).map(|(follower, owner)| format!("tracks/{follower} {}", owner.name)).collect();
+        if !followers.is_empty() {
+            kept.push_str(&format!("; {}, following it, {} no notes from it now", followers.join(", "), if followers.len() == 1 { "gets" } else { "get" }));
+        }
         let mut clips = original.clips;
         clips.remove(index);
         clips.extend(swell.map(|(clip, _)| clip));
@@ -132,6 +149,6 @@ impl App {
             self.notice = Some(Notice { band: SWELL, name: name.clone(), reason: SILENT });
         }
         self.finish_edit();
-        self.agent.rendered(Ok(format!("Swelled tracks/{track} {name}: its clip from beat {} to {} rendered through the track and removed, leaving {story}; the track is audio now, its rack baked in and cleared, its other clips kept", beats(start), beats(end))));
+        self.agent.rendered(Ok(format!("Swelled tracks/{track} {name}: its clip from beat {} to {} rendered through the track and removed, leaving {story}; the track is audio now, its rack baked into the swell and cleared{kept}", beats(start), beats(end))));
     }
 }

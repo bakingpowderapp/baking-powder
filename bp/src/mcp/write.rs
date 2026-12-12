@@ -1,5 +1,5 @@
 use super::tools::{Host, flag_arg, revision_arg, text_arg};
-use super::{arrange, counted, harmony, library, notes, path, presets};
+use super::{aim, arrange, counted, harmony, library, notes, path, presets};
 use crate::arp::Arp;
 use sdk::json::{Json, tidy};
 use crate::project::codec::{clip_from_json, fade_to_json, fades_from_json};
@@ -14,6 +14,7 @@ const MOST_PREVIEWED: usize = 40;
 const MOST_PLAYED: usize = 8;
 const MOST_STRAYED: usize = 12;
 const STRAYED: &str = "Paths and track numbers read in the numbering earlier edits left:";
+const DISPLACED: &str = "Dropped, one curve or LFO per lane:";
 const LABELS: [&str; 3] = ["name", "kind", "param"];
 const TRACK_KEYS: [&str; 2] = ["sourceTrack", "follows"];
 const VALUE: &str = "value";
@@ -383,7 +384,11 @@ pub(super) fn written(host: &mut dyn Host, args: &Json) -> Result<String, String
     };
     if preview {
         let revision = host.revisions().mark(&current);
-        return Ok(previewed(revision, elsewhere, &edits, &current, &settled(&current, stopped.as_ref().unwrap_or(&next)), &strayed));
+        let (asked, after) = (stopped.as_ref().unwrap_or(&next), settled(&current, stopped.as_ref().unwrap_or(&next)));
+        let displaced: Vec<String> = aim::displaced(asked, &after).into_iter().map(|(at, why)| format!("{at}: {why}")).collect();
+        let mut out = previewed(revision, elsewhere, &edits, &current, &after, &strayed);
+        listed(&mut out, DISPLACED, &displaced);
+        return Ok(out);
     }
     let imports = imported(host, &mut next, stopped.as_mut(), &waves)?;
     if let Some(shifts) = shifts.filter(|shifts| !shifts.is_empty()) {
@@ -391,6 +396,8 @@ pub(super) fn written(host: &mut dyn Host, args: &Json) -> Result<String, String
     }
     host.adopt(stopped.as_ref().unwrap_or(&next))?;
     let kept = host.document();
+    let displaced = aim::displaced(stopped.as_ref().unwrap_or(&next), &kept);
+    let explained = |line: &String| displaced.iter().any(|(at, _)| line.strip_prefix(at.as_str()).is_some_and(|rest| rest.starts_with([' ', ':', '/'])));
     let details = flag_arg(args, "details");
     let mut out = if details || (count == 1 && edits[0].did.is_none()) { told(&edits, &next, &kept) } else { format!("Applied {}", counted(count, "edit")) };
     let changes = path::changes(&current, &kept);
@@ -435,7 +442,7 @@ pub(super) fn written(host: &mut dyn Host, args: &Json) -> Result<String, String
             path::differences(meant, path::locate(&kept, at), path::manual_at(&manual, &kept, at).flatten(), &path::joined(at), &own, &mut lines);
         }
     }
-    let lines: Vec<String> = lines.iter().enumerate().filter(|(index, line)| !lines[..*index].contains(line)).map(|(_, line)| line.clone()).collect();
+    let lines: Vec<String> = lines.iter().enumerate().filter(|(index, line)| !lines[..*index].contains(line) && !explained(line)).map(|(_, line)| line.clone()).collect();
     let mut unheard: Vec<String> = arps.iter().filter(|(_, at)| path::reached(&changes, at)).filter_map(|(chose, at)| unheard(&kept, at, *chose)).collect();
     unheard.extend(silent(&kept, &changes));
     let overlaps = overlapping(&kept, &changes);
@@ -468,6 +475,7 @@ pub(super) fn written(host: &mut dyn Host, args: &Json) -> Result<String, String
     listed(&mut out, "Named as the app names a new track:", &named);
     listed(&mut out, "Notes:", &played);
     listed(&mut out, "Preset pitch:", &sounds.pitch);
+    listed(&mut out, DISPLACED, &displaced.into_iter().map(|(at, why)| format!("{at}: {why}")).collect::<Vec<_>>());
     listed(&mut out, "Kept differently, so read it back:", &lines);
     listed(&mut out, "Kept, but not heard:", &unheard);
     listed(&mut out, "Kept, overlapping on one track:", &overlaps);

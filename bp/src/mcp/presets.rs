@@ -1,5 +1,5 @@
 use super::{arrange, counted, path};
-use crate::project::{Denial, Host, LaneLfo, Landed, Plan, Preset, Project, RACK_ROWS, Row, SEND_COUNT, one_per_aim, settled_index};
+use crate::project::{Aim, Automation, Denial, Host, LaneLfo, Landed, Plan, Preset, Project, RACK_ROWS, Row, SEND_COUNT, one_per_aim, settled_index};
 use sdk::json::Json;
 
 type Fields = Vec<(String, Json)>;
@@ -371,7 +371,7 @@ fn sound(project: &mut Project, scratch: &Json, site: &Site) -> Result<Landing, 
     let Some(preset @ Preset::Rack(_)) = Preset::from_json(&site.document()) else {
         return Err(format!("{} would not read as a sound", site.file));
     };
-    let (kept, moved) = if site.written(RACK) { (false, (0..project.tracks[track].rack.len()).map(Some).collect()) } else { landed_sound(project, site, track, preset)? };
+    let (kept, moved, gone) = if site.written(RACK) { (false, (0..project.tracks[track].rack.len()).map(Some).collect(), Automation::NONE) } else { landed_sound(project, site, track, preset)? };
     let landed: Vec<usize> = moved.iter().copied().flatten().collect();
     let owner = &project.tracks[track];
     let rows: Vec<String> = kept.then_some(0).iter().chain(&landed).filter_map(|&row| kind_of(&owner.rack[row])).collect();
@@ -380,6 +380,10 @@ fn sound(project: &mut Project, scratch: &Json, site: &Site) -> Result<Landing, 
     let mut line = format!("{}: {}, {}, {}", path::joined(&site.at), site.file, counted(rows.len(), "row"), rows.join(", "));
     if lanes > 0 {
         line.push_str(&format!(", {}", counted(lanes, "LFO lane")));
+    }
+    let old: Vec<String> = [(gone.curves.len(), "curve"), (gone.lfos.len(), "LFO lane")].into_iter().filter(|(count, _)| *count > 0).map(|(count, noun)| counted(count, noun)).collect();
+    if !old.is_empty() {
+        line.push_str(&format!("; {} on the old rows dropped", old.join(" and ")));
     }
     let beside: Vec<&str> = SOUND_KEYS.into_iter().filter(|key| site.written(key) && (*key == RACK || list(key) > 0)).collect();
     if !beside.is_empty() {
@@ -400,18 +404,31 @@ pub(super) fn kind_of(row: &Row) -> Option<String> {
     row.to_json().get("kind").and_then(Json::as_str).map(String::from)
 }
 
+fn waved_keys(project: &Project, host: Host, row: usize) -> Vec<&'static str> {
+    let target = project.rack(host)[row];
+    let key = |aim: &Aim| match aim {
+        Aim::Knob { band, name, .. } => target.knobs().iter().find(|knob| knob.band == band && knob.name == name).map(|knob| knob.path.as_str()),
+        _ => Some(target.mix_key()),
+    };
+    project.automation(host).waves().iter().filter(|lfo| lfo.aim.row() == Some(row)).filter_map(|lfo| key(&lfo.aim)).collect()
+}
+
 fn on_row(lanes: Option<&Json>, row: usize) -> usize {
     lanes.and_then(Json::as_array).unwrap_or(&[]).iter().filter(|lane| lane.get("row").and_then(|at| at.as_index(RACK_ROWS)) == Some(row)).count()
 }
 
-fn landed_sound(project: &mut Project, site: &Site, track: usize, preset: Preset) -> Result<(bool, Vec<Option<usize>>), String> {
+fn landed_sound(project: &mut Project, site: &Site, track: usize, preset: Preset) -> Result<(bool, Vec<Option<usize>>, Automation), String> {
     let host = Host::Track(track);
     let plan = project.plan(host, &preset, None, false).map_err(|why| site.refused(why))?;
     let kept = site.replacing && plan == Plan::Replaces && project.tracks[track].rack.first().is_some_and(Row::is_midi) && !preset.rows().iter().any(|row| row.is_midi());
+    let mut gone = if plan == Plan::Replaces { project.automation(host).clone() } else { Automation::NONE };
+    gone.move_rows(|row| (row >= usize::from(kept)).then_some(row));
+    gone.curves.retain(|curve| curve.aim.row().is_some());
+    gone.lfos.retain(|lfo| lfo.aim.row().is_some());
     let (Landed::Sound(rows) | Landed::Joined(rows)) = project.land(host, preset, plan, None, site.named()) else {
         return Err(format!("{} would not read as a sound", site.file));
     };
-    Ok((kept, rows))
+    Ok((kept, rows, gone))
 }
 
 fn row(project: &mut Project, scratch: &Json, site: &Site, appended: bool, nested: bool) -> Result<Landing, String> {
@@ -467,12 +484,16 @@ fn row(project: &mut Project, scratch: &Json, site: &Site, appended: bool, neste
     };
     if swapped.is_some() {
         let (lanes, held) = (project.automation(host), |key: &str| path::locate(scratch, &[&at[..], &[String::from(key)]].concat()));
+        let waved = waved_keys(project, host, row);
+        let under = held("curves").and_then(Json::as_array).unwrap_or(&[]).iter().filter(|curve| curve.get("row").and_then(|at| at.as_index(RACK_ROWS)) == Some(index) && curve.get("lfoParam").is_none() && curve.get("param").and_then(Json::as_str).is_some_and(|param| waved.contains(&param))).count();
+        let curves = on_row(held("curves"), index).saturating_sub(lanes.curves.iter().filter(|curve| curve.aim.row() == Some(row)).count());
         let lost = [
-            (if nested { on_row(held("lfos"), index).saturating_sub(stayed) } else { 0 }, "LFO lane"),
-            (on_row(held("curves"), index).saturating_sub(lanes.curves.iter().filter(|curve| curve.aim.row() == Some(row)).count()), "curve"),
+            (if nested { on_row(held("lfos"), index).saturating_sub(stayed) } else { 0 }, "LFO lane", "no such knob"),
+            (curves.saturating_sub(under), "curve", "no such knob"),
+            (under.min(curves), "curve", "an LFO plays its key"),
         ];
-        for (lost, noun) in lost.into_iter().filter(|(lost, _)| *lost > 0) {
-            line.push_str(&format!("; {} dropped, no such knob", counted(lost, noun)));
+        for (lost, noun, why) in lost.into_iter().filter(|(lost, ..)| *lost > 0) {
+            line.push_str(&format!("; {} dropped, {why}", counted(lost, noun)));
         }
     }
     at.extend([String::from(RACK), row.to_string()]);

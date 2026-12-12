@@ -212,6 +212,6 @@ fn return_object() -> Json {
 fn return_fields(fields: &mut Fields, about: &str) {
     Return::document(&Return::DEFAULT, fields);
     fields.push("rack", rack(about));
-    fields.push("curves", listed("automation curves on the rack's rows", curve()));
-    fields.push("lfos", listed("LFO lanes on the rack's rows", lfo()));
+    fields.push("curves", listed("automation curves on the rack's rows and gain, one per lane", curve()));
+    fields.push("lfos", listed("LFO lanes on the rack's rows and gain, one per lane; it replaces the lane's curve, while lfoParam curves move it", lfo()));
 }

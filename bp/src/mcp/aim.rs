@@ -1,7 +1,8 @@
 use crate::project::codec::{TRACK_GAIN, Units, curve_to_json, fader_position, inside_of, lfo_to_json};
 use crate::flatten::Sent;
-use crate::project::{Aim, Curve, Host, Project, RACK_ROWS, Row, SEND_COUNT, beats};
+use crate::project::{Aim, Curve, Host, LfoField, Project, RACK_ROWS, Row, SEND_COUNT, beats};
 use sdk::json::{Json, tidy};
+use sdk::schema::items;
 
 const SAMPLED: &str = "path is a knob, gain or send: tracks/T/rack/R/key, returns/N/rack/R/key or master/rack/R/key, a gain, or sendLevels/S";
 
@@ -80,6 +81,71 @@ pub(super) fn sources(document: &Json, steps: &[String], (from, until): (f64, f6
         _ => Vec::new(),
     };
     Ok([("sources", lanes), ("inside", inside)].into_iter().filter(|(_, list)| !list.is_empty()).map(|(key, list)| (key, Json::Array(list))).collect())
+}
+
+pub(super) fn displaced(written: &Json, kept: &Json) -> Vec<(String, String)> {
+    let listed = ["tracks", "returns"].into_iter().flat_map(|list| items(Some(written), list).iter().enumerate().map(move |(index, owner)| (format!("{list}/{index}"), owner)));
+    let owners = listed.chain(written.get("master").map(|master| (String::from("master"), master)));
+    owners.flat_map(|(at, owner)| crowded(&at, owner, super::path::locate(kept, &super::path::steps(&at)))).collect()
+}
+
+fn crowded(at: &str, owner: &Json, kept: Option<&Json>) -> Vec<(String, String)> {
+    let (curves, lfos) = (items(Some(owner), "curves"), items(Some(owner), "lfos"));
+    let mut dropped = Vec::new();
+    let mut waves: Vec<String> = Vec::new();
+    for (index, lfo) in lfos.iter().enumerate() {
+        let Some(lane) = lane_of(lfo).filter(|_| lfo.get("amount").and_then(Json::as_f64).is_some_and(|amount| amount > 0.0)) else {
+            continue;
+        };
+        if waves.contains(&lane) {
+            dropped.push((format!("{at}/lfos/{index}"), format!("a second LFO on {lane}; the lane keeps its first")));
+        } else {
+            waves.push(lane);
+        }
+    }
+    let lfos_lost = dropped.len();
+    let laned: Vec<(usize, String, Option<LfoField>)> = curves
+        .iter()
+        .enumerate()
+        .filter_map(|(index, curve)| {
+            let field = match curve.get("lfoParam") {
+                None => None,
+                Some(key) => Some(key.as_str().and_then(LfoField::from_name)?),
+            };
+            Some((index, lane_of(curve).filter(|_| timed(curve))?, field))
+        })
+        .collect();
+    waves.extend(laned.iter().filter(|(_, _, field)| field.is_some()).map(|(_, lane, _)| lane.clone()));
+    let mut laid: Vec<(&String, Option<LfoField>)> = Vec::new();
+    for (index, lane, field) in &laned {
+        let why = if field.is_none() && waves.contains(lane) {
+            format!("a curve on {lane}, whose LFO plays instead")
+        } else if laid.contains(&(lane, *field)) {
+            format!("a second curve on {lane}{}; the lane keeps its first", field.map_or_else(String::new, |field| format!(" LFO {}", field.name())))
+        } else {
+            laid.push((lane, *field));
+            continue;
+        };
+        dropped.push((format!("{at}/curves/{index}"), why));
+    }
+    let held = |key: &str| items(kept, key).len();
+    let fits = held("lfos") + lfos_lost <= lfos.len() && held("curves") + dropped.len() - lfos_lost <= curves.len();
+    if fits { dropped } else { Vec::new() }
+}
+
+fn lane_of(item: &Json) -> Option<String> {
+    if let Some(send) = item.get("send").and_then(|send| send.as_index(SEND_COUNT)) {
+        return Some(format!("send {send}"));
+    }
+    let param = item.get("param").and_then(Json::as_str)?;
+    match item.get("row") {
+        None if param == TRACK_GAIN => Some(String::from(TRACK_GAIN)),
+        row => Some(format!("row {} {param}", row?.as_index(RACK_ROWS)?)),
+    }
+}
+
+fn timed(curve: &Json) -> bool {
+    items(Some(curve), "nodes").iter().any(|node| ["beat", "bar"].iter().any(|key| node.get(key).is_some()) && ["value", "valueDb"].iter().any(|key| node.get(key).is_some()))
 }
 
 fn source_at(path: String, fields: Vec<(&str, Json)>) -> Json {

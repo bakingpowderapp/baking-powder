@@ -625,7 +625,7 @@ fn seeded(entry: &Json, row: Option<&Row>) -> Json {
     }
 }
 
-fn rerowed(lane: &Json, later: &impl Fn(usize) -> usize) -> Json {
+pub(super) fn rerowed(lane: &Json, later: &impl Fn(usize) -> usize) -> Json {
     let Json::Object(fields) = lane else {
         return lane.clone();
     };

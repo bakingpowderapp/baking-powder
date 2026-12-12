@@ -3,7 +3,7 @@ use super::{aim, arrange, counted, harmony, library, notes, path, presets};
 use crate::arp::Arp;
 use sdk::json::{Json, tidy};
 use crate::project::codec::{clip_from_json, fade_to_json, fades_from_json};
-use crate::project::{Clip, DEFAULT_BPM, LEAST_BPM, LONGEST_TICKS, MOST_BPM, Note, Project, Slope, SongNote, TRACKS, beats, moved_index, removed_index, ticks, warp};
+use crate::project::{Clip, DEFAULT_BPM, Host as Owner, LEAST_BPM, LONGEST_TICKS, MOST_BPM, Note, Project, Row, SEND_COUNT, Slope, SongNote, TRACKS, beats, moved_index, removed_index, ticks, warp};
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -18,6 +18,7 @@ const DISPLACED: &str = "Dropped, one curve or LFO per lane:";
 const LABELS: [&str; 3] = ["name", "kind", "param"];
 const TRACK_KEYS: [&str; 2] = ["sourceTrack", "follows"];
 const VALUE: &str = "value";
+const RACK: &str = "rack";
 const IMPORTING: &str = "importing ";
 const UPLOADED: &str = "importing upload ";
 const OPERATIONS: [&str; 18] = [VALUE, "scale", "transpose", "fit", "insert", "remove", "copy", "cut", "join", "duplicate", "move", "match", "flatten", "quantize", "double", "halve", "reverse", "chords"];
@@ -394,6 +395,8 @@ pub(super) fn written(host: &mut dyn Host, args: &Json) -> Result<String, String
     if let Some(shifts) = shifts.filter(|shifts| !shifts.is_empty()) {
         host.follow(&shifts);
     }
+    let racks = Racks::of(&next);
+    let asked = racks.relaid(&next)?;
     host.adopt(stopped.as_ref().unwrap_or(&next))?;
     let kept = host.document();
     let displaced = aim::displaced(stopped.as_ref().unwrap_or(&next), &kept);
@@ -403,28 +406,30 @@ pub(super) fn written(host: &mut dyn Host, args: &Json) -> Result<String, String
     let changes = path::changes(&current, &kept);
     let (mut lines, mut arps, mut seen) = (Vec::new(), Vec::new(), Vec::new());
     let own = |at: &str| {
-        let steps = path::steps(at);
-        if sounds.as_sent.iter().any(|kept| steps.starts_with(kept)) { path::locate(&next, &steps) } else { said(&edits, &typed, at) }
+        let steps = racks.written(&path::steps(at));
+        if sounds.as_sent.iter().any(|kept| steps.starts_with(kept)) { path::locate(&next, &steps) } else { said(&edits, &typed, &path::joined(&steps)) }
     };
     for (edit, typed) in edits.iter().zip(&typed) {
-        if seen.contains(&edit.steps) {
+        let steps = racks.landed(&edit.steps);
+        if seen.contains(&steps) {
             continue;
         }
-        seen.push(edit.steps.clone());
-        let (meant, landed) = (path::locate(&next, &edit.steps), path::locate(&kept, &edit.steps));
-        match (path::manual_at(&manual, &kept, &edit.steps), meant) {
+        seen.push(steps.clone());
+        let (meant, landed) = (path::locate(&asked, &steps), path::locate(&kept, &steps));
+        match (path::manual_at(&manual, &kept, &steps), meant) {
             (_, None) => {
                 if let Some(still) = landed {
-                    lines.push(format!("{}: removal kept {}", path::joined(&edit.steps), path::short(still)));
+                    lines.push(format!("{}: removal kept {}", path::joined(&steps), path::short(still)));
                 }
             }
-            (Some(None), Some(_)) if landed.is_none() => lines.push(format!("{}: not a key here, so it does nothing", path::joined(&edit.steps))),
+            (Some(None), Some(_)) if landed.is_none() => lines.push(format!("{}: not a key here, so it does nothing", path::joined(&steps))),
             (guide, Some(meant)) => {
-                path::differences(meant, landed, guide.flatten(), &path::joined(&edit.steps), &own, &mut lines);
+                path::differences(meant, landed, guide.flatten(), &path::joined(&steps), &own, &mut lines);
                 let mut found = Vec::new();
                 path::arps(typed, &mut edit.steps.clone(), &mut found);
                 for at in found {
                     let said = chose(typed, &edit.steps, &at);
+                    let at = racks.landed(&at);
                     match arps.iter_mut().find(|(_, known)| *known == at) {
                         Some(known) => known.0 |= said,
                         None => arps.push((said, at)),
@@ -438,7 +443,7 @@ pub(super) fn written(host: &mut dyn Host, args: &Json) -> Result<String, String
             continue;
         }
         seen.push(at.clone());
-        if let Some(meant) = path::locate(&next, at) {
+        if let Some(meant) = path::locate(&asked, at) {
             path::differences(meant, path::locate(&kept, at), path::manual_at(&manual, &kept, at).flatten(), &path::joined(at), &own, &mut lines);
         }
     }
@@ -480,6 +485,73 @@ pub(super) fn written(host: &mut dyn Host, args: &Json) -> Result<String, String
     listed(&mut out, "Kept, but not heard:", &unheard);
     listed(&mut out, "Kept, overlapping on one track:", &overlaps);
     Ok(out)
+}
+
+struct Racks {
+    moved: Vec<(Vec<String>, Vec<usize>)>,
+}
+
+impl Racks {
+    fn of(document: &Json) -> Racks {
+        let Some(project) = Project::from_json(document) else {
+            return Racks { moved: Vec::new() };
+        };
+        let owned = |list: &str, index: usize| vec![String::from(list), index.to_string()];
+        let tracks = (0..project.tracks.len()).map(|track| (Owner::Track(track), owned("tracks", track)));
+        let returns = (0..SEND_COUNT).map(|send| (Owner::Send(send), owned("returns", send)));
+        let mut moved = Vec::new();
+        for (host, owner) in tracks.chain(returns).chain(std::iter::once((Owner::Master, vec![String::from("master")]))) {
+            let entries = path::locate(document, &[&owner[..], &[String::from(RACK)]].concat()).and_then(Json::as_array).unwrap_or(&[]);
+            let mut dropped = project.rack(host).len()..;
+            let landed: Vec<usize> = entries.iter().enumerate().map(|(index, entry)| Row::from_json(entry).and_then(|_| presets::settled(&project, host, entries, index)).or_else(|| dropped.next()).unwrap_or(index)).collect();
+            if landed.iter().enumerate().any(|(index, row)| index != *row) {
+                moved.push((owner, landed));
+            }
+        }
+        Racks { moved }
+    }
+
+    fn relaid<'a>(&self, document: &'a Json) -> Result<Cow<'a, Json>, String> {
+        let mut relaid = Cow::Borrowed(document);
+        for (owner, landed) in &self.moved {
+            let at = |key: &str| [&owner[..], &[String::from(key)]].concat();
+            let entries = path::locate(document, &at(RACK)).and_then(Json::as_array).unwrap_or(&[]);
+            let mut rows = vec![Json::Null; landed.iter().max().map_or(0, |last| last + 1)];
+            for (entry, row) in entries.iter().zip(landed) {
+                rows[*row] = entry.clone();
+            }
+            path::place(relaid.to_mut(), &at(RACK), Json::Array(rows))?;
+            for key in ["curves", "lfos"] {
+                if let Some(Json::Array(lanes)) = path::locate(document, &at(key)) {
+                    let lanes = lanes.iter().map(|lane| arrange::rerowed(lane, &|row| landed.get(row).copied().unwrap_or(row))).collect();
+                    path::place(relaid.to_mut(), &at(key), Json::Array(lanes))?;
+                }
+            }
+        }
+        Ok(relaid)
+    }
+
+    fn landed(&self, steps: &[String]) -> Vec<String> {
+        self.renumbered(steps, |landed, row| landed.get(row).copied())
+    }
+
+    fn written(&self, steps: &[String]) -> Vec<String> {
+        self.renumbered(steps, |landed, row| landed.iter().position(|at| *at == row))
+    }
+
+    fn renumbered(&self, steps: &[String], to: impl Fn(&[usize], usize) -> Option<usize>) -> Vec<String> {
+        let mut steps = steps.to_vec();
+        for (owner, landed) in &self.moved {
+            let at = owner.len() + 1;
+            if steps.starts_with(owner)
+                && steps.get(owner.len()).is_some_and(|step| step == RACK)
+                && let Some(row) = steps.get(at).and_then(|row| row.parse().ok()).and_then(|row| to(landed, row))
+            {
+                steps[at] = row.to_string();
+            }
+        }
+        steps
+    }
 }
 
 fn parted<'a>(next: &'a Json, edits: &[Edit]) -> Result<Cow<'a, Json>, String> {

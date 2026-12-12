@@ -1132,13 +1132,14 @@ impl App {
 
     fn land_bounce(&mut self, name: String, at: usize, joins: bool, start: i32, length: i32, bytes: Option<Vec<u8>>) {
         let Some(mut wave) = bytes.and_then(|bytes| Wave::parse(name.clone(), String::new(), &bytes).ok()) else {
+            self.agent.rendered(Err(format!("{name} would not render")));
             return self.render_failed(name);
         };
         wave.path = None;
         self.pool.keep(wave, None);
         let at = at.min(self.project.tracks.len());
         if !self.insert_track(at, Track { name: name.clone(), ..Track::audio() }, joins) {
-            return;
+            return self.agent.rendered(Err(format!("{name} rendered, but the song holds {TRACKS} tracks, so no new track could take it")));
         }
         if let Some(group) = self.project.group_of(at) {
             self.project.tracks[group].folded = false;
@@ -1149,6 +1150,7 @@ impl App {
         self.selection.clips = vec![(at, start)];
         self.scroll_to_selected();
         self.finish_edit();
+        self.bounce_landed(at, start, length);
     }
 
     pub(super) fn render_failed(&mut self, name: String) {
@@ -1163,7 +1165,7 @@ impl App {
         exporting.rendering.cancel();
         match &exporting.rendering {
             Rendering::Sound(Bound::File(to), _) => self.agent.unland(to),
-            Rendering::Sound(Bound::Swell { .. }, _) => self.agent.rendered(Err(String::from("The render was cancelled in the app"))),
+            Rendering::Sound(Bound::Swell { .. } | Bound::Track { .. }, _) => self.agent.rendered(Err(String::from("The render was cancelled in the app"))),
             _ => {}
         }
         true

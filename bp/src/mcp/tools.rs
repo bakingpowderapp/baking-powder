@@ -1,4 +1,4 @@
-use super::{EXPORT, HEADROOM, LIBRARY, LISTEN, MOST_REPLY_BYTES, PURGE, SWELL, Reply, Shelf, catalogue, counted, harmony, hold, library, notes, object, path, write};
+use super::{BOUNCE, EXPORT, HEADROOM, LIBRARY, LISTEN, MOST_REPLY_BYTES, PURGE, SWELL, Reply, Shelf, catalogue, counted, harmony, hold, library, notes, object, path, write};
 use crate::browser::{self, Kind};
 use crate::flatten::Sent;
 use sdk::json::{self, Json};
@@ -33,6 +33,7 @@ pub trait Host {
     fn render(&mut self, to: Sink, mixdown: &Mixdown) -> Result<String, String>;
     fn swell(&mut self, clip: Option<(usize, usize)>) -> Result<String, String>;
     fn purge(&mut self) -> Result<String, String>;
+    fn bounce(&mut self) -> Result<String, String>;
     fn export_midi(&mut self, parts: &[(String, Vec<Json>)], bpm: Option<f64>, span: Option<(f64, f64)>, to: Sink) -> Result<String, String>;
     fn ask_folder(&mut self, at: Option<String>) -> String;
     fn sampled(&self, steps: &[String], beats: &[f64]) -> Result<Vec<f64>, String>;
@@ -104,6 +105,7 @@ pub fn serve(host: &mut dyn Host, tool: &str, args: &Json) -> Reply {
         EXPORT => exported(host, args),
         SWELL => swelled(host, args),
         PURGE => host.purge(),
+        BOUNCE => host.bounce(),
         LISTEN => Err(String::from("listen is answered by the app once its render ends")),
         HEADROOM => Err(String::from("headroom is answered by the app once its renders end")),
         _ => Err(format!("No tool named {tool}")),

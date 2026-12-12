@@ -398,7 +398,7 @@ impl App {
                 }
                 continue;
             }
-            if call.tool == mcp::SWELL && !reply.failed {
+            if (call.tool == mcp::SWELL || call.tool == mcp::BOUNCE) && !reply.failed {
                 call.release();
                 self.agent.rendering = Some(call);
                 continue;
@@ -1355,6 +1355,17 @@ impl Host for App {
         Ok(format!("Purged {}, numbered as before: {}; the tracks left are renumbered, follows and sourceTrack with them", mcp::counted(doomed.len(), "track"), named.join(", ")))
     }
 
+    fn bounce(&mut self) -> Result<String, String> {
+        if !self.bounce_offered() {
+            return Err(if self.track_room() { String::from("The app offers no BOUNCE: no time selection is drawn and no loop is set; write loopStartBeat and loopEndBeat to loop the beats to bounce") } else { format!("The app offers no BOUNCE: the song holds {} tracks, the most it can, and a bounce lands on a new one", crate::project::TRACKS) });
+        }
+        let (start, end) = self.bounce_span().ok_or("The app offers no BOUNCE")?;
+        if !self.start_bounce() {
+            return Err(String::from("The render would not start"));
+        }
+        Ok(format!("Bouncing beats {} to {}", beats(start), beats(end)))
+    }
+
     fn export_midi(&mut self, parts: &[(String, Vec<Json>)], bpm: Option<f64>, span: Option<(f64, f64)>, to: mcp::Sink) -> Result<String, String> {
         let bpm = match bpm {
             Some(bpm) if (LEAST_BPM..=MOST_BPM).contains(&bpm) => bpm,
@@ -1438,6 +1449,15 @@ impl Host for App {
 }
 
 impl App {
+    pub(super) fn bounce_landed(&mut self, at: usize, start: i32, length: i32) {
+        let Some(name) = self.project.tracks.get(at).map(|track| track.name.clone()) else {
+            return;
+        };
+        let inside = self.project.group_of(at).map(|group| format!(" inside group tracks/{group} {}", self.project.tracks[group].name)).unwrap_or_default();
+        let after = if at + 1 < self.project.tracks.len() { "; the tracks after it are renumbered, follows and sourceTrack with them" } else { "" };
+        self.agent.rendered(Ok(format!("Bounced beats {} to {} into tracks/{at} {name}, a new audio track{inside}, as one clip, tracks/{at}/clips/0, from beat {} for {} beats; its sound {name} is kept in the song with no file{after}", beats(start), beats(start + length), beats(start), beats(length))));
+    }
+
     fn sent(&mut self, to: mcp::Sink, bytes: Vec<u8>) -> Result<String, String> {
         match to {
             mcp::Sink::File(path) => {

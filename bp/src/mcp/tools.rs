@@ -7,6 +7,7 @@ use sdk::json::{self, Json};
 use sdk::schema::{EMPTY, TEXT};
 use crate::project::{Clip, DEFAULT_BPM, File, Host as Owner, Keeping, Project, Row, SEND_COUNT, warp};
 use crate::wav::Wave;
+use fx::Rebanded;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
@@ -21,6 +22,7 @@ pub trait Host {
     fn manual(&self) -> Json;
     fn adopt(&mut self, document: &Json) -> Result<(), String>;
     fn follow(&mut self, _shifts: &[write::Shift]) {}
+    fn rebanded(&mut self, _moved: &[(Owner, usize, Rebanded)]) {}
     fn connected(&mut self, client: String);
     fn import(&mut self, path: &str) -> Result<Json, String>;
     fn import_upload(&mut self, handle: &str) -> Result<(String, Json), String>;

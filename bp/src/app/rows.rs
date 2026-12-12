@@ -202,10 +202,14 @@ impl App {
     }
 
     fn follow_rebanded(&mut self, host: Host, row: usize, moved: &Rebanded) {
+        let held = self.held_strip();
+        self.rebanded_lanes(host, row, moved, held);
+    }
+
+    pub(super) fn rebanded_lanes(&mut self, host: Host, row: usize, moved: &Rebanded, held: Option<(Host, Armed)>) {
         let Some(entry) = self.project.rack(host).get(row).copied() else {
             return;
         };
-        let held = self.held_strip();
         self.project.follow_bands(host, row, moved);
         let follow = |owner: Host, armed: Armed| match armed.aim.row() {
             Some(at) if owner == host && at == row => armed.aim.rebanded(&entry, moved).map(|aim| Armed { aim, ..armed }),

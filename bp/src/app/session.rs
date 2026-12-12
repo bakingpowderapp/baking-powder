@@ -301,7 +301,11 @@ impl App {
         let generators = origins.iter().enumerate().map(|(at, from)| from.map(|from| followed(self.generator(from), &landings(&old[from].rack, &new[at].rack))).unwrap_or_default()).collect();
         let lost = self.monitored.is_none() && landed(self.selection.track).is_none();
         self.follow_rows(&step.project, |at| origins[at].filter(|&from| landed(from) == Some(at)));
-        self.settle_project(step.project, landed);
+        let held = self.held_strip().map(|(host, armed)| match host {
+            Host::Track(track) => (landed(track).map_or(host, Host::Track), armed),
+            Host::Send(_) | Host::Master => (host, armed),
+        });
+        self.settle_project(step.project, landed, held);
         self.generators = generators;
         if lost {
             self.armed = self.generator(self.selection.track).armed;
@@ -331,17 +335,13 @@ impl App {
         self.recover_missing();
     }
 
-    pub(super) fn settle_project(&mut self, project: Project, landed: impl Fn(usize) -> Option<usize>) {
+    pub(super) fn settle_project(&mut self, project: Project, landed: impl Fn(usize) -> Option<usize>, held: Option<(Host, automation::Armed)>) {
         if project.tracks.len() != self.project.tracks.len() {
             self.generators.clear();
             self.close_track_menu();
             self.rename = None;
         }
         let (kind, page, band) = (self.shown_kind(), self.face.page(), self.picture.band);
-        let held = self.lfo_strip.and_then(|strip| self.automations().get(strip).cloned()).map(|(host, armed)| match host {
-            Host::Track(track) => (landed(track).map_or(host, Host::Track), armed),
-            Host::Send(_) | Host::Master => (host, armed),
-        });
         self.project = project;
         self.selection.track = landed(self.selection.track).unwrap_or(self.selection.track);
         self.selection.renumber(&landed);

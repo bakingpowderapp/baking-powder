@@ -100,6 +100,10 @@ impl Aim {
     }
 }
 
+pub fn bands_below(count: usize) -> Rebanded {
+    Rebanded { bands: std::array::from_fn(|band| (band < count).then_some(band)), crossovers: std::array::from_fn(|line| (line + 1 < count).then_some(line)) }
+}
+
 fn banded(path: &str) -> Option<(&'static str, usize, &str)> {
     [BANDS, CROSSOVERS].into_iter().find_map(|key| {
         let (at, rest) = path.strip_prefix(key)?.strip_prefix('[')?.split_once(']')?;

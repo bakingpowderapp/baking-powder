@@ -165,6 +165,7 @@ pub(super) struct Agent {
     server: Option<mcp::Server>,
     revisions: mcp::Revisions,
     shifts: Vec<mcp::Shift>,
+    rebanded: Vec<(crate::project::Host, usize, Rebanded)>,
     prompted: Vec<Prompted>,
     waits_on: Option<Prompt>,
     pulse: Arc<mcp::Pulse>,
@@ -174,7 +175,7 @@ pub(super) struct Agent {
 
 impl Agent {
     pub(super) fn new() -> Agent {
-        Agent { calls: None, arrived: std::collections::VecDeque::new(), browsing: Vec::new(), hearing: None, heard_before: Vec::new(), landing: Vec::new(), lands_at: None, rendering: None, flat: Vec::new(), unducked: None, staging: None, server: None, revisions: mcp::Revisions::default(), shifts: Vec::new(), prompted: Vec::new(), waits_on: None, pulse: Arc::default(), held: Arc::default(), status: mcp::Status::default() }
+        Agent { calls: None, arrived: std::collections::VecDeque::new(), browsing: Vec::new(), hearing: None, heard_before: Vec::new(), landing: Vec::new(), lands_at: None, rendering: None, flat: Vec::new(), unducked: None, staging: None, server: None, revisions: mcp::Revisions::default(), shifts: Vec::new(), rebanded: Vec::new(), prompted: Vec::new(), waits_on: None, pulse: Arc::default(), held: Arc::default(), status: mcp::Status::default() }
     }
 
     fn base(&self) -> String {
@@ -843,12 +844,32 @@ impl App {
         picked
     }
 
+    fn follow_agent_bands(&mut self, landed: &Project, rebanded: &[(crate::project::Host, usize, Rebanded)]) {
+        let follow = |owner: crate::project::Host, armed: Option<automation::Armed>| armed.and_then(|armed| rebanded_aim(landed, rebanded, owner, armed));
+        self.armed = follow(self.host(), self.armed.take());
+        for (track, generator) in self.generators.iter_mut().enumerate() {
+            generator.armed = follow(crate::project::Host::Track(track), generator.armed.take());
+        }
+        for (send, armed) in self.armed_returns.iter_mut().enumerate() {
+            let owner = if send < SEND_COUNT { crate::project::Host::Send(send) } else { crate::project::Host::Master };
+            *armed = follow(owner, armed.take());
+        }
+    }
+
     fn transport_moved(&self, document: &Json) -> bool {
         let mut state = Fields::new();
         self.transport_fields(&mut state);
         let state = state.into_json();
         [("playheadBeat", 0.0), ("loopStartBeat", -1.0), ("loopEndBeat", -1.0)].iter().any(|(key, default)| number(Some(document), key, *default) != number(Some(&state), key, *default))
     }
+}
+
+fn rebanded_aim(landed: &Project, rebanded: &[(crate::project::Host, usize, Rebanded)], owner: crate::project::Host, armed: automation::Armed) -> Option<automation::Armed> {
+    let Some((row, moved)) = armed.aim.row().and_then(|row| rebanded.iter().find(|(host, at, _)| *host == owner && *at == row).map(|(.., moved)| (row, moved))) else {
+        return Some(armed);
+    };
+    let entry = landed.rack(owner).get(row)?;
+    armed.aim.rebanded(entry, moved).map(|aim| automation::Armed { aim, ..armed })
 }
 
 pub(super) fn followed(mut generator: Generator, landings: &[Option<usize>]) -> Generator {
@@ -1261,12 +1282,22 @@ impl Host for App {
         self.agent.shifts = shifts.to_vec();
     }
 
+    fn rebanded(&mut self, moved: &[(crate::project::Host, usize, Rebanded)]) {
+        self.agent.rebanded = moved.to_vec();
+    }
+
     fn adopt(&mut self, document: &Json) -> Result<(), String> {
         let shifts = std::mem::take(&mut self.agent.shifts);
+        let rebanded = std::mem::take(&mut self.agent.rebanded);
         let project = Project::from_json(document).ok_or_else(|| String::from("The document would not read as a project"))?;
         self.follow_tracks(&shifts, &project);
+        let held = self.held_strip().filter(|(owner, _)| project.hosts_here(*owner)).and_then(|(owner, mut armed)| {
+            let landed = landings(self.project.rack(owner), project.rack(owner));
+            armed.aim.remap(&|row| landed.get(row).copied().flatten()).then(|| rebanded_aim(&project, &rebanded, owner, armed))?.map(|armed| (owner, armed))
+        });
         let picked = self.follow_rows(&project, Some);
-        self.settle_project(project, Some);
+        self.follow_agent_bands(&project, &rebanded);
+        self.settle_project(project, Some, held);
         self.pick_rows(picked);
         if self.transport_moved(document) {
             self.transport_from_json(document);

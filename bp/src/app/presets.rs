@@ -162,7 +162,13 @@ impl App {
             self.select(track);
         }
         self.live.restrike |= preset.rows().into_iter().any(Row::takes_notes);
+        let (held, was) = (self.held_strip(), swapped.and_then(|row| self.project.rack(host).get(row)).and_then(Row::band_count));
         let landed = self.project.land(host, preset, plan, swapped, (name, description));
+        if let Landed::Swapped { row, .. } = landed
+            && let Some(count) = self.project.rack(host).get(row).and_then(Row::band_count).filter(|count| was.is_some_and(|was| *count < was))
+        {
+            self.rebanded_lanes(host, row, &bands_below(count), held);
+        }
         self.show_landed(landed);
         self.view.palette_shown = false;
         self.selection.clips.clear();

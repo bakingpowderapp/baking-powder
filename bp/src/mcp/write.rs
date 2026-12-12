@@ -4,6 +4,7 @@ use crate::arp::Arp;
 use sdk::json::{Json, tidy};
 use crate::project::codec::{Laned, TRACK_GAIN, clip_from_json, fade_to_json, fades_from_json, ceiling_from_json, lanes_landed, palette_column, palette_spelled, span_from_json};
 use crate::project::{BEATS_PER_BAR, Ceiling, Clip, DECKS, DEFAULT_BPM, File, Host as Owner, LEAST_BPM, LONGEST_TICKS, LfoField, MOST_BPM, Note, Project, RACK_ROWS, Row, SEND_COUNT, Slope, SongNote, Span, TRACKS, beats, moved_index, plays_no_core, removed_index, ticks, warp};
+use fx::Rebanded;
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -28,6 +29,8 @@ const WAVE: &str = "wave";
 const SPANS: &str = "spans";
 const CEILINGS: &str = "ceilings";
 const LANES: [&str; 2] = [CURVES, "lfos"];
+const BANDS: &str = "bands";
+const CROSSOVERS: &str = "crossoversHz";
 const IMPORTING: &str = "importing ";
 const UPLOADED: &str = "importing upload ";
 const OPERATIONS: [&str; 18] = [VALUE, "scale", "transpose", "fit", "insert", "remove", "copy", "cut", "join", "duplicate", "move", "match", "flatten", "quantize", "double", "halve", "reverse", "chords"];
@@ -68,6 +71,14 @@ pub(super) struct Edit {
     pub(super) said: Option<Json>,
     pub(super) shifts: Vec<Shifted>,
     pub(super) kept: Vec<String>,
+    pub(super) banded: Vec<Banding>,
+}
+
+#[derive(Clone)]
+pub(super) struct Banding {
+    pub(super) row: Vec<String>,
+    pub(super) moved: Rebanded,
+    pub(super) before: usize,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -82,9 +93,32 @@ pub(super) struct Shifted {
     pub(super) shift: Shift,
 }
 
+struct Rebanding {
+    row: Vec<String>,
+    moved: Rebanded,
+    numbered: Option<(Rebanded, usize)>,
+}
+
+fn composed(first: &Rebanded, then: &Rebanded) -> Rebanded {
+    let follow = |at: Option<usize>, next: &[Option<usize>]| at.and_then(|at| next.get(at).copied().flatten());
+    Rebanded { bands: first.bands.map(|band| follow(band, &then.bands)), crossovers: first.crossovers.map(|line| follow(line, &then.crossovers)) }
+}
+
+fn carry(inner: &mut [String], list: &[String], carried: impl Fn(usize) -> Option<usize>) -> bool {
+    if inner.len() <= list.len() || !inner.starts_with(list) {
+        return true;
+    }
+    let landed = inner[list.len()].parse().ok().and_then(carried);
+    if let Some(landed) = landed {
+        inner[list.len()] = landed.to_string();
+    }
+    landed.is_some()
+}
+
 #[derive(Default)]
 struct Numbering {
     lists: Vec<(Vec<String>, Vec<Option<usize>>)>,
+    bands: Vec<Rebanding>,
     strayed: Vec<String>,
 }
 
@@ -92,7 +126,7 @@ impl Numbering {
     fn check(&mut self, asked: &Json, at: &[String], document: &Json) {
         let gap = matches!(asked.get("insert"), Some(Json::Object(_)));
         let stacked = asked.get("join").and_then(Json::as_array).into_iter().flatten().filter_map(Json::as_str).map(|clip| path::steps(clip.trim()));
-        let mut lines: Vec<String> = std::iter::once(at.to_vec()).chain(stacked).filter_map(|steps| self.stray(&steps, gap, document)).collect();
+        let mut lines: Vec<String> = std::iter::once(at.to_vec()).chain(stacked).flat_map(|steps| [self.stray(&steps, gap, document), self.banded(&steps, document)]).flatten().collect();
         let written = asked.get(VALUE).or_else(|| asked.get("insert").filter(|_| gap));
         if let Some(value) = written.filter(|_| !at.is_empty() && at != ["tracks"]) {
             self.named(value, &mut at.to_vec(), document, &mut lines);
@@ -158,6 +192,46 @@ impl Numbering {
         (!moved.is_empty()).then(|| format!("{} landed on {} before those edits", path::joined(steps), moved.join(" before those edits, and on ")))
     }
 
+    fn banded(&self, steps: &[String], document: &Json) -> Option<String> {
+        self.bands.iter().find_map(|banding| {
+            let (moved, before) = banding.numbered.as_ref()?;
+            let [key, at, ..] = steps.strip_prefix(&banding.row[..])? else {
+                return None;
+            };
+            let count = path::locate(document, &banding.row).and_then(Row::from_json).and_then(|row| row.band_count())?;
+            let at = at.parse::<usize>().ok()?;
+            let (lines, used, was, noun, runs) = match key.as_str() {
+                BANDS => (&moved.bands[..], count, *before, "band", "runs"),
+                CROSSOVERS => (&moved.crossovers[..], count - 1, before - 1, "crossover", "uses"),
+                _ => return None,
+            };
+            let (place, row) = (path::joined(steps), path::joined(&banding.row));
+            if at >= used {
+                return (at < was).then(|| format!("{place} landed on a {noun} past the {used} {row} {runs} after those edits"));
+            }
+            let origin = lines.iter().position(|line| *line == Some(at)).filter(|origin| *origin != at)?;
+            Some(format!("{place} landed on what was {row}/{key}/{origin} before those edits"))
+        })
+    }
+
+    fn rebanded(&self) -> Vec<(Vec<String>, Rebanded)> {
+        self.bands.iter().map(|banding| (banding.row.clone(), banding.moved)).collect()
+    }
+
+    fn rebanding(&mut self, banding: &Banding) {
+        let numbered = |held: Option<&(Rebanded, usize)>| match held {
+            Some((moved, before)) => (composed(moved, &banding.moved), *before),
+            None => (banding.moved, banding.before),
+        };
+        match self.bands.iter_mut().find(|held| held.row == banding.row) {
+            Some(held) => {
+                held.moved = composed(&held.moved, &banding.moved);
+                held.numbered = Some(numbered(held.numbered.as_ref()));
+            }
+            None => self.bands.push(Rebanding { row: banding.row.clone(), moved: banding.moved, numbered: Some(numbered(None)) }),
+        }
+    }
+
     fn follow(&mut self, edit: &Edit, document: &Json) {
         let length = |list: &[String]| path::locate(document, list).and_then(Json::as_array).map(<[Json]>::len);
         if edit.did.is_some() {
@@ -179,6 +253,9 @@ impl Numbering {
                 }
             }
         }
+        for banding in &edit.banded {
+            self.rebanding(banding);
+        }
         for (_, known) in &mut self.lists {
             for (index, placed) in known.iter_mut().enumerate() {
                 placed.get_or_insert(index);
@@ -192,16 +269,8 @@ impl Numbering {
             Shift::Remove(gone) => removed_index(index, gone),
             Shift::Move(from, to) => Some(moved_index(index, from, to)),
         };
-        self.lists.retain_mut(|(inner, _)| {
-            if inner.len() <= list.len() || !inner.starts_with(list) {
-                return true;
-            }
-            let landed = inner[list.len()].parse().ok().and_then(carried);
-            if let Some(landed) = landed {
-                inner[list.len()] = landed.to_string();
-            }
-            landed.is_some()
-        });
+        self.lists.retain_mut(|(inner, _)| carry(inner, list, carried));
+        self.bands.retain_mut(|banding| carry(&mut banding.row, list, carried));
         if !self.lists.iter().any(|(held, _)| held == list) {
             self.lists.push((list.to_vec(), (0..length).map(Some).collect()));
         }
@@ -222,7 +291,18 @@ impl Numbering {
     }
 
     fn forget(&mut self, under: &[String]) {
+        self.bands.retain(|banding| banding.row.len() <= under.len() || !banding.row.starts_with(under));
+        self.repoured(under);
+    }
+
+    fn repoured(&mut self, under: &[String]) {
         self.lists.retain(|(list, _)| !list.starts_with(under));
+        for banding in &mut self.bands {
+            let listed = |key: &str| under.len() == banding.row.len() + 1 && under.starts_with(&banding.row) && under[banding.row.len()] == key;
+            if banding.row.starts_with(under) || listed(BANDS) || listed(CROSSOVERS) {
+                banding.numbered = None;
+            }
+        }
     }
 
     fn settle(&mut self, document: &Json) {
@@ -343,6 +423,7 @@ pub(super) fn written(host: &mut dyn Host, args: &Json) -> Result<String, String
             let (steps, rewritten) = (edit.steps.clone(), sounds.rewritten.len());
             let owned: Vec<Vec<String>> = held.iter().filter(|owner| !racked(owner, &steps)).cloned().chain(kept.clone()).collect();
             presets::poured(&mut edit.sent, &mut edit.steps, &mut next, &manual, &preset, &mut sounds)?;
+            edit.banded.append(&mut sounds.banded);
             again.push((sounds.rewritten.len() > rewritten).then_some(steps));
             let settled = sounds.settled.take();
             let hosts = settled.as_ref().map_or(&[][..], |(hosts, _)| &hosts[..]);
@@ -352,7 +433,7 @@ pub(super) fn written(host: &mut dyn Host, args: &Json) -> Result<String, String
                 let sent = |at: &[String]| edits.iter().chain(std::iter::once(&edit)).any(|edit| edit.did.is_none() && edit.sent != Json::Null && at.starts_with(&edit.steps));
                 settles.extend(Settle::of(scratch, &owned, hosts, sent, if edit.did.is_none() { &grown } else { &[] }));
             }
-            sounds.rewritten[rewritten..].iter().for_each(|owner| numbering.forget(owner));
+            sounds.rewritten[rewritten..].iter().for_each(|owner| numbering.repoured(owner));
             held.retain(|owner| !racked(owner, &edit.steps) && !sounds.rewritten[rewritten..].contains(owner));
             held.extend(kept.filter(|owner| !hosts.contains(owner)));
             notes::patterned(&mut edit.sent, &edit.steps, &next, &mut patterns)?;
@@ -372,6 +453,7 @@ pub(super) fn written(host: &mut dyn Host, args: &Json) -> Result<String, String
             edits.push(edit);
         }
     }
+    let rebanded = numbering.rebanded();
     let strayed = numbering.strayed();
     let named = arrange::numbered(&mut next);
     if let Some(track) = arrange::orphan(&next).filter(|_| arrange::orphan(&current).is_none()) {
@@ -430,6 +512,9 @@ pub(super) fn written(host: &mut dyn Host, args: &Json) -> Result<String, String
     let clips = Lists::clips(&next);
     let laid = clips.relaid(racks.relaid(&next)?)?;
     bounces.waves.into_iter().for_each(|wave| host.keep_wave(wave));
+    if !rebanded.is_empty() {
+        host.rebanded(&rebanded_rows(stopped.as_ref().unwrap_or(&next), rebanded));
+    }
     host.adopt(stopped.as_ref().unwrap_or(&next))?;
     let kept = host.document();
     let inner = Lists::inner(&laid, &kept);
@@ -1000,6 +1085,19 @@ fn node_tick(node: &Json, gain: bool) -> Option<i32> {
     Some(ticks(beat)).filter(|tick| valued && (0..=LONGEST_TICKS).contains(tick))
 }
 
+fn rebanded_rows(document: &Json, rebanded: Vec<(Vec<String>, Rebanded)>) -> Vec<(Owner, usize, Rebanded)> {
+    let Some(project) = Project::from_json(document) else {
+        return Vec::new();
+    };
+    let landed = |row: &[String]| {
+        let (host, _) = arrange::rack_of(&project, row)?;
+        let (index, list) = row.split_last()?;
+        let entries = path::locate(document, list).and_then(Json::as_array)?;
+        presets::settled(&project, host, entries, index.parse().ok()?).map(|at| (host, at))
+    };
+    rebanded.into_iter().filter_map(|(row, moved)| landed(&row).map(|(host, at)| (host, at, moved))).collect()
+}
+
 fn astray(key: &str, lane: &Json, why: Laned) -> String {
     let lfo = key == "lfos";
     match why {
@@ -1528,7 +1626,7 @@ fn edit(host: &dyn Host, args: &Json, steps: Vec<String>, document: &Json, missi
             None => (given.clone(), None),
         },
     };
-    Ok(vec![Edit { steps, sent, did, arranged: false, said: None, shifts: Vec::new(), kept }])
+    Ok(vec![Edit { steps, sent, did, arranged: false, said: None, shifts: Vec::new(), kept, banded: Vec::new() }])
 }
 
 pub(super) fn reverted(host: &mut dyn Host, revision: u64) -> Result<String, String> {

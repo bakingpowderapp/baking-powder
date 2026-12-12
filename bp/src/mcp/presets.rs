@@ -1,9 +1,11 @@
+use super::write::Banding;
 use super::{arrange, bands, counted, path};
-use crate::project::{Aim, Automation, Denial, Host, LaneLfo, Landed, Plan, Preset, Project, RACK_ROWS, Row, SEND_COUNT, chained, group, one_per_aim, settled_index};
+use crate::project::{Aim, Automation, Denial, Host, LaneLfo, Landed, Plan, Preset, Project, RACK_ROWS, Row, SEND_COUNT, bands_below, chained, group, one_per_aim, settled_index};
+use fx::Rebanded;
 use sdk::json::Json;
 
 type Fields = Vec<(String, Json)>;
-type Landing = (Vec<String>, String, Vec<Option<usize>>, Vec<Option<usize>>);
+type Landing = (Vec<String>, String, Vec<Option<usize>>, Vec<Option<usize>>, Option<(Rebanded, usize)>);
 
 const PRESET: &str = "preset";
 const RACK: &str = "rack";
@@ -23,6 +25,7 @@ pub(super) struct Report {
     pub as_sent: Vec<Vec<String>>,
     pub settled: Option<(Vec<Vec<String>>, Json)>,
     pub grown: Vec<(Vec<String>, Vec<Option<usize>>, usize)>,
+    pub banded: Vec<Banding>,
 }
 
 const OSCS: [&str; 4] = ["osc1", "osc2", "osc3", "osc4"];
@@ -243,6 +246,7 @@ pub(super) fn poured(sent: &mut Json, steps: &mut Vec<String>, next: &mut Json, 
         }
     }
     landings.reverse();
+    out.banded.extend(landings.iter().filter_map(|(at, .., banded)| banded.map(|(moved, before)| Banding { row: at.clone(), moved, before })));
     let mut landed = project.to_json();
     if !alone {
         for (host, _, rows) in &mut grown {
@@ -250,7 +254,7 @@ pub(super) fn poured(sent: &mut Json, steps: &mut Vec<String>, next: &mut Json, 
         }
         out.grown = grown;
     }
-    for (site, (at, line, rows, _)) in sites.iter().zip(&landings) {
+    for (site, (at, line, rows, ..)) in sites.iter().zip(&landings) {
         for (key, value) in site.overlaid(rows) {
             path::place(&mut landed, &[at.clone(), vec![key]].concat(), value)?;
         }
@@ -313,7 +317,7 @@ pub(super) fn poured(sent: &mut Json, steps: &mut Vec<String>, next: &mut Json, 
 }
 
 fn remapped(landing: &mut Landing, host: &[String], map: &[Option<usize>]) {
-    let (place, line, rows, _) = landing;
+    let (place, line, rows, ..) = landing;
     if place.len() < 2 || place[..place.len() - 2] != *host || place[place.len() - 2] != RACK {
         return;
     }
@@ -450,7 +454,7 @@ fn sound(project: &mut Project, scratch: &Json, site: &Site) -> Result<Landing, 
     }
     let written = path::locate(scratch, &[&site.at[..], &[String::from(RACK)]].concat()).and_then(Json::as_array).filter(|_| site.written(RACK));
     let rows = written.map_or(moved, |entries| (0..entries.len()).map(|index| Row::from_json(&entries[index]).and_then(|_| settled(project, Host::Track(track), entries, index))).collect());
-    Ok((vec![String::from("tracks"), track.to_string()], line, rows, Vec::new()))
+    Ok((vec![String::from("tracks"), track.to_string()], line, rows, Vec::new(), None))
 }
 
 pub(super) fn kind_of(row: &Row) -> Option<String> {
@@ -517,11 +521,11 @@ fn row(project: &mut Project, scratch: &Json, site: &Site, appended: bool, neste
     });
     let (before, old_lanes) = (project.rack(host).clone(), project.automation(host).clone());
     let landed = match project.land(host, preset, plan, swapped, site.named()) {
-        Landed::Swapped { row, moved, .. } => Some((row, moved)),
-        Landed::Joined(rows) => rows.into_iter().flatten().next().map(|row| (row, Vec::new())),
+        Landed::Swapped { row, moved, .. } => Some((row, moved, swapped)),
+        Landed::Joined(rows) => rows.into_iter().flatten().next().map(|row| (row, Vec::new(), None)),
         Landed::Sound(_) | Landed::Cores { .. } => None,
     };
-    let (row, moved) = landed.ok_or_else(|| site.refused(Denial::NoRoom(1)))?;
+    let (row, moved, replaced) = landed.ok_or_else(|| site.refused(Denial::NoRoom(1)))?;
     if let Some(turned) = by_key {
         let mut kept = turned.automation(host).clone();
         kept.move_rows(|row| moved.get(row).copied().flatten());
@@ -534,6 +538,11 @@ fn row(project: &mut Project, scratch: &Json, site: &Site, appended: bool, neste
     }
     project.settle_lanes(host);
     let stayed = project.automation(host).lfos.iter().filter(|lfo| aims.contains(&lfo.aim)).count();
+    let (kept, waved, entry) = (project.automation(host).curves.iter().filter(|curve| curve.aim.row() == Some(row)).count(), waved_keys(project, host, row), project.rack(host)[row]);
+    let banded = match (replaced.and_then(|at| before.get(at)).and_then(Row::band_count), entry.band_count()) {
+        (Some(held), Some(count)) if count < held => Some((project.follow_bands(host, row, &bands_below(count)), count, held)),
+        _ => None,
+    };
     let at: Vec<String> = match host {
         Host::Track(track) => vec![String::from("tracks"), track.to_string()],
         Host::Send(send) => vec![String::from("returns"), send.to_string()],
@@ -548,10 +557,9 @@ fn row(project: &mut Project, scratch: &Json, site: &Site, appended: bool, neste
         line.push_str(&format!(", its {} as written beside preset", site.beside.iter().map(|(key, _)| key.as_str()).collect::<Vec<_>>().join(", ")));
     }
     if swapped.is_some() {
-        let (lanes, held) = (project.automation(host), |key: &str| path::locate(scratch, &[&at[..], &[String::from(key)]].concat()));
-        let waved = waved_keys(project, host, row);
+        let held = |key: &str| path::locate(scratch, &[&at[..], &[String::from(key)]].concat());
         let under = held("curves").and_then(Json::as_array).unwrap_or(&[]).iter().filter(|curve| curve.get("row").and_then(|at| at.as_index(RACK_ROWS)) == Some(index) && curve.get("lfoParam").is_none() && curve.get("param").and_then(Json::as_str).is_some_and(|param| waved.contains(&param))).count();
-        let curves = on_row(held("curves"), index).saturating_sub(lanes.curves.iter().filter(|curve| curve.aim.row() == Some(row)).count());
+        let curves = on_row(held("curves"), index).saturating_sub(kept);
         let lost = [
             (if nested { on_row(held("lfos"), index).saturating_sub(stayed) } else { 0 }, "LFO lane", "no such knob"),
             (curves.saturating_sub(under), "curve", "no such knob"),
@@ -559,6 +567,9 @@ fn row(project: &mut Project, scratch: &Json, site: &Site, appended: bool, neste
         ];
         for (lost, noun, why) in lost.into_iter().filter(|(lost, ..)| *lost > 0) {
             line.push_str(&format!("; {} dropped, {why}", counted(lost, noun)));
+        }
+        if let Some(lanes) = banded.as_ref().and_then(|(followed, count, _)| bands::went_with(followed, &entry).map(|lanes| format!("; {lanes} went with the bands past its bandCount {count}"))) {
+            line.push_str(&lanes);
         }
         let list = path::joined(rack_at);
         let [gone, _] = bands::lanes_moved(&old_lanes, &moved);
@@ -569,5 +580,5 @@ fn row(project: &mut Project, scratch: &Json, site: &Site, appended: bool, neste
         }
     }
     let rows = group(project.rack(host), row).map(Some).collect();
-    Ok((place, line, rows, moved))
+    Ok((place, line, rows, moved, banded.map(|(_, count, held)| (bands_below(count), held))))
 }

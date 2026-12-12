@@ -21,7 +21,7 @@ fn named(project: &Project, host: Host) -> String {
     }
 }
 
-pub fn duck_refusal(project: &Project, host: Host, row: usize) -> Option<String> {
+pub fn duck_refusal(project: &Project, host: Host, row: usize, signal: impl Fn(&Row) -> Option<bool>) -> Option<String> {
     if let Host::Track(track) = host
         && track >= project.tracks.len()
     {
@@ -32,12 +32,12 @@ pub fn duck_refusal(project: &Project, host: Host, row: usize) -> Option<String>
     let Some(entry) = rack.get(row) else {
         return Some(format!("No row at {at}: the rack has {}", counted(rack.len(), "row")));
     };
-    let Row::Effect(slot @ fx::Slot { params: fx::Params::Sidechain(_), .. }) = entry else {
+    let Some(signalled) = signal(entry) else {
         let kind = presets::kind_of(entry).unwrap_or_default();
         let arp = if entry.is_midi() { "; write flatten true prints a midi row's arp" } else { "" };
         return Some(format!("{at} is a {kind} row; duck takes a sidechain row, whose DUCK section holds FLATTEN{arp}"));
     };
-    if slot.source().is_none() {
+    if !signalled {
         return Some(format!("{at} takes its signal from no track, so it ducks nothing and its face shows no FLATTEN; write its sourceTrack first"));
     }
     if project.lock {

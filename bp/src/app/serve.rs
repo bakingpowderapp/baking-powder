@@ -1468,7 +1468,7 @@ impl Host for App {
 
     fn duck(&mut self, row: Option<(crate::project::Host, usize)>) -> Result<String, String> {
         let (host, row) = row.or_else(|| self.shown().filter(|_| self.core_shown())).ok_or("duck takes a sidechain row; pass row as tracks/T/rack/R, returns/N/rack/R or master/rack/R, or open one in the app")?;
-        if let Some(refusal) = mcp::duck_refusal(&self.project, host, row) {
+        if let Some(refusal) = mcp::duck_refusal(&self.project, host, row, sidechain_signalled) {
             return Err(refusal);
         }
         let before = self.project.clone();
@@ -1779,4 +1779,11 @@ fn start_listen(project: &Project, against: Option<Project>, waves: &[Arc<Wave>]
         reductions.push(current);
         Some((Listened { heard: ear.finish(), null: nulled.map(Nulled::finish), reductions, over, tracks, returns, preview: previewing.map(Previewing::finish) }, file.map(Wav::finish)))
     })
+}
+
+fn sidechain_signalled(row: &Row) -> Option<bool> {
+    match row {
+        Row::Effect(slot @ fx::Slot { params: Params::Sidechain(_), .. }) => Some(slot.source().is_some()),
+        _ => None,
+    }
 }

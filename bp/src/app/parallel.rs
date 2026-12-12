@@ -2,12 +2,13 @@ use super::*;
 use super::automation::Armed;
 use super::draw_generator::readings;
 use super::edit::{Clipboard, Copied};
-use crate::project::{band_rows, chained};
+use crate::project::{EFFECTS_ONLY, band_rows, chained};
 use crate::rack::{Bound, Listing};
 use std::ops::Range;
 
 const TV_ROWS: i32 = face::READOUT_ROWS;
 const CHAIN_ROWS: usize = (face::ROWS - TV_ROWS - 1) as usize;
+const PASTE: &str = "PASTE";
 
 fn band_copies(rows: &[Copied]) -> Vec<&Copied> {
     let copies: Vec<Row> = rows.iter().map(|copied| copied.row).collect();
@@ -477,6 +478,10 @@ impl App {
             return false;
         };
         let kept = band_copies(rows);
+        let left = rows.len() - kept.len();
+        if left > 0 {
+            self.notice = Some(Notice { band: PASTE, name: format!("{} LEFT OUT", counted(left as i32, ROW)), reason: EFFECTS_ONLY });
+        }
         let here = song == self.disk.song;
         let signalled: Vec<Row> = kept.iter().map(|copied| if here { self.project.signalled_on(host, copied.row) } else { copied.row.renumbered(|_| None) }).collect();
         let pasted = self.land_band(head, band, signalled);

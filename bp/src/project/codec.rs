@@ -718,12 +718,12 @@ fn stretch_from_json(json: &Json) -> Option<(f64, f64, Option<f64>)> {
     (to - from >= Span::LEAST).then_some((from, to, at("levelDb")))
 }
 
-fn span_from_json(json: &Json) -> Option<Span> {
+pub fn span_from_json(json: &Json) -> Option<Span> {
     let (from, to, level) = stretch_from_json(json)?;
     Some(Span { from, to, level: level?.clamp(-File::DECIBELS, File::DECIBELS) })
 }
 
-fn ceiling_from_json(json: &Json) -> Option<Ceiling> {
+pub fn ceiling_from_json(json: &Json) -> Option<Ceiling> {
     let (from, to, level) = stretch_from_json(json)?;
     Some(Ceiling { from, to, level: level.unwrap_or(0.0).clamp(Ceiling::FLOOR, 0.0) })
 }

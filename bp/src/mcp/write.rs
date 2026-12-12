@@ -2,8 +2,8 @@ use super::tools::{self, Host, flag_arg, revision_arg, text_arg};
 use super::{aim, arrange, counted, harmony, library, notes, path, presets};
 use crate::arp::Arp;
 use sdk::json::{Json, tidy};
-use crate::project::codec::{Laned, TRACK_GAIN, clip_from_json, fade_to_json, fades_from_json, lanes_landed, palette_column, palette_spelled};
-use crate::project::{BEATS_PER_BAR, Clip, DECKS, DEFAULT_BPM, Host as Owner, LEAST_BPM, LONGEST_TICKS, LfoField, MOST_BPM, Note, Project, RACK_ROWS, Row, SEND_COUNT, Slope, SongNote, TRACKS, beats, moved_index, plays_no_core, removed_index, ticks, warp};
+use crate::project::codec::{Laned, TRACK_GAIN, clip_from_json, fade_to_json, fades_from_json, ceiling_from_json, lanes_landed, palette_column, palette_spelled, span_from_json};
+use crate::project::{BEATS_PER_BAR, Ceiling, Clip, DECKS, DEFAULT_BPM, File, Host as Owner, LEAST_BPM, LONGEST_TICKS, LfoField, MOST_BPM, Note, Project, RACK_ROWS, Row, SEND_COUNT, Slope, SongNote, Span, TRACKS, beats, moved_index, plays_no_core, removed_index, ticks, warp};
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -24,6 +24,9 @@ const CURVES: &str = "curves";
 const NODES: &str = "nodes";
 const NOTES: &str = "notes";
 const PALETTE: &str = "palette";
+const WAVE: &str = "wave";
+const SPANS: &str = "spans";
+const CEILINGS: &str = "ceilings";
 const LANES: [&str; 2] = [CURVES, "lfos"];
 const IMPORTING: &str = "importing ";
 const UPLOADED: &str = "importing upload ";
@@ -699,7 +702,7 @@ impl Racks {
 
 #[derive(Default)]
 struct Lists {
-    moved: Vec<(Vec<String>, Vec<Option<usize>>)>,
+    moved: Vec<(Vec<String>, Vec<Option<usize>>, usize)>,
     gone: Vec<(Vec<String>, String)>,
 }
 
@@ -707,7 +710,11 @@ impl Lists {
     fn clips(document: &Json) -> Lists {
         let tracks = document.get("tracks").and_then(Json::as_array).map_or(0, |tracks| tracks.len().min(TRACKS));
         let mut lists = Lists::default();
-        lists.extend((0..tracks).map(|track| (vec![String::from("tracks"), track.to_string(), String::from(CLIPS)], arrange::sorted_slots(document, track))));
+        lists.extend((0..tracks).map(|track| {
+            let landed = arrange::sorted_slots(document, track);
+            let slots = landed.iter().flatten().count();
+            (vec![String::from("tracks"), track.to_string(), String::from(CLIPS)], landed, slots)
+        }));
         lists
     }
 
@@ -736,12 +743,12 @@ impl Lists {
                 }
                 for (node, tick) in ticks.iter().enumerate().filter(|(node, _)| landed[*node].is_none()) {
                     let why = match tick.and_then(|tick| order.iter().find(|first| ticks[**first] == Some(tick)).map(|first| (tick, first))) {
-                        Some((tick, first)) => format!("node {first} holds beat {} first, and a curve keeps one node a beat", tidy(beats(tick))),
-                        None => format!("it does not read; a node takes a beat or bar, 0 or more, and a value{}", if gain { " or valueDb" } else { "" }),
+                        Some((tick, first)) => format!("dropped, node {first} holds beat {} first, and a curve keeps one node a beat", tidy(beats(tick))),
+                        None => format!("dropped, it does not read; a node takes a beat or bar, 0 or more, and a value{}", if gain { " or valueDb" } else { "" }),
                     };
                     lists.gone.push(([&list[..], &[node.to_string()]].concat(), why));
                 }
-                lists.extend([(list, landed)]);
+                lists.extend([(list, landed, order.len())]);
             }
         }
         for track in 0..count {
@@ -759,9 +766,20 @@ impl Lists {
                 }
                 let list = [&at[..], &[index.to_string(), String::from(NOTES)]].concat();
                 for note in (0..landed.len()).filter(|note| landed[*note].is_none()) {
-                    lists.gone.push(([&list[..], &[note.to_string()]].concat(), String::from("a note takes a whole pitch 0 to 127, startBeat 0 or more and lengthBeats above 0; the notes after it moved up one")));
+                    lists.gone.push(([&list[..], &[note.to_string()]].concat(), String::from("dropped, a note takes a whole pitch 0 to 127, startBeat 0 or more and lengthBeats above 0; the notes after it moved up one")));
                 }
-                lists.extend([(list, landed)]);
+                lists.extend([(list, landed, notes.len())]);
+            }
+        }
+        for track in 0..count {
+            let at = vec![String::from("tracks"), track.to_string(), String::from(CLIPS)];
+            let held = path::locate(kept, &at).and_then(Json::as_array).unwrap_or(&[]);
+            for (index, clip) in path::locate(laid, &at).and_then(Json::as_array).unwrap_or(&[]).iter().enumerate().take(held.len()) {
+                if let (Some(written), Some(waved)) = (clip.get(WAVE), held[index].get(WAVE)) {
+                    let wave = [&at[..], &[index.to_string(), String::from(WAVE)]].concat();
+                    lists.spans(&wave, written, waved);
+                    lists.ceilings(&wave, written, waved);
+                }
             }
         }
         let written = laid.get(PALETTE).and_then(Json::as_array).unwrap_or(&[]);
@@ -772,25 +790,88 @@ impl Lists {
         if landed.iter().flatten().count() == held.len() {
             for (index, entry) in written.iter().enumerate() {
                 let why = match overwritten(index) {
-                    _ if columns[index].is_none() => Some(format!("a palette entry takes deck 0 to {} and degree 1 to 7", DECKS - 1)),
-                    Some((later, (deck, degree))) if palette_spelled(entry) => Some(format!("entry {later} written after it sets deck {deck} degree {degree}, and the palette keeps one entry a column")),
+                    _ if columns[index].is_none() => Some(format!("dropped, a palette entry takes deck 0 to {} and degree 1 to 7", DECKS - 1)),
+                    Some((later, (deck, degree))) if palette_spelled(entry) => Some(format!("dropped, entry {later} written after it sets deck {deck} degree {degree}, and the palette keeps one entry a column")),
                     _ => None,
                 };
                 lists.gone.extend(why.map(|why| (vec![String::from(PALETTE), index.to_string()], why)));
             }
-            lists.extend([(vec![String::from(PALETTE)], landed)]);
+            lists.extend([(vec![String::from(PALETTE)], landed, held.len())]);
         }
         lists
     }
 
-    fn extend(&mut self, lists: impl IntoIterator<Item = (Vec<String>, Vec<Option<usize>>)>) {
-        self.moved.extend(lists.into_iter().filter(|(_, landed)| landed.iter().enumerate().any(|(index, at)| *at != Some(index))));
+    fn spans(&mut self, wave: &[String], written: &Json, held: &Json) {
+        let read: Vec<Option<Span>> = written.get(SPANS).and_then(Json::as_array).unwrap_or(&[]).iter().map(span_from_json).collect();
+        let mut file = File::new(String::new());
+        let mut origins: Vec<usize> = Vec::new();
+        for (index, span) in read.iter().enumerate().filter_map(|(index, span)| span.map(|span| (index, span))) {
+            let before: Vec<(usize, Span)> = origins.iter().copied().zip(file.spans.iter().copied()).collect();
+            let at = file.lay_span(span);
+            origins = file.spans.iter().enumerate().map(|(slot, piece)| if slot == at { index } else { before.iter().find(|(_, whole)| whole.from <= piece.from && piece.to <= whole.to).map_or(index, |(origin, _)| *origin) }).collect();
+        }
+        if file.spans.len() != held.get(SPANS).and_then(Json::as_array).map_or(0, <[Json]>::len) {
+            return;
+        }
+        let list = [wave, &[String::from(SPANS)]].concat();
+        let mut landed = Vec::new();
+        for (index, span) in read.iter().enumerate() {
+            let pieces: Vec<usize> = (0..origins.len()).filter(|slot| origins[*slot] == index).collect();
+            let at = [&list[..], &[index.to_string()]].concat();
+            let Some(span) = span else {
+                self.gone.push((at, format!("dropped, a span takes fromSeconds and toSeconds {} s or more apart and a levelDb", Span::LEAST)));
+                landed.push(None);
+                continue;
+            };
+            if let [slot] = pieces[..]
+                && file.spans[slot] == *span
+            {
+                landed.push(Some(slot));
+                continue;
+            }
+            landed.push(None);
+            let later: Vec<String> = read.iter().enumerate().skip(index + 1).filter(|(_, other)| other.is_some_and(|other| other.from < span.to && other.to > span.from)).map(|(later, _)| later.to_string()).collect();
+            let kept_as = match pieces[..] {
+                [] => String::from("dropped, all of it"),
+                [slot] => format!("trimmed to {} to {} s at spans/{slot}, the rest", tidy(file.spans[slot].from), tidy(file.spans[slot].to)),
+                _ => format!("split into spans {}, the rest", pieces.iter().map(usize::to_string).collect::<Vec<_>>().join(", ")),
+            };
+            let noun = if later.len() == 1 { "span" } else { "spans" };
+            self.gone.push((at, format!("{kept_as} held by {noun} {} written after it, as a later span replaces an earlier one where they overlap", later.join(", "))));
+        }
+        self.extend([(list, landed, file.spans.len())]);
+    }
+
+    fn ceilings(&mut self, wave: &[String], written: &Json, held: &Json) {
+        let read: Vec<Option<Ceiling>> = written.get(CEILINGS).and_then(Json::as_array).unwrap_or(&[]).iter().map(ceiling_from_json).collect();
+        let mut file = File::new(String::new());
+        for ceiling in read.iter().flatten() {
+            file.lay_ceiling(*ceiling);
+        }
+        if file.ceilings.len() != held.get(CEILINGS).and_then(Json::as_array).map_or(0, <[Json]>::len) {
+            return;
+        }
+        let list = [wave, &[String::from(CEILINGS)]].concat();
+        let mut landed = vec![None; read.len()];
+        for (slot, ceiling) in file.ceilings.iter().enumerate() {
+            if let Some(index) = (0..read.len()).find(|index| landed[*index].is_none() && read[*index] == Some(*ceiling)) {
+                landed[index] = Some(slot);
+            }
+        }
+        for index in (0..read.len()).filter(|index| read[*index].is_none()) {
+            self.gone.push(([&list[..], &[index.to_string()]].concat(), format!("dropped, a ceiling takes fromSeconds and toSeconds {} s or more apart", Span::LEAST)));
+        }
+        self.extend([(list, landed, file.ceilings.len())]);
+    }
+
+    fn extend(&mut self, lists: impl IntoIterator<Item = (Vec<String>, Vec<Option<usize>>, usize)>) {
+        self.moved.extend(lists.into_iter().filter(|(_, landed, slots)| *slots != landed.len() || landed.iter().enumerate().any(|(index, at)| *at != Some(index))));
     }
 
     fn relaid<'a>(&self, mut relaid: Cow<'a, Json>) -> Result<Cow<'a, Json>, String> {
-        for (list, landed) in &self.moved {
+        for (list, landed, slots) in &self.moved {
             let entries = path::locate(&relaid, list).and_then(Json::as_array).unwrap_or(&[]);
-            let mut kept = vec![Json::Null; landed.iter().flatten().count()];
+            let mut kept = vec![Json::Null; *slots];
             for (entry, at) in entries.iter().zip(landed) {
                 if let Some(slot) = at.and_then(|at| kept.get_mut(at)) {
                     *slot = entry.clone();
@@ -803,12 +884,14 @@ impl Lists {
 
     fn relanded(&self) -> Vec<String> {
         let mut out = Vec::new();
-        for (list, landed) in self.moved.iter().filter(|(list, _)| list.last().is_none_or(|key| key != NOTES)) {
+        for (list, landed, _) in self.moved.iter().filter(|(list, _, _)| list.last().is_none_or(|key| key != NOTES)) {
             let (written, now): (Vec<String>, Vec<String>) = landed.iter().enumerate().filter_map(|(written, at)| at.filter(|at| *at != written).map(|at| (written.to_string(), at.to_string()))).unzip();
             if !written.is_empty() {
                 let (noun, why) = match list.last().map(String::as_str) {
                     Some(CLIPS) => ("clip", "a track keeping its clips in startBeat order"),
                     Some(PALETTE) => ("entry", "the palette keeping one entry a column, in deck then degree order, its defaults left out"),
+                    Some(SPANS) => ("span", "a wave keeping its spans in fromSeconds order"),
+                    Some(CEILINGS) => ("ceiling", "a wave keeping its ceilings in fromSeconds then toSeconds order"),
                     _ => ("node", "a curve keeping its nodes in beat order"),
                 };
                 let (noun, sit) = if written.len() == 1 { (String::from(noun), "sits") } else { (format!("{}s", noun.strip_suffix('y').map_or_else(|| String::from(noun), |stem| format!("{stem}ie"))), "sit") };
@@ -819,8 +902,8 @@ impl Lists {
     }
 
     fn dropped(&self, document: &Json, sent: impl Fn(&[String]) -> bool, racks: &Racks) -> Vec<String> {
-        let mut lines: Vec<String> = self.gone.iter().map(|(at, why)| format!("{}: dropped, {why}", path::joined(&racks.written(at).unwrap_or_else(|| at.clone())))).collect();
-        for (list, landed) in self.moved.iter().filter(|(list, _)| list.last().is_some_and(|key| key == CLIPS)) {
+        let mut lines: Vec<String> = self.gone.iter().map(|(at, why)| format!("{}: {why}", path::joined(&racks.written(at).unwrap_or_else(|| at.clone())))).collect();
+        for (list, landed, _) in self.moved.iter().filter(|(list, _, _)| list.last().is_some_and(|key| key == CLIPS)) {
             let gone: Vec<String> = landed.iter().enumerate().filter(|(_, at)| at.is_none()).map(|(index, _)| index.to_string()).collect();
             if gone.is_empty() {
                 continue;
@@ -843,7 +926,7 @@ impl Lists {
 
     fn renumbered(&self, steps: &[String], to: impl Fn(&[Option<usize>], usize) -> Option<Option<usize>>) -> Option<Vec<String>> {
         let mut steps = steps.to_vec();
-        for (list, landed) in &self.moved {
+        for (list, landed, _) in &self.moved {
             if steps.starts_with(list)
                 && let Some(index) = steps.get(list.len()).and_then(|index| index.parse().ok()).and_then(|index| to(landed, index))
             {

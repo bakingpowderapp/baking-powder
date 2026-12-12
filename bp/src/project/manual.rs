@@ -142,12 +142,12 @@ fn wave(fields: &mut Fields) {
     span.push("fromSeconds", Json::from("number 0 or more: span start in the file"));
     span.push("toSeconds", Json::from("number above fromSeconds: span end"));
     span.manual("levelDb", bounded(0.0, -File::DECIBELS..=File::DECIBELS, false), "the span's level");
-    fields.push("spans", listed("nonoverlapping file-time spans with independent levels", span.into_json()));
+    fields.push("spans", listed("nonoverlapping file-time spans with independent levels, kept in fromSeconds order; a later one replaces an earlier one where they overlap", span.into_json()));
     let mut ceiling = Fields::new();
     ceiling.push("fromSeconds", Json::from("number 0 or more: where in the file the box starts"));
     ceiling.push("toSeconds", Json::from("number at least 0.01 above fromSeconds: where the box ends"));
     ceiling.manual("levelDb", bounded(0.0, Ceiling::FLOOR..=0.0, false), "the box's top edge: nothing inside it plays louder, both channels and both swings, as the wave view draws the wave after levelDb, spans and fades; a limiter turns just the loudest moments down to touch it, ramping 3 ms in and 12 ms out, spilling at most one ramp past the box");
-    fields.push("ceilings", listed("file-time boxes that may overlap, the lowest holding where they do", ceiling.into_json()));
+    fields.push("ceilings", listed("file-time boxes that may overlap, the lowest holding where they do; kept in fromSeconds then toSeconds order", ceiling.into_json()));
     let mut rise = Fields::new();
     rise.push("fromSeconds", Json::from("number 0 to toSeconds: where in the file the level starts to rise from floorDb, at floorDb before; omit fadeIn for none"));
     rise.push("toSeconds", Json::from("number above 0: where it reaches full level, full after; never past fadeOut's fromSeconds"));

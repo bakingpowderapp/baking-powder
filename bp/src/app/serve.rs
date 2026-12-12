@@ -82,6 +82,12 @@ struct Dynamic {
     kind: &'static str,
 }
 
+struct Flat {
+    track: usize,
+    was: Track,
+    failed: Option<files::Unflat>,
+}
+
 pub(super) struct Landing {
     call: mcp::Call,
     path: String,
@@ -149,7 +155,7 @@ pub(super) struct Agent {
     heard_before: Vec<Remembered>,
     landing: Vec<Landing>,
     rendering: Option<mcp::Call>,
-    flat: Vec<(usize, Track)>,
+    flat: Vec<Flat>,
     staging: Option<Staging>,
     server: Option<mcp::Server>,
     revisions: mcp::Revisions,
@@ -429,23 +435,30 @@ impl App {
         if matches!(&self.disk.exporting, Some(files::Exporting { rendering: files::Rendering::Sound(files::Bound::Flatten { .. }, _), .. })) {
             return;
         }
-        let asked = std::mem::take(&mut self.agent.flat);
-        if asked.is_empty() {
+        let flat = std::mem::take(&mut self.agent.flat);
+        if flat.is_empty() {
             return;
         }
-        let (landed, left): (Vec<(usize, Track)>, Vec<(usize, Track)>) = asked.into_iter().partition(|(track, was)| self.project.tracks.get(*track).is_some_and(|now| now != was));
-        let left: Vec<String> = left.iter().rev().map(|(track, was)| tracked(*track, &was.name)).collect();
-        let left = match left.len() {
-            0 => String::new(),
-            1 => format!("; {} was left as it was: {unlanded}", left[0]),
-            _ => format!("; {} were left as they were: {unlanded}", left.join(", ")),
-        };
-        if landed.is_empty() {
-            return self.agent.rendered(Err(format!("Nothing was flattened{left}")));
+        let told = self.flat_report(flat, unlanded);
+        self.agent.rendered(told);
+    }
+
+    pub(super) fn flat_failed(&mut self, track: usize, unflat: files::Unflat) {
+        if let Some(flat) = self.agent.flat.iter_mut().find(|flat| flat.track == track) {
+            flat.failed = Some(unflat);
         }
-        let held: Vec<String> = landed.iter().rev().map(|(track, _)| self.flat_held(*track)).collect();
+    }
+
+    fn flat_report(&self, flat: Vec<Flat>, unlanded: &str) -> Result<String, String> {
+        let (landed, left): (Vec<Flat>, Vec<Flat>) = flat.into_iter().partition(|flat| flat.failed.is_none() && self.project.tracks.get(flat.track).is_some_and(|now| *now != flat.was));
+        let failed: Vec<String> = left.iter().rev().map(|flat| format!("{}: {}", tracked(flat.track, &flat.was.name), flat.failed.map_or(unlanded, |unflat| unflat_told(unflat)))).collect();
+        let failed = headed(if failed.len() == 1 { "Not flattened, left as it was:" } else { "Not flattened, left as they were:" }, &failed);
+        if landed.is_empty() {
+            return Err(format!("Nothing was flattened.{failed}"));
+        }
+        let held: Vec<String> = landed.iter().rev().map(|flat| self.flat_held(flat.track)).collect();
         let each = if landed.len() == 1 { "" } else { " each" };
-        self.agent.rendered(Ok(format!("Flattened {} to audio, one undo step{each}: {}. The clip, rendered through its tail with the notes of the tracks it follows, takes the place of the track's clips; its rack, sound, follows and other lanes are cleared, its name, brief, mix, gain and send lanes and group kept{left}", mcp::counted(landed.len(), "track"), held.join("; "))));
+        Ok(format!("Flattened {} to audio, one undo step{each}. The clip, rendered through its tail with the notes of the tracks it follows, takes the place of the track's clips; its rack, sound, follows and other lanes are cleared, its name, brief, mix, gain and send lanes and group kept.{}{failed}", mcp::counted(landed.len(), "track"), headed("Turned audio:", &held)))
     }
 
     fn flat_held(&self, track: usize) -> String {
@@ -903,6 +916,22 @@ fn lined(mut project: Project, lineup: &mcp::Lineup) -> Result<Project, (usize, 
         }
     }
     Ok(project)
+}
+
+fn unflat_told(unflat: files::Unflat) -> &'static str {
+    match unflat {
+        files::Unflat::Unstarted => "its render would not start",
+        files::Unflat::Failed => "its render failed",
+        files::Unflat::Unreadable => "its render could not be read back",
+        files::Unflat::Gone => "the track was gone when its render ended",
+    }
+}
+
+fn headed(title: &str, lines: &[String]) -> String {
+    if lines.is_empty() {
+        return String::new();
+    }
+    format!("\n{title}{}", lines.iter().map(|line| format!("\n  {line}")).collect::<String>())
 }
 
 fn tracked(track: usize, name: &str) -> String {
@@ -1412,12 +1441,12 @@ impl Host for App {
             let picked: Vec<String> = self.selection.picked_tracks().into_iter().filter(|&track| track < self.project.tracks.len()).map(|track| named(self, track)).collect();
             return Err(format!("FLATTEN is not in the app's header, as no track picked there, {}, is an audio or MIDI track with clips on it or on a track it follows; pass track", picked.join(", ")));
         }
-        let asked: Vec<(usize, Track)> = targets.iter().map(|target| (target.head, self.project.tracks[target.head].clone())).collect();
+        let told: Vec<String> = targets.iter().rev().map(|target| named(self, target.head)).collect();
+        self.agent.flat = targets.iter().map(|target| Flat { track: target.head, was: self.project.tracks[target.head].clone(), failed: None }).collect();
         if !self.flatten_tracks(targets) {
-            return Err(String::from("The render would not start"));
+            let flat = std::mem::take(&mut self.agent.flat);
+            return Err(self.flat_report(flat, "its render would not start").map_or_else(|text| text, |_| String::from("The render would not start")));
         }
-        let told: Vec<String> = asked.iter().rev().map(|(track, _)| named(self, *track)).collect();
-        self.agent.flat = asked;
         Ok(format!("Flattening {}", told.join(", ")))
     }
 

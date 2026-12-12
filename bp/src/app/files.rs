@@ -35,6 +35,10 @@ pub(super) const EXPORTING: &str = "EXPORTING";
 const BOUNCING: &str = "BOUNCING";
 pub(super) const FLATTENING: &str = "FLATTENING";
 const FLATTEN_SILENCE: f32 = 1e-3;
+const FLATTEN: &str = "FLATTEN";
+const WONT_START: &str = "WON'T START";
+const RENDER_FAILED: &str = "RENDER FAILED";
+const TRACK_GONE: &str = "TRACK GONE";
 const BOUNCE: &str = "Bounce";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -128,6 +132,25 @@ pub(super) struct Flattening {
     pub(super) head: usize,
     start: i32,
     song: i32,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Unflat {
+    Unstarted,
+    Failed,
+    Unreadable,
+    Gone,
+}
+
+impl Unflat {
+    fn reason(self) -> &'static str {
+        match self {
+            Unflat::Unstarted => WONT_START,
+            Unflat::Failed => RENDER_FAILED,
+            Unflat::Unreadable => UNREADABLE,
+            Unflat::Gone => TRACK_GONE,
+        }
+    }
 }
 
 pub(super) enum Bound {
@@ -1071,10 +1094,11 @@ impl App {
             let flattening = queue.remove(0);
             let project = Self::flattened_project(&unflattened, flattening.head);
             let span = (flattening.start, flattening.start + flattening.song);
+            let name = self.project.tracks[flattening.head].name.clone();
             let Some(export) = audio::Export::start(&project, &self.pool.waves, self.analyses(), span, audio::Tail::Rings) else {
+                self.flatten_failed(flattening.head, name, Unflat::Unstarted);
                 continue;
             };
-            let name = self.project.tracks[flattening.head].name.clone();
             let length = spanned(flattening.song).to_uppercase();
             let title = if total > 1 { format!("{FLATTENING} {} OF {total} · {length}", total - queue.len()) } else { format!("{FLATTENING} · {length}") };
             self.disk.exporting = Some(Exporting { rendering: Rendering::Sound(Bound::Flatten { flattening, rest: queue, total, unflattened }, export), name, title, age: 0.0 });
@@ -1109,14 +1133,27 @@ impl App {
     }
 
     fn land_flatten(&mut self, flattening: Flattening, rest: Vec<Flattening>, total: usize, unflattened: Box<Project>, bytes: Option<Vec<u8>>) {
-        let Some(original) = self.project.tracks.get(flattening.head).cloned() else {
-            return;
-        };
+        if let Err(unflat) = self.flat_landed(&flattening, bytes) {
+            let name = unflattened.tracks.get(flattening.head).map_or_else(String::new, |track| track.name.clone());
+            self.flatten_failed(flattening.head, name, unflat);
+        }
+        if !rest.is_empty() {
+            self.run_flatten(rest, total, unflattened);
+        }
+    }
+
+    fn flatten_failed(&mut self, head: usize, name: String, unflat: Unflat) {
+        self.render_failed(name.clone());
+        self.notice = Some(Notice { band: FLATTEN, name, reason: unflat.reason() });
+        self.flat_failed(head, unflat);
+    }
+
+    fn flat_landed(&mut self, flattening: &Flattening, bytes: Option<Vec<u8>>) -> Result<(), Unflat> {
+        let original = self.project.tracks.get(flattening.head).cloned().ok_or(Unflat::Gone)?;
+        let bytes = bytes.ok_or(Unflat::Failed)?;
         let bpm = self.project.bpm;
         let least = (f64::from(wav::SAMPLE_RATE) * 60.0 / bpm * beats(flattening.song)).round() as usize;
-        let Some(wave) = bytes.and_then(|bytes| Wave::parse(self.pool.fresh_name(&original.name), String::new(), &bytes).ok()).map(|wave| trimmed(wave, least)) else {
-            return self.render_failed(original.name);
-        };
+        let wave = Wave::parse(self.pool.fresh_name(&original.name), String::new(), &bytes).map(|wave| trimmed(wave, least)).map_err(|_| Unflat::Unreadable)?;
         let name = wave.name.clone();
         let length = (wave.seconds() * bpm / 60.0 * f64::from(TICKS_PER_BEAT)).ceil().max(1.0) as i32;
         self.pool.keep(wave, None);
@@ -1129,9 +1166,7 @@ impl App {
         self.show(None);
         self.selection.clips = vec![(flattening.head, flattening.start)];
         self.finish_edit();
-        if !rest.is_empty() {
-            self.run_flatten(rest, total, unflattened);
-        }
+        Ok(())
     }
 
     fn land_bounce(&mut self, name: String, at: usize, joins: bool, start: i32, length: i32, bytes: Option<Vec<u8>>) {
@@ -1203,7 +1238,7 @@ impl App {
                         Bound::Track { at, joins, start, length } => self.land_bounce(exporting.name, at, joins, start, length, bytes),
                         Bound::Flatten { flattening, rest, total, unflattened } => {
                             self.land_flatten(flattening, rest, total, unflattened, bytes);
-                            self.flatten_told("its render failed");
+                            self.flatten_told("its render never ran");
                         }
                         Bound::Swell { track, start, end } => self.land_swell(track, start, end, bytes),
                     }

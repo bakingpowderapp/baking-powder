@@ -50,6 +50,10 @@ fn song_lfos(automation: &Automation, rack: &[Row]) -> Vec<LaneLfo> {
     automation.waves().into_iter().filter(|lfo| lfo.aim.fits(rack)).collect()
 }
 
+fn without(rows: &[Row], at: usize) -> impl Iterator<Item = &Row> {
+    rows.iter().enumerate().filter(move |(index, _)| *index != at).map(|(_, row)| row)
+}
+
 fn sounding(rack: &[Row]) -> Vec<bool> {
     rack.iter().zip(idle_rows(rack)).map(|(row, idle)| row.is_effect() && !row.bypassed() && !idle).collect()
 }
@@ -62,28 +66,15 @@ fn pairs(count: usize) -> impl Iterator<Item = (usize, usize)> {
     (0..count).flat_map(move |from| (0..count).map(move |to| (from, to))).filter(|(from, to)| from != to)
 }
 
-fn ahead(mine: &[Row], theirs: &[Row], same: impl Fn(&Row, &Row) -> bool) -> usize {
-    mine.iter().zip(theirs).take_while(|(a, b)| same(a, b)).count()
+fn moved(rows: &[Row], from: usize, to: usize) -> Vec<Row> {
+    let mut rows = rows.to_vec();
+    let row = rows.remove(from);
+    rows.insert(to, row);
+    rows
 }
 
-fn behind(mine: &[Row], theirs: &[Row], same: impl Fn(&Row, &Row) -> bool) -> usize {
-    mine.iter().rev().zip(theirs.iter().rev()).take_while(|(a, b)| same(a, b)).count()
-}
-
-fn spare(longer: &[Row], shorter: &[Row], same: impl Fn(&Row, &Row) -> bool + Copy) -> Option<usize> {
-    let at = shorter.len() - behind(longer, shorter, same);
-    (at <= ahead(longer, shorter, same)).then_some(at)
-}
-
-fn relocated(old: &[Row], new: &[Row], same: impl Fn(&Row, &Row) -> bool + Copy) -> Option<(usize, usize)> {
-    let (ahead, behind) = (ahead(old, new, same), behind(old, new, same));
-    let up: Vec<bool> = old.iter().skip(1).zip(new).map(|(mine, theirs)| same(mine, theirs)).collect();
-    let down: Vec<bool> = old.iter().zip(new.iter().skip(1)).map(|(mine, theirs)| same(mine, theirs)).collect();
-    pairs(old.len()).find(|&(from, to)| {
-        let (first, last) = (from.min(to), from.max(to));
-        let shifted = if from < to { &up } else { &down };
-        first <= ahead && last + behind + 1 >= old.len() && shifted[first..last].iter().all(|&fits| fits) && same(&old[from], &new[to])
-    })
+fn exact_move(old: &[Row], new: &[Row]) -> Option<(usize, usize)> {
+    pairs(old.len()).find(|&(from, to)| moved(old, from, to) == new)
 }
 
 fn reordered(old: &[Row], new: &[Row]) -> Option<(usize, usize)> {
@@ -109,32 +100,37 @@ fn stays(mine: &Row, theirs: &Row) -> bool {
         }
         row
     };
-    mine == theirs || mine.same_kind(theirs) && bare(mine) == bare(theirs)
+    bare(mine) == bare(theirs)
 }
 
 fn reshape(old: &[Row], new: &[Row]) -> Reshape {
-    let ahead = ahead(old, new, stays);
-    let behind = behind(&old[ahead..], &new[ahead..], stays);
+    let ahead = old.iter().zip(new).take_while(|(mine, theirs)| stays(mine, theirs)).count();
+    let behind = old[ahead..].iter().rev().zip(new[ahead..].iter().rev()).take_while(|(mine, theirs)| stays(mine, theirs)).count();
     if old.len() > new.len() && ahead + behind == new.len() {
         return Reshape::Remove(ahead);
     }
     if new.len() > old.len() && ahead + behind == old.len() {
         return Reshape::Insert(ahead);
     }
-    if old.len() == new.len() + 1
-        && let Some(at) = spare(old, new, Row::eq).or_else(|| spare(old, new, Row::same_kind))
-    {
-        return Reshape::Remove(at);
+    if old.len() == new.len() + 1 {
+        let exact = (0..old.len()).find(|&at| without(old, at).eq(new.iter()));
+        let by_kind = || (0..old.len()).find(|&at| without(old, at).zip(new).all(|(a, b)| a.same_kind(b)));
+        if let Some(at) = exact.or_else(by_kind) {
+            return Reshape::Remove(at);
+        }
     }
-    if new.len() == old.len() + 1
-        && let Some(at) = spare(new, old, Row::eq).or_else(|| spare(new, old, Row::same_kind))
-    {
-        return Reshape::Insert(at);
+    if new.len() == old.len() + 1 {
+        let exact = (0..new.len()).find(|&at| without(new, at).eq(old.iter()));
+        let by_kind = || (0..new.len()).find(|&at| without(new, at).zip(old).all(|(a, b)| a.same_kind(b)));
+        if let Some(at) = exact.or_else(by_kind) {
+            return Reshape::Insert(at);
+        }
     }
-    if old.len() == new.len()
-        && let Some((from, to)) = relocated(old, new, Row::eq).or_else(|| relocated(old, new, Row::same_kind))
-    {
-        return Reshape::Move(from, to);
+    if old.len() == new.len() {
+        let by_kind = || pairs(old.len()).find(|&(from, to)| alike(&moved(old, from, to), new));
+        if let Some((from, to)) = exact_move(old, new).or_else(by_kind) {
+            return Reshape::Move(from, to);
+        }
     }
     let disagree = old.iter().zip(new).position(|(a, b)| !a.same_kind(b)).unwrap_or(old.len().min(new.len()));
     if old.len() >= new.len() { Reshape::Remove(disagree) } else { Reshape::Insert(disagree) }

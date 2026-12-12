@@ -2,7 +2,7 @@ use sdk::draw::{DrawList, Rect, Tone};
 use sdk::dsp::svf::{self, BiquadCoeffs};
 use sdk::face::{LABEL_SCALE, WHEEL_PX};
 use sdk::font;
-use crate::eq;
+use crate::eq::{self, Sections};
 use crate::face::soloed;
 use crate::params::{CURVE_HI_HZ, CURVE_LO_HZ, Channel, Eq, EqBand};
 use sdk::spectrum::{self, Spectrum};
@@ -19,13 +19,12 @@ const GRID_DB: [f64; 7] = [-24.0, -18.0, -12.0, -6.0, 0.0, 6.0, 12.0];
 pub(super) const GRID_HZ: [(f64, &str); 3] = [(100.0, "100"), (1000.0, "1k"), (10_000.0, "10k")];
 
 struct Response {
-    coeffs: BiquadCoeffs,
-    weight: f64,
+    sections: Sections,
     channel: Channel,
 }
 
 fn responses(eq: &Eq) -> Vec<Response> {
-    eq.bands.iter().filter(|band| band.on).map(|band| Response { coeffs: eq::design(band, band.gain_db * eq.scale, CURVE_FS), weight: if band.shape.is_plus() { 4.0 } else { 1.0 }, channel: band.channel }).collect()
+    eq.bands.iter().filter(|band| band.on).map(|band| Response { sections: eq::design(band, band.gain_db * eq.scale, CURVE_FS), channel: band.channel }).collect()
 }
 
 fn passes(eq: &Eq) -> Vec<(BiquadCoeffs, f64)> {
@@ -50,7 +49,7 @@ fn pass_db(passes: &[(BiquadCoeffs, f64)], trim_db: f64, hz: f64) -> f64 {
 }
 
 fn lane_db(responses: &[Response], hz: f64, lane: Channel) -> f64 {
-    responses.iter().filter(|r| !(lane == Channel::Mid && r.channel == Channel::Side) && !(lane == Channel::Side && r.channel == Channel::Mid)).map(|r| r.coeffs.magnitude_db(hz, CURVE_FS) * r.weight).sum()
+    responses.iter().filter(|r| !(lane == Channel::Mid && r.channel == Channel::Side) && !(lane == Channel::Side && r.channel == Channel::Mid)).map(|r| r.sections.magnitude_db(hz, CURVE_FS)).sum()
 }
 
 pub(super) fn x_of_hz(hz: f64, w: i32) -> i32 {
@@ -119,11 +118,12 @@ pub(crate) fn draw_curve(list: &mut DrawList, inner: Rect, eq: &Eq, selected: Op
     }
     let responses = responses(eq);
     let passes = passes(eq);
+    let headroom_db = 20.0 * eq::headroom(eq, CURVE_FS).log10();
     let split = responses.iter().any(|r| r.channel != Channel::Stereo);
     let zero = inner.y + y_of_db(0.0, inner.h);
     for column in 0..inner.w {
         let hz = hz_of_x(column, inner.w);
-        let passed = if eq.pass.on { pass_db(&passes, eq.pass.trim_db, hz) } else { 0.0 };
+        let passed = headroom_db + if eq.pass.on { pass_db(&passes, eq.pass.trim_db, hz) } else { 0.0 };
         if split && column % DASH_PERIOD < DASH {
             let y = inner.y + y_of_db(passed + lane_db(&responses, hz, Channel::Side), inner.h);
             list.fill(Rect::new(inner.x + column, y, 1, 1), Tone::Ink50);
@@ -134,10 +134,9 @@ pub(crate) fn draw_curve(list: &mut DrawList, inner: Rect, eq: &Eq, selected: Op
         list.fill(Rect::new(inner.x + column, y, 1, 1), Tone::Ink100);
     }
     if let Some(band) = soloed(eq) {
-        let coeffs = eq::listen(band, CURVE_FS);
-        let weight = if band.shape.is_plus() { 4.0 } else { 1.0 };
+        let sections = eq::listen(band, CURVE_FS);
         for column in (0..inner.w).filter(|column| column % DASH_PERIOD < DASH) {
-            let y = inner.y + y_of_db(coeffs.magnitude_db(hz_of_x(column, inner.w), CURVE_FS) * weight, inner.h);
+            let y = inner.y + y_of_db(sections.magnitude_db(hz_of_x(column, inner.w), CURVE_FS), inner.h);
             list.fill(Rect::new(inner.x + column, y, 1, 1), Tone::Ink100);
         }
     }

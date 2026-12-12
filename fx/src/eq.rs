@@ -5,12 +5,21 @@ use crate::compressor::{gain_reduction, slope_of};
 use crate::params::{Channel, EQ_BANDS, EqBand, Shape};
 use crate::silence::Silence;
 use crate::{Clock, Unit, params};
-use std::f64::consts::PI;
+use std::f64::consts::{FRAC_1_SQRT_2, LN_2, PI, TAU};
 
 const RAMP_SECONDS: f64 = 0.005;
 const PLUS_STAGES: usize = 4;
+const LEAD_STAGES: i32 = PLUS_STAGES as i32 - 1;
+const STEEP_FLAT_Q: f64 = 0.75;
+const SEARCH_STEPS: usize = 48;
+const GOLDEN: f64 = 0.618_033_988_749_894_8;
+const SCAN_LOW_HZ: f64 = 10.0;
+const SCAN_TOP: f64 = 0.4999;
+const SCAN_PER_OCTAVE: f64 = 24.0;
+const MARK_REACH: f64 = LN_2 / 6.0;
+const PASS_TOP: f64 = 0.45;
 const TICKLE: f32 = 1e-25;
-const SHELF_Q: f64 = std::f64::consts::FRAC_1_SQRT_2;
+const SHELF_Q: f64 = FRAC_1_SQRT_2;
 const HOP: usize = 16;
 const SURROUND_Q: f64 = 0.7;
 const SURROUND_SHARE: f64 = 0.5;
@@ -43,6 +52,176 @@ impl Coeffs {
     }
 }
 
+#[derive(Clone, Copy)]
+struct Pair {
+    lead: Coeffs,
+    last: Coeffs,
+}
+
+impl Pair {
+    const FLAT: Pair = Pair { lead: Coeffs::FLAT, last: Coeffs::FLAT };
+    const ZERO: Pair = Pair { lead: Coeffs::ZERO, last: Coeffs::ZERO };
+
+    fn both(c: Coeffs) -> Pair {
+        Pair { lead: c, last: c }
+    }
+
+    fn narrow(sections: Sections) -> Pair {
+        Pair { lead: Coeffs::narrow(sections.lead), last: Coeffs::narrow(sections.last) }
+    }
+
+    fn zip(self, other: Pair, f: impl Fn(f32, f32) -> f32 + Copy) -> Pair {
+        Pair { lead: self.lead.zip(other.lead, f), last: self.last.zip(other.last, f) }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Glide {
+    from: Pair,
+    delta: Pair,
+    target: Pair,
+    run: Pair,
+    steps: f32,
+}
+
+impl Glide {
+    const FLAT: Glide = Glide { from: Pair::FLAT, delta: Pair::ZERO, target: Pair::FLAT, run: Pair::FLAT, steps: 0.0 };
+
+    fn snap(&mut self) {
+        (self.from, self.run, self.delta, self.steps) = (self.target, self.target, Pair::ZERO, 0.0);
+    }
+
+    fn hold(&mut self) {
+        (self.from, self.delta, self.steps) = (self.run, Pair::ZERO, 0.0);
+    }
+
+    fn aim(&mut self, frames: usize) {
+        let step = 1.0 / frames as f32;
+        (self.from, self.delta, self.steps) = (self.run, self.target.zip(self.run, move |t, r| (t - r) * step), 0.0);
+    }
+
+    fn next(&mut self) -> Pair {
+        self.steps += 1.0;
+        let steps = self.steps;
+        self.run = self.from.zip(self.delta, move |from, delta| from + delta * steps);
+        self.run
+    }
+
+    fn settle(&mut self) {
+        self.run = self.target;
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct Sections {
+    pub lead: BiquadCoeffs,
+    pub last: BiquadCoeffs,
+    pub stages: usize,
+}
+
+impl Sections {
+    fn one(c: BiquadCoeffs) -> Sections {
+        Sections { lead: c, last: c, stages: 1 }
+    }
+
+    pub fn magnitude_db(&self, hz: f64, sample_rate: f64) -> f64 {
+        self.lead.magnitude_db(hz, sample_rate) * (self.stages - 1) as f64 + self.last.magnitude_db(hz, sample_rate)
+    }
+
+    fn power(&self, turn: &Turn) -> f64 {
+        turn.power(&self.lead).powi(self.stages as i32 - 1) * turn.power(&self.last)
+    }
+}
+
+struct Turn {
+    cos1: f64,
+    sin1: f64,
+    cos2: f64,
+    sin2: f64,
+}
+
+impl Turn {
+    fn at(hz: f64, sample_rate: f64) -> Turn {
+        let w = TAU * hz / sample_rate;
+        Turn { cos1: w.cos(), sin1: w.sin(), cos2: (2.0 * w).cos(), sin2: (2.0 * w).sin() }
+    }
+
+    fn response(&self, c: &BiquadCoeffs) -> (f64, f64) {
+        let (top_re, top_im) = (c.b0 + c.b1 * self.cos1 + c.b2 * self.cos2, -c.b1 * self.sin1 - c.b2 * self.sin2);
+        let (low_re, low_im) = (1.0 + c.a1 * self.cos1 + c.a2 * self.cos2, -c.a1 * self.sin1 - c.a2 * self.sin2);
+        let size = (low_re * low_re + low_im * low_im).max(f64::MIN_POSITIVE);
+        ((top_re * low_re + top_im * low_im) / size, (top_im * low_re - top_re * low_im) / size)
+    }
+
+    fn power(&self, c: &BiquadCoeffs) -> f64 {
+        let (re, im) = self.response(c);
+        re * re + im * im
+    }
+}
+
+fn resonance(q: f64) -> f64 {
+    if q <= FRAC_1_SQRT_2 { 1.0 } else { q / (1.0 - 0.25 / (q * q)).sqrt() }
+}
+
+fn steep_rise(q: f64) -> f64 {
+    resonance(q.min(STEEP_FLAT_Q)).powi(LEAD_STAGES) * resonance(q)
+}
+
+fn ceiling() -> f64 {
+    steep_rise(Shape::HighPassPlus.max_q())
+}
+
+fn spread(x: f64, q: f64) -> f64 {
+    (1.0 - x) * (1.0 - x) + x / (q * q)
+}
+
+fn most(f: impl Fn(f64) -> f64, mut low: f64, mut high: f64) -> f64 {
+    let mut a = high - GOLDEN * (high - low);
+    let mut b = low + GOLDEN * (high - low);
+    let (mut fa, mut fb) = (f(a), f(b));
+    let mut best = fa.max(fb);
+    for _ in 0..SEARCH_STEPS {
+        if fa > fb {
+            (high, b, fb) = (b, a, fa);
+            a = high - GOLDEN * (high - low);
+            fa = f(a);
+            best = best.max(fa);
+        } else {
+            (low, a, fa) = (a, b, fb);
+            b = low + GOLDEN * (high - low);
+            fb = f(b);
+            best = best.max(fb);
+        }
+    }
+    best
+}
+
+fn steep_peak(last: f64) -> f64 {
+    most(|x| 1.0 / (spread(x, last) * spread(x, STEEP_FLAT_Q).powi(LEAD_STAGES)), 0.0, 1.0).sqrt()
+}
+
+fn steep_q(q: f64) -> f64 {
+    if q <= STEEP_FLAT_Q {
+        return q;
+    }
+    let aim = steep_rise(q);
+    let (mut low, mut high) = (q, aim / STEEP_FLAT_Q.powi(LEAD_STAGES));
+    for _ in 0..SEARCH_STEPS {
+        let mid = (low * high).sqrt();
+        if steep_peak(mid) < aim { low = mid } else { high = mid }
+    }
+    low
+}
+
+fn rise(band: &EqBand, sample_rate: f64) -> f64 {
+    let (_, q) = clamped(band, sample_rate);
+    match band.shape {
+        Shape::HighPass | Shape::LowPass | Shape::LowShelfQ | Shape::HighShelfQ => resonance(q),
+        Shape::HighPassPlus | Shape::LowPassPlus => steep_rise(q),
+        Shape::LowShelf | Shape::HighShelf | Shape::Bell | Shape::Notch => 1.0,
+    }
+}
+
 fn stages(shape: Shape) -> usize {
     if shape.is_plus() { PLUS_STAGES } else { 1 }
 }
@@ -51,26 +230,27 @@ fn clamped(band: &EqBand, sample_rate: f64) -> (f64, f64) {
     (band.hz.min((0.45 * sample_rate).min(20_000.0)).max(20.0), band.q.clamp(0.1, band.shape.max_q()))
 }
 
-pub fn listen(band: &EqBand, sample_rate: f64) -> BiquadCoeffs {
+fn stacked(band: &EqBand, sample_rate: f64, section: impl Fn(f64, f64) -> BiquadCoeffs) -> Sections {
     let (hz, q) = clamped(band, sample_rate);
-    match band.shape {
-        Shape::HighPass | Shape::HighPassPlus => svf::low_pass(hz, q, sample_rate),
-        Shape::LowPass | Shape::LowPassPlus => svf::high_pass(hz, q, sample_rate),
+    if band.shape.is_plus() { Sections { lead: section(hz, q.min(STEEP_FLAT_Q)), last: section(hz, steep_q(q)), stages: PLUS_STAGES } } else { Sections::one(section(hz, q)) }
+}
+
+pub fn listen(band: &EqBand, sample_rate: f64) -> Sections {
+    stacked(band, sample_rate, |hz, q| match band.shape {
+        Shape::HighPass | Shape::HighPassPlus | Shape::LowShelfQ => svf::low_pass(hz, q, sample_rate),
+        Shape::LowPass | Shape::LowPassPlus | Shape::HighShelfQ => svf::high_pass(hz, q, sample_rate),
         Shape::LowShelf => svf::low_pass(hz, SHELF_Q, sample_rate),
-        Shape::LowShelfQ => svf::low_pass(hz, q, sample_rate),
         Shape::HighShelf => svf::high_pass(hz, SHELF_Q, sample_rate),
-        Shape::HighShelfQ => svf::high_pass(hz, q, sample_rate),
         Shape::Bell | Shape::Notch => svf::band_pass(hz, q, sample_rate),
-    }
+    })
 }
 
-fn coefficients(band: &EqBand, scale: f64, sample_rate: f64) -> Coeffs {
-    shaped(band, band.gain_db * scale, sample_rate)
+fn coefficients(band: &EqBand, scale: f64, sample_rate: f64) -> Pair {
+    Pair::narrow(design(band, band.gain_db * scale, sample_rate))
 }
 
-pub fn design(band: &EqBand, gain_db: f64, sample_rate: f64) -> BiquadCoeffs {
-    let (hz, q) = clamped(band, sample_rate);
-    match band.shape {
+pub fn design(band: &EqBand, gain_db: f64, sample_rate: f64) -> Sections {
+    stacked(band, sample_rate, |hz, q| match band.shape {
         Shape::HighPass | Shape::HighPassPlus => svf::high_pass(hz, q, sample_rate),
         Shape::LowShelf => svf::low_shelf(gain_db, hz, sample_rate),
         Shape::LowShelfQ => svf::low_shelf_q(gain_db, hz, q, sample_rate),
@@ -79,11 +259,129 @@ pub fn design(band: &EqBand, gain_db: f64, sample_rate: f64) -> BiquadCoeffs {
         Shape::HighShelf => svf::high_shelf(gain_db, hz, sample_rate),
         Shape::HighShelfQ => svf::high_shelf_q(gain_db, hz, q, sample_rate),
         Shape::LowPass | Shape::LowPassPlus => svf::low_pass(hz, q, sample_rate),
-    }
+    })
 }
 
 fn shaped(band: &EqBand, gain_db: f64, sample_rate: f64) -> Coeffs {
-    Coeffs::narrow(design(band, gain_db, sample_rate))
+    Coeffs::narrow(design(band, gain_db, sample_rate).last)
+}
+
+struct Part {
+    sections: Sections,
+    hz: f64,
+    floor: f64,
+    channel: Channel,
+}
+
+impl Part {
+    fn shaping(band: &EqBand, scale: f64, sample_rate: f64) -> Part {
+        let gain_db = band.gain_db * scale;
+        let floor = if band.shape.has_gain() { dsp::db_to_gain(2.0 * gain_db.max(0.0)) } else { 1.0 };
+        Part { sections: design(band, gain_db, sample_rate), hz: clamped(band, sample_rate).0, floor, channel: band.channel }
+    }
+
+    fn heard(band: &EqBand, sample_rate: f64) -> Part {
+        Part { sections: listen(band, sample_rate), hz: clamped(band, sample_rate).0, floor: 1.0, channel: band.channel }
+    }
+
+    fn lift(&self, turn: &Turn) -> f64 {
+        (self.sections.power(turn) / self.floor).max(1.0)
+    }
+}
+
+struct Passing {
+    coeffs: BiquadCoeffs,
+    gain: f64,
+    hz: f64,
+}
+
+fn passing(pass: &params::BandPass, sample_rate: f64) -> [Option<Passing>; params::PASS_BANDS] {
+    pass.bands.map(|band| {
+        let hz = band.hz.min(PASS_TOP * sample_rate);
+        (pass.on && band.level > 0.0).then(|| Passing { coeffs: svf::band_pass(hz, band.q, sample_rate), gain: band.level * band.q, hz })
+    })
+}
+
+fn loudest(excess: impl Fn(f64) -> f64, marks: impl Iterator<Item = f64>, sample_rate: f64) -> f64 {
+    let (low, high) = (SCAN_LOW_HZ.ln(), (SCAN_TOP * sample_rate).ln());
+    let step = LN_2 / SCAN_PER_OCTAVE;
+    let at = |ln_hz: f64| excess(ln_hz.exp());
+    let (mut best, mut best_at, mut ln_hz) = (f64::NEG_INFINITY, low, low);
+    while ln_hz < high {
+        let level = at(ln_hz);
+        if level > best {
+            (best, best_at) = (level, ln_hz);
+        }
+        ln_hz += step;
+    }
+    let around = |centre: f64, reach: f64| most(at, (centre - reach).max(low), (centre + reach).min(high));
+    marks.map(|hz| around(hz.ln(), MARK_REACH)).fold(around(best_at, step), f64::max).max(best)
+}
+
+pub fn headroom(eq: &params::Eq, sample_rate: f64) -> f64 {
+    let top = ceiling();
+    let soloed = eq.solo.and_then(|at| eq.bands.get(at)).filter(|band| band.on);
+    let passes = passing(&eq.pass, sample_rate);
+    let pass_rise = passes.iter().flatten().map(|passing| passing.gain).sum::<f64>().max(1.0);
+    let rises: f64 = eq.bands.iter().filter(|band| band.on).chain(soloed).map(|band| rise(band, sample_rate)).product();
+    if rises * pass_rise <= top {
+        return 1.0;
+    }
+    let parts = eq.bands.map(|band| band.on.then(|| Part::shaping(&band, eq.scale, sample_rate)));
+    let heard = soloed.map(|band| Part::heard(band, sample_rate));
+    let excess = |hz: f64| {
+        let turn = Turn::at(hz, sample_rate);
+        let summed = passes.iter().flatten().fold((0.0, 0.0), |(re, im), passing| {
+            let (band_re, band_im) = turn.response(&passing.coeffs);
+            (re + passing.gain * band_re, im + passing.gain * band_im)
+        });
+        let pass_lift = (summed.0 * summed.0 + summed.1 * summed.1).max(1.0);
+        let mut lanes = [pass_lift; 2];
+        for part in parts.iter().flatten() {
+            let lift = part.lift(&turn);
+            match part.channel {
+                Channel::Stereo => lanes.iter_mut().for_each(|lane| *lane *= lift),
+                Channel::Mid => lanes[0] *= lift,
+                Channel::Side => lanes[1] *= lift,
+            }
+        }
+        let shaped = lanes[0].max(lanes[1]);
+        heard.as_ref().map_or(shaped, |part| shaped.max(pass_lift * part.lift(&turn)))
+    };
+    let marks = parts.iter().chain([&heard]).flatten().map(|part| part.hz).chain(passes.iter().flatten().map(|passing| passing.hz));
+    let peak = loudest(excess, marks, sample_rate).sqrt();
+    (top / peak).min(1.0)
+}
+
+#[derive(Clone, Copy)]
+struct Ramp {
+    run: f32,
+    target: f32,
+    delta: f32,
+}
+
+impl Ramp {
+    const UNITY: Ramp = Ramp { run: 1.0, target: 1.0, delta: 0.0 };
+
+    fn prepare(&mut self, target: f32, block: &Block) {
+        self.target = target;
+        if block.fresh {
+            self.run = target;
+            self.delta = 0.0;
+        } else {
+            self.delta = (target - self.run) / block.frames as f32;
+        }
+    }
+
+    fn next(&mut self) -> f32 {
+        self.run += self.delta;
+        self.run
+    }
+
+    fn settle(&mut self) {
+        self.run = self.target;
+        self.delta = 0.0;
+    }
 }
 
 fn surround_q(q: f64) -> f64 {
@@ -114,12 +412,10 @@ impl Stage {
     }
 }
 
-fn cascade(stages: &mut [Stage], x: f32, c: Coeffs) -> f32 {
-    let mut y = x;
-    for stage in stages {
-        y = stage.tick(y, c);
-    }
-    y
+fn cascade(stages: &mut [Stage], x: f32, c: Pair) -> f32 {
+    let Some((last, leading)) = stages.split_last_mut() else { return x };
+    let y = leading.iter_mut().fold(x, |y, stage| stage.tick(y, c.lead));
+    last.tick(y, c.last)
 }
 
 struct Block {
@@ -263,9 +559,7 @@ impl Dynamic {
 
 struct Band {
     applied: EqBand,
-    run: Coeffs,
-    target: Coeffs,
-    delta: Coeffs,
+    glide: Glide,
     blend: f32,
     blend_delta: f32,
     left: [Stage; PLUS_STAGES],
@@ -275,7 +569,7 @@ struct Band {
 
 impl Band {
     fn new(applied: EqBand, sample_rate: f64) -> Band {
-        Band { applied, run: Coeffs::FLAT, target: Coeffs::FLAT, delta: Coeffs::ZERO, blend: 0.0, blend_delta: 0.0, left: [Stage::default(); PLUS_STAGES], right: [Stage::default(); PLUS_STAGES], dynamic: Dynamic::new(sample_rate) }
+        Band { applied, glide: Glide::FLAT, blend: 0.0, blend_delta: 0.0, left: [Stage::default(); PLUS_STAGES], right: [Stage::default(); PLUS_STAGES], dynamic: Dynamic::new(sample_rate) }
     }
 
     fn stages(&self) -> usize {
@@ -297,19 +591,17 @@ impl Band {
     fn prepare(&mut self, next: EqBand, block: &Block) {
         let reshaped = block.fresh || next.shape != self.applied.shape || next.channel != self.applied.channel || next.moving() != self.applied.moving();
         if block.fresh || block.rescaled || next != self.applied {
-            self.target = coefficients(&next, block.scale, block.sample_rate);
+            self.glide.target = coefficients(&next, block.scale, block.sample_rate);
             if next.moving() {
                 self.dynamic.retune(&next, block.scale);
             }
             self.applied = next;
         }
         if reshaped {
-            self.run = self.target;
-            self.delta = Coeffs::ZERO;
+            self.glide.snap();
             self.clear();
         } else {
-            let step = 1.0 / block.frames as f32;
-            self.delta = self.target.zip(self.run, |t, r| (t - r) * step);
+            self.glide.aim(block.frames);
         }
         if block.fresh {
             self.blend = self.blend_target();
@@ -320,12 +612,12 @@ impl Band {
     }
 
     fn tick(&mut self, l: f32, r: f32, tickle: f32) -> (f32, f32) {
-        self.run = self.run.zip(self.delta, |c, d| c + d);
+        let coeffs = self.glide.next();
         self.blend = (self.blend + self.blend_delta).clamp(0.0, 1.0);
         if self.applied.moving() {
             return self.tick_moving(l, r, tickle);
         }
-        let (coeffs, blend, stages) = (self.run, self.blend, self.stages());
+        let (blend, stages) = (self.blend, self.stages());
         let dry = 1.0 - blend;
         match self.applied.channel {
             Channel::Stereo => {
@@ -355,8 +647,8 @@ impl Band {
                 self.dynamic.hear(0, in_l);
                 self.dynamic.hear(1, in_r);
                 self.dynamic.advance(&self.applied, 2);
-                let out_l = cascade(&mut self.left[..stages], in_l, self.dynamic.run[0]);
-                let out_r = cascade(&mut self.right[..stages], in_r, self.dynamic.run[1]);
+                let out_l = cascade(&mut self.left[..stages], in_l, Pair::both(self.dynamic.run[0]));
+                let out_r = cascade(&mut self.right[..stages], in_r, Pair::both(self.dynamic.run[1]));
                 (dry * in_l + blend * out_l, dry * in_r + blend * out_r)
             }
             channel => {
@@ -365,7 +657,7 @@ impl Band {
                 let (input, keep) = if channel == Channel::Mid { (mid + tickle, side) } else { (side + tickle, mid) };
                 self.dynamic.hear(0, input);
                 self.dynamic.advance(&self.applied, 1);
-                let out = cascade(&mut self.left[..stages], input, self.dynamic.run[0]);
+                let out = cascade(&mut self.left[..stages], input, Pair::both(self.dynamic.run[0]));
                 let filtered = dry * input + blend * out;
                 let (mid, side) = if channel == Channel::Mid { (filtered, keep) } else { (keep, filtered) };
                 (mid + side, mid - side)
@@ -374,7 +666,7 @@ impl Band {
     }
 
     fn settle(&mut self) {
-        self.run = self.target;
+        self.glide.settle();
         self.blend = self.blend_target();
     }
 
@@ -386,9 +678,7 @@ impl Band {
 struct Listen {
     applied: Option<EqBand>,
     heard: bool,
-    run: Coeffs,
-    target: Coeffs,
-    delta: Coeffs,
+    glide: Glide,
     blend: f32,
     blend_delta: f32,
     left: [Stage; PLUS_STAGES],
@@ -397,7 +687,7 @@ struct Listen {
 
 impl Listen {
     fn new() -> Listen {
-        Listen { applied: None, heard: false, run: Coeffs::FLAT, target: Coeffs::FLAT, delta: Coeffs::ZERO, blend: 0.0, blend_delta: 0.0, left: [Stage::default(); PLUS_STAGES], right: [Stage::default(); PLUS_STAGES] }
+        Listen { applied: None, heard: false, glide: Glide::FLAT, blend: 0.0, blend_delta: 0.0, left: [Stage::default(); PLUS_STAGES], right: [Stage::default(); PLUS_STAGES] }
     }
 
     fn clear(&mut self) {
@@ -414,19 +704,17 @@ impl Listen {
         if let Some(band) = next {
             let reshaped = block.fresh || self.applied.is_none_or(|applied| applied.shape != band.shape || applied.channel != band.channel);
             if block.fresh || self.applied != Some(band) {
-                self.target = Coeffs::narrow(listen(&band, block.sample_rate));
+                self.glide.target = Pair::narrow(listen(&band, block.sample_rate));
                 self.applied = Some(band);
             }
             if reshaped {
-                self.run = self.target;
-                self.delta = Coeffs::ZERO;
+                self.glide.snap();
                 self.clear();
             } else {
-                let step = 1.0 / block.frames as f32;
-                self.delta = self.target.zip(self.run, |t, r| (t - r) * step);
+                self.glide.aim(block.frames);
             }
         } else {
-            self.delta = Coeffs::ZERO;
+            self.glide.hold();
         }
         if block.fresh {
             self.blend = self.blend_target();
@@ -440,9 +728,9 @@ impl Listen {
         let Some(band) = self.applied.filter(|_| self.blend > 0.0 || self.blend_delta > 0.0) else {
             return (eq_l, eq_r);
         };
-        self.run = self.run.zip(self.delta, |c, d| c + d);
+        let coeffs = self.glide.next();
         self.blend = (self.blend + self.blend_delta).clamp(0.0, 1.0);
-        let (coeffs, blend, stages) = (self.run, self.blend, stages(band.shape));
+        let (blend, stages) = (self.blend, stages(band.shape));
         let (heard_l, heard_r) = match band.channel {
             Channel::Stereo => (cascade(&mut self.left[..stages], dry_l + tickle, coeffs), cascade(&mut self.right[..stages], dry_r + tickle, coeffs)),
             Channel::Mid => {
@@ -459,7 +747,7 @@ impl Listen {
     }
 
     fn settle(&mut self) {
-        self.run = self.target;
+        self.glide.settle();
         self.blend = self.blend_target();
     }
 
@@ -488,6 +776,9 @@ pub struct Eq {
     sample_rate: f64,
     bands: [Band; EQ_BANDS],
     listen: Listen,
+    padded: Option<params::Eq>,
+    headroom: f32,
+    pad: Ramp,
     pass: BandPass,
     passing: usize,
     scale: f64,
@@ -506,6 +797,9 @@ impl Unit for Eq {
             sample_rate,
             bands: params::Eq::DEFAULT.bands.map(|band| Band::new(band, sample_rate)),
             listen: Listen::new(),
+            padded: None,
+            headroom: 1.0,
+            pad: Ramp::UNITY,
             pass: BandPass::new(sample_rate),
             passing: 0,
             scale: 1.0,
@@ -551,6 +845,12 @@ impl Unit for Eq {
             band.prepare(next, &block);
         }
         self.listen.prepare(params.solo.and_then(|index| params.bands.get(index)).filter(|band| band.on).copied(), &block);
+        let before = self.headroom;
+        if self.padded != Some(*params) {
+            self.headroom = headroom(params, self.sample_rate) as f32;
+            self.padded = Some(*params);
+        }
+        self.pad.prepare(if block.fresh { self.headroom } else { before.min(self.headroom) }, &block);
         self.scale = params.scale;
         let gain_target = dsp::db_to_gain(params.trim_db) as f32;
         if block.fresh {
@@ -570,8 +870,10 @@ impl Unit for Eq {
                 }
                 let share = self.passing as f64 / span as f64;
                 let (dry_l, dry_r) = (f64::from(l[done]), f64::from(r[done]));
-                let passed = self.pass.tick(dry_l, dry_r, &params.pass, trim);
-                let (x_l, x_r) = shape(&mut self.bands, &mut self.listen, (dry_l + share * (passed.gain * passed.l - dry_l)) as f32, (dry_r + share * (passed.gain * passed.r - dry_r)) as f32, tickle);
+                let pad = f64::from(self.pad.next());
+                let (in_l, in_r) = (pad * dry_l, pad * dry_r);
+                let passed = self.pass.tick(in_l, in_r, &params.pass, trim);
+                let (x_l, x_r) = shape(&mut self.bands, &mut self.listen, (in_l + share * (passed.gain * passed.l - in_l)) as f32, (in_r + share * (passed.gain * passed.r - in_r)) as f32, tickle);
                 gain += gain_delta;
                 let mix = f64::from(self.mix.tick(mix_target));
                 let wet = mix * f64::from(gain);
@@ -584,7 +886,8 @@ impl Unit for Eq {
             None => {
                 for i in done..n {
                     let (dry_l, dry_r) = (l[i], r[i]);
-                    let (x_l, x_r) = shape(&mut self.bands, &mut self.listen, dry_l, dry_r, tickle);
+                    let pad = self.pad.next();
+                    let (x_l, x_r) = shape(&mut self.bands, &mut self.listen, pad * dry_l, pad * dry_r, tickle);
                     gain += gain_delta;
                     let mix = self.mix.tick(mix_target);
                     let dry = 1.0 - mix;
@@ -596,7 +899,8 @@ impl Unit for Eq {
                 let shaped = self.bands.iter().any(Band::sounds) || self.listen.sounds();
                 for i in done..n {
                     let (dry_l, dry_r) = (f64::from(l[i]), f64::from(r[i]));
-                    let mut passed = self.pass.tick(dry_l, dry_r, &params.pass, trim);
+                    let pad = f64::from(self.pad.next());
+                    let mut passed = self.pass.tick(pad * dry_l, pad * dry_r, &params.pass, trim);
                     if shaped {
                         let (x_l, x_r) = shape(&mut self.bands, &mut self.listen, passed.l as f32, passed.r as f32, tickle);
                         (passed.l, passed.r) = (f64::from(x_l), f64::from(x_r));
@@ -613,6 +917,7 @@ impl Unit for Eq {
         for band in &mut self.bands {
             band.settle();
         }
+        self.pad.settle();
         self.listen.settle();
         self.primed = true;
         self.silence.passed(quiet.min(Silence::trailing(l, r)), n);

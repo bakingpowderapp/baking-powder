@@ -491,7 +491,7 @@ fn moved_track(document: &Json, index: &str, to: usize) -> Result<Vec<Edit>, Str
     let group = project.tracks[at].group;
     let under = to.checked_sub(1).map(|above| &project.tracks[others[above]]).is_some_and(|above| above.group || above.inside);
     if group && under && project.tracks.get(before).is_some_and(|below| below.inside) {
-        return Err(among(to));
+        return Err(among(to, (to..=others.len()).find(|&below| others.get(below).is_none_or(|&track| !project.tracks[track].inside)).unwrap_or(others.len())));
     }
     let inside = under && !group;
     let mut order = others.clone();
@@ -528,8 +528,8 @@ fn moved_track(document: &Json, index: &str, to: usize) -> Result<Vec<Edit>, Str
     edits(&project, document, Scope::Whole, marks, marks, &format!("Moved{name} from tracks/{at} to tracks/{to}: {said}")).map(|edits| shifting(edits, shifts))
 }
 
-fn among(to: usize) -> String {
-    format!("tracks/{to} lies among the members of another group; a group lands outside other groups")
+fn among(to: usize, below: usize) -> String {
+    format!("tracks/{to} lies among the members of another group, and a group lands outside other groups; tracks/{below} is just below them")
 }
 
 fn moved_row(document: &Json, steps: &[String], to: usize) -> Result<Vec<Edit>, String> {
@@ -597,7 +597,13 @@ pub(super) fn racked(row: &Json, document: &Json, steps: &[String]) -> Result<Ve
         path::place(&mut probe, owner, landed.clone())?;
         let fits = Row::from_json(row).is_some() && Project::from_json(&probe).is_some_and(|probe| probe.rack(host).len() == project.rack(host).len() + 1);
         if !fits {
-            return Err(format!("{at} takes no {} row there", kind.unwrap_or("such")));
+            let why = match Row::from_json(row) {
+                None => "the row would not read; manual at tracks/1/rack gives each kind's keys",
+                Some(new) if new.takes_notes() && project.cores(host) == Cores::Refused => "only a MIDI track's rack holds midi, Core and bus rows",
+                Some(new) if new.is_bus() && project.rack(host).iter().any(Row::is_bus) => "a rack holds one bus row, and this one has its own",
+                Some(_) => "the app would not keep it",
+            };
+            return Err(format!("{at} takes no {} row there: {why}", kind.unwrap_or("such")));
         }
     }
     let what = kind.map_or_else(|| String::from("a row"), |kind| format!("the {kind} row"));
@@ -845,7 +851,7 @@ pub(super) fn tracked(track: &Json, document: &Json, steps: &[String]) -> Result
     let placed = project.tracks.pop().ok_or("The document would not read as a project")?;
     let under = at.checked_sub(1).is_some_and(|above| project.tracks[above].group || project.tracks[above].inside);
     if placed.group && under && project.tracks.get(at).is_some_and(|below| below.inside) {
-        return Err(among(at));
+        return Err(among(at, (at..=project.tracks.len()).find(|&below| project.tracks.get(below).is_none_or(|track| !track.inside)).unwrap_or(project.tracks.len())));
     }
     let rows = track.get("rack").and_then(Json::as_array).map_or(&[][..], |rows| rows);
     let renumbered = sources(&project).into_iter().chain(placed.follows).chain(rows.iter().filter_map(raw_source)).filter(|source| *source >= at).count();

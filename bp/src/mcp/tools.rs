@@ -697,7 +697,15 @@ fn exported(host: &mut dyn Host, args: &Json) -> Result<String, String> {
     let clip = args.get("clip").filter(|clip| !matches!(clip, Json::Null));
     let (lineup, repeat, pcm) = (Lineup::of(args)?, repeat_arg(args)?, flag_arg(args, "pcm"));
     let whole = |rest: &str| if lineup == Lineup::Every && repeat == 1 { Ok(()) } else { Err(format!("track, exclude and repeat shape a .wav of the song; {rest}")) };
-    match (browser::kind(to.key(), false), clip) {
+    let bpm = match args.get("bpm").filter(|bpm| !matches!(bpm, Json::Null)) {
+        None => None,
+        Some(bpm) => Some(bpm.as_f64().ok_or("bpm is a number, the tempo a .mid is written at")?),
+    };
+    let kind = browser::kind(to.key(), false);
+    if bpm.is_some() && kind == Some(Kind::Wave) {
+        return Err(String::from("bpm sets the tempo a .mid is written at; a .wav sounds at the song's own bpm, so leave it out"));
+    }
+    match (kind, clip) {
         (Some(Kind::Wave), None) => {
             to.free(&host.shelves())?;
             host.render(to, &Mixdown { span, lineup, repeat, pcm })
@@ -715,7 +723,7 @@ fn exported(host: &mut dyn Host, args: &Json) -> Result<String, String> {
             }
             let parts = parts_given(host, clip)?;
             to.free(&host.shelves())?;
-            host.export_midi(&parts, args.get("bpm").and_then(Json::as_f64), span, to)
+            host.export_midi(&parts, bpm, span, to)
         }
         _ => Err(String::from("path is a new .wav or .mid")),
     }

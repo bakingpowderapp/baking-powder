@@ -6,7 +6,7 @@ use crate::wav::Wav;
 use std::sync::atomic::AtomicUsize;
 use fx::Params;
 use crate::mcp::{self, Host, Shelf};
-use crate::project::{BEATS_PER_BAR, CHAINS, LEAST_BPM, MOST_BPM, Row, SEND_COUNT};
+use crate::project::{BEATS_PER_BAR, LEAST_BPM, MOST_BPM, Row, SEND_COUNT, chained, idle_rows};
 use std::cmp::Reverse;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
@@ -80,6 +80,8 @@ struct Dynamic {
     row: usize,
     path: String,
     kind: &'static str,
+    band: Option<String>,
+    idle: bool,
 }
 
 struct Flat {
@@ -774,7 +776,7 @@ impl App {
         fields.push("build",Json::from("debug when the app is a debug build; read only, left out for release"));
         fields.push("playing", Json::from("true or false, default false: the transport is running; read only"));
         fields.push("endBeat", Json::from("number: the beat where the last clip ends; read only, left out when empty"));
-        fields.push("latency", Json::from("read only: outputSamples and outputMs, how long after the playhead the sound leaves at sampleRate, delayMs included; tracks, each track's latency in samples, delayMs left out. Latency comes from lookahead, lookaheadMs under limiterOn without hardClip, Space, Time, a Suppressor row, a linear crossoverSlope with bandCount above 1, and Freak's oversample, multiplied by the highest times among its bands; limiterOn, hardClip, lookaheadMs, crossoverSlope and times take no lanes"));
+        fields.push("latency", Json::from("read only: outputSamples and outputMs, how long after the playhead the sound leaves at sampleRate, delayMs included; tracks, each track's latency in samples, delayMs left out. Latency comes from lookahead, lookaheadMs under limiterOn without hardClip, Space, Time, a Suppressor row, a linear crossoverSlope with bandCount above 1, and Freak's oversample, multiplied by the highest times among its bands; a parallel row's group takes its crossover's plus its slowest on band's rows', held to half a second, and none while bypassed; limiterOn, hardClip, lookaheadMs, crossoverSlope and times take no lanes"));
         fields.push("selectedTrack", Json::from(format!("whole number 0 to {}: the selected track's index; read only", crate::project::TRACKS - 1)));
         fields.push("selectedClips", Json::from("paths of the clips selected in the arrangement; read only, left out for none"));
         fields.push("selectionStartBeat", Json::from("number: start of the time selection drawn on the arrangement; read only, left out for none"));
@@ -1033,12 +1035,16 @@ fn dynamics_of(project: &Project) -> (Vec<crate::project::Host>, Vec<Dynamic>) {
     let sends = (0..SEND_COUNT).map(|send| (crate::project::Host::Send(send), format!("returns/{send}")));
     let (mut hosts, mut dynamics) = (Vec::new(), Vec::new());
     for (host, at) in tracks.chain(sends).chain(std::iter::once((crate::project::Host::Master, String::from("master")))) {
-        let found: Vec<Dynamic> = project
-            .rack(host)
+        let rack = project.rack(host);
+        let idle = idle_rows(rack);
+        let found: Vec<Dynamic> = rack
             .iter()
             .enumerate()
             .filter_map(|(row, each)| match each {
-                Row::Effect(slot) if slot.kind().meters_reduction() || matches!(&slot.params, Params::Utility(utility) if utility.limit) => Some(Dynamic { host: hosts.len(), row, path: format!("{at}/rack/{row}"), kind: slot.kind().name() }),
+                Row::Effect(slot) if slot.kind().meters_reduction() || matches!(&slot.params, Params::Utility(utility) if utility.limit) => {
+                    let band = chained(rack, row).map(|(head, band)| format!("{at}/rack/{head}/bands/{band}"));
+                    Some(Dynamic { host: hosts.len(), row, path: format!("{at}/rack/{row}"), kind: slot.kind().name(), band, idle: idle[row] })
+                }
                 _ => None,
             })
             .collect();
@@ -1171,7 +1177,15 @@ fn report(remembered: &Remembered, spans: &[(f64, f64)], details: bool, wav: Opt
     let reduction = |dynamic: &Dynamic, from: usize, until: usize| f64::from(listened.reductions[from.min(hops)..until.min(hops)].iter().map(|hop| hop.get(dynamic.host).and_then(|rows| rows.get(dynamic.row)).copied().unwrap_or(0.0)).fold(0.0, f32::max));
     let reduced: Vec<(&Dynamic, f64)> = asked.dynamics.iter().map(|dynamic| (dynamic, reduction(dynamic, 0, hops))).collect();
     let dynamics = reduced.iter().filter(|(_, db)| details || *db > 0.0).map(|(dynamic, db)| {
-        let mut fields = vec![("path", Json::String(dynamic.path.clone())), ("kind", mcp::text(dynamic.kind)), ("reductionDb", tenths(*db))];
+        let mut fields = vec![("path", Json::String(dynamic.path.clone())), ("kind", mcp::text(dynamic.kind))];
+        if let Some(band) = &dynamic.band {
+            fields.push(("band", Json::String(band.clone())));
+        }
+        if dynamic.idle {
+            fields.push(("idle", Json::Bool(true)));
+            return mcp::object(fields);
+        }
+        fields.push(("reductionDb", tenths(*db)));
         if !spans.is_empty() {
             fields.push(("spans", Json::Array(spans.iter().map(|&(from, until)| tenths(reduction(dynamic, hop_of(seconds(from)), hop_of(seconds(until)).max(hop_of(seconds(from)) + 1)))).collect())));
         }
@@ -1578,10 +1592,8 @@ impl Host for App {
         audio::sent(project)
     }
 
-    fn fresh_row(&self, kind: &str) -> Option<Row> {
-        let mut row = fx::Kind::from_name(kind).and_then(|kind| self.fresh_effect(kind).first().copied())?;
-        row.set_chains([0; CHAINS]);
-        Some(row)
+    fn fresh_rows(&self, kind: &str) -> Vec<Row> {
+        fx::Kind::from_name(kind).map(|kind| self.fresh_effect(kind)).unwrap_or_default()
     }
 
     fn bounce_join(&self, parts: &[Clip], span: (i32, i32), bpm: f64, bounces: &mut mcp::Bounces) -> Result<File, String> {

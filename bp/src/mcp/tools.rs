@@ -1,4 +1,4 @@
-use super::{BOUNCE, DUCK, EXPORT, FLATTEN_TOOL, HEADROOM, LIBRARY, LISTEN, MOST_REPLY_BYTES, PURGE, SWELL, Reply, Shelf, catalogue, counted, harmony, hold, library, notes, object, path, write};
+use super::{BOUNCE, DUCK, EXPORT, FLATTEN_TOOL, HEADROOM, LIBRARY, LISTEN, MOST_REPLY_BYTES, PURGE, SWELL, Reply, Shelf, bands, catalogue, counted, harmony, hold, library, notes, object, path, write};
 use super::catalogue::REVERSE_WAVE;
 use super::duck::duck_row;
 use crate::browser::{self, Kind};
@@ -52,7 +52,7 @@ pub trait Host {
     fn ask_folder(&mut self, at: Option<String>) -> String;
     fn sampled(&self, steps: &[String], beats: &[f64]) -> Result<Vec<f64>, String>;
     fn sent(&self, project: &Project) -> Sent;
-    fn fresh_row(&self, kind: &str) -> Option<Row>;
+    fn fresh_rows(&self, kind: &str) -> Vec<Row>;
     fn bounce_join(&self, parts: &[Clip], span: (i32, i32), bpm: f64, bounces: &mut Bounces) -> Result<File, String>;
     fn bounce_clip(&self, clip: &Clip, bpm: f64, bounces: &mut Bounces) -> Result<Option<File>, String>;
     fn keep_wave(&mut self, wave: Arc<Wave>);
@@ -562,7 +562,8 @@ fn preset_saved(host: &mut dyn Host, args: &Json, at: &str) -> Result<String, St
         [list, _] if list == "rack" && effects => return Err(format!("effects goes with a track's own path; {at} is one row, saved alone")),
         [list, index] if list == "rack" => {
             let index = numbered(index, rack.len()).ok_or_else(|| format!("No row at {at}: the rack has {}", counted(rack.len(), "row")))?;
-            (Keeping::Row(index), format!("the {} row at {at}", rack[index].label().to_lowercase()))
+            let chain = bands::chain_said(rack, index).map_or_else(String::new, |chain| format!(", {chain}"));
+            (Keeping::Row(index), format!("the {} row at {at}{chain}", rack[index].label().to_lowercase()))
         }
         _ => return Err(wrong()),
     };

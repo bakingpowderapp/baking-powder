@@ -1,14 +1,15 @@
-use super::{arrange, counted, path};
-use crate::project::{Aim, Automation, Denial, Host, LaneLfo, Landed, Plan, Preset, Project, RACK_ROWS, Row, SEND_COUNT, one_per_aim, settled_index};
+use super::{arrange, bands, counted, path};
+use crate::project::{Aim, Automation, Denial, Host, LaneLfo, Landed, Plan, Preset, Project, RACK_ROWS, Row, SEND_COUNT, chained, group, one_per_aim, settled_index};
 use sdk::json::Json;
 
 type Fields = Vec<(String, Json)>;
-type Landing = (Vec<String>, String, Vec<Option<usize>>);
+type Landing = (Vec<String>, String, Vec<Option<usize>>, Vec<Option<usize>>);
 
 const PRESET: &str = "preset";
 const RACK: &str = "rack";
 const MASTER: &str = "master";
 const LEFT_OUT: [&str; 4] = ["description", "author", "website", "lfos"];
+const PLACED: [&str; 5] = ["description", "author", "website", "lfos", "chain"];
 const SOUND_KEYS: [&str; 2] = ["rack", "lfos"];
 const AIMED: [&str; 2] = ["lfos", "curves"];
 const LANDED: [&str; 5] = ["rack", "lfos", "curves", "sound", "soundDescription"];
@@ -21,6 +22,7 @@ pub(super) struct Report {
     pub rewritten: Vec<Vec<String>>,
     pub as_sent: Vec<Vec<String>>,
     pub settled: Option<(Vec<Vec<String>>, Json)>,
+    pub grown: Vec<(Vec<String>, Vec<Option<usize>>, usize)>,
 }
 
 const OSCS: [&str; 4] = ["osc1", "osc2", "osc3", "osc4"];
@@ -106,6 +108,10 @@ impl Site {
             }
         }
         Json::Object(landed)
+    }
+
+    fn placeholder(&self) -> Json {
+        bands::unchained(&self.merged(&PLACED), "", &mut Vec::new())
     }
 
     fn scratch(&self) -> Json {
@@ -223,9 +229,28 @@ pub(super) fn poured(sent: &mut Json, steps: &mut Vec<String>, next: &mut Json, 
     for site in sites.iter().rev() {
         landings.push(if site.kind() == RACK { sound(&mut project, &scratch, site)? } else { row(&mut project, &scratch, site, appended, !alone)? });
     }
+    let mut grown: Vec<(Vec<String>, Vec<Option<usize>>, usize)> = Vec::new();
+    for later in 0..landings.len() {
+        let (done, rest) = landings.split_at_mut(later);
+        let (place, map) = (&rest[0].0, &rest[0].3);
+        let Some(host) = place.len().checked_sub(2).filter(|_| !map.is_empty()).map(|owner| place[..owner].to_vec()) else {
+            continue;
+        };
+        done.iter_mut().for_each(|landing| remapped(landing, &host, map));
+        match grown.iter_mut().find(|(owner, ..)| *owner == host) {
+            Some((_, total, _)) => total.iter_mut().for_each(|row| *row = row.and_then(|row| map.get(row).copied().flatten())),
+            None => grown.push((host, map.clone(), 0)),
+        }
+    }
     landings.reverse();
     let mut landed = project.to_json();
-    for (site, (at, line, rows)) in sites.iter().zip(&landings) {
+    if !alone {
+        for (host, _, rows) in &mut grown {
+            *rows = path::locate(&landed, &[&host[..], &[String::from(RACK)]].concat()).and_then(Json::as_array).map_or(0, <[Json]>::len);
+        }
+        out.grown = grown;
+    }
+    for (site, (at, line, rows, _)) in sites.iter().zip(&landings) {
         for (key, value) in site.overlaid(rows) {
             path::place(&mut landed, &[at.clone(), vec![key]].concat(), value)?;
         }
@@ -287,6 +312,20 @@ pub(super) fn poured(sent: &mut Json, steps: &mut Vec<String>, next: &mut Json, 
     Ok(())
 }
 
+fn remapped(landing: &mut Landing, host: &[String], map: &[Option<usize>]) {
+    let (place, line, rows, _) = landing;
+    if place.len() < 2 || place[..place.len() - 2] != *host || place[place.len() - 2] != RACK {
+        return;
+    }
+    let old = path::joined(place);
+    let last = place.len() - 1;
+    if let Some(row) = place[last].parse::<usize>().ok().and_then(|row| map.get(row).copied().flatten()) {
+        place[last] = row.to_string();
+    }
+    *line = format!("{}{}", path::joined(place), line.strip_prefix(old.as_str()).unwrap_or_default());
+    rows.iter_mut().for_each(|row| *row = row.and_then(|row| map.get(row).copied().flatten()));
+}
+
 fn rowed(lane: &Json, rows: &[Option<usize>]) -> Option<Json> {
     match (lane, lane.get("row").map(|row| row.as_index(RACK_ROWS).and_then(|row| rows.get(row).copied().flatten()))) {
         (Json::Object(fields), Some(Some(row))) => Some(Json::Object(fields.iter().map(|(key, value)| (key.clone(), if key == "row" { Json::Number(row as f64) } else { value.clone() })).collect())),
@@ -322,7 +361,7 @@ fn within(json: &mut Json, at: &mut Vec<String>, fetch: &dyn Fn(&str) -> Result<
     };
     if let Some((file, beside)) = asked {
         let site = site(file.as_str().unwrap_or_default(), at.clone(), beside, false, fetch)?;
-        *json = if site.kind() == RACK { site.scratch() } else { site.merged(&LEFT_OUT) };
+        *json = if site.kind() == RACK { site.scratch() } else { site.placeholder() };
         sites.push(site);
     }
     match json {
@@ -411,7 +450,7 @@ fn sound(project: &mut Project, scratch: &Json, site: &Site) -> Result<Landing, 
     }
     let written = path::locate(scratch, &[&site.at[..], &[String::from(RACK)]].concat()).and_then(Json::as_array).filter(|_| site.written(RACK));
     let rows = written.map_or(moved, |entries| (0..entries.len()).map(|index| Row::from_json(&entries[index]).and_then(|_| settled(project, Host::Track(track), entries, index))).collect());
-    Ok((vec![String::from("tracks"), track.to_string()], line, rows))
+    Ok((vec![String::from("tracks"), track.to_string()], line, rows, Vec::new()))
 }
 
 pub(super) fn kind_of(row: &Row) -> Option<String> {
@@ -463,22 +502,30 @@ fn row(project: &mut Project, scratch: &Json, site: &Site, appended: bool, neste
     } else {
         Some(settled(project, host, entries, index).ok_or_else(|| site.refused(Denial::EffectsOnly))?)
     };
+    if let Some((head, band)) = swapped.and_then(|at| chained(project.rack(host), at))
+        && !preset.rows().first().is_some_and(|row| row.chainable())
+    {
+        return Err(format!("{}: {} is a {kind} row, and that row runs in {}/{head}/bands/{band}, where {}", path::joined(&site.at), site.file, path::joined(rack_at), bands::IN_BANDS));
+    }
     let plan = project.plan(host, &preset, swapped, false).map_err(|why| site.refused(why))?;
     let aimed: Vec<LaneLfo> = swapped.filter(|_| nested).map(|at| project.automation(host).lfos.iter().filter(|lfo| lfo.aim.row() == Some(at)).cloned().collect()).unwrap_or_default();
     let other_effect = |at: &usize| !nested && preset.rows().iter().any(|new| new.is_effect() && project.rack(host)[*at].is_effect() && !new.same_kind(&project.rack(host)[*at]));
     let by_key = swapped.filter(other_effect).and_then(|_| {
         let mut turned = scratch.clone();
-        path::place(&mut turned, &site.at, site.merged(&LEFT_OUT)).ok()?;
+        path::place(&mut turned, &site.at, site.placeholder()).ok()?;
         Project::from_json(&turned)
     });
+    let (before, old_lanes) = (project.rack(host).clone(), project.automation(host).clone());
     let landed = match project.land(host, preset, plan, swapped, site.named()) {
-        Landed::Swapped { row, .. } => Some(row),
-        Landed::Joined(rows) => rows.into_iter().flatten().next(),
+        Landed::Swapped { row, moved, .. } => Some((row, moved)),
+        Landed::Joined(rows) => rows.into_iter().flatten().next().map(|row| (row, Vec::new())),
         Landed::Sound(_) | Landed::Cores { .. } => None,
     };
-    let row = landed.ok_or_else(|| site.refused(Denial::NoRoom(1)))?;
+    let (row, moved) = landed.ok_or_else(|| site.refused(Denial::NoRoom(1)))?;
     if let Some(turned) = by_key {
-        project.automation_mut(host).curves = turned.automation(host).curves.clone();
+        let mut kept = turned.automation(host).clone();
+        kept.move_rows(|row| moved.get(row).copied().flatten());
+        project.automation_mut(host).curves = kept.curves;
     }
     let aims: Vec<_> = aimed.iter().map(|lfo| lfo.aim.clone()).collect();
     if !aimed.is_empty() {
@@ -494,6 +541,9 @@ fn row(project: &mut Project, scratch: &Json, site: &Site, appended: bool, neste
     };
     let place = [&at[..], &[String::from(RACK), row.to_string()]].concat();
     let mut line = format!("{}: {}, a {kind} row", path::joined(&place), site.file);
+    if let Some(chain) = bands::chain_said(project.rack(host), row) {
+        line.push_str(&format!(", {chain}"));
+    }
     if !site.beside.is_empty() {
         line.push_str(&format!(", its {} as written beside preset", site.beside.iter().map(|(key, _)| key.as_str()).collect::<Vec<_>>().join(", ")));
     }
@@ -510,6 +560,14 @@ fn row(project: &mut Project, scratch: &Json, site: &Site, appended: bool, neste
         for (lost, noun, why) in lost.into_iter().filter(|(lost, ..)| *lost > 0) {
             line.push_str(&format!("; {} dropped, {why}", counted(lost, noun)));
         }
+        let list = path::joined(rack_at);
+        let [gone, _] = bands::lanes_moved(&old_lanes, &moved);
+        let went = bands::went(&before, &moved, &list).map(|rows| format!("the rows the old row ran went, {rows}"));
+        let below = bands::moved_by(&moved, &[], " below").filter(|_| !nested);
+        for said in [went, gone, below].into_iter().flatten() {
+            line.push_str(&format!("; {said}"));
+        }
     }
-    Ok((place, line, vec![Some(row)]))
+    let rows = group(project.rack(host), row).map(Some).collect();
+    Ok((place, line, rows, moved))
 }

@@ -205,6 +205,18 @@ impl Project {
         self.relay(host, rows, &items)
     }
 
+    pub fn move_before(&mut self, host: Host, from: usize, before: usize) -> Vec<Option<usize>> {
+        let rows = self.rack(host).clone();
+        let mut items = layout(&rows, 0);
+        if !group(&rows, from).contains(&before)
+            && let Some(moving) = pull(&mut items, from)
+        {
+            let at = items.iter().position(|item| item.first() == before).unwrap_or(items.len());
+            items.insert(at, moving);
+        }
+        self.relay(host, rows, &items)
+    }
+
     pub fn insert_rows(&mut self, host: Host, at: usize, mut new: Vec<Row>) -> (Vec<Option<usize>>, Range<usize>) {
         settle_chains(&mut new);
         let mut rows = self.rack(host).clone();

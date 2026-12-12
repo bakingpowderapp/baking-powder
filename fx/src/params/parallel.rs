@@ -32,7 +32,7 @@ impl Stage for Chain {
     }
 
     fn describe(key: &str) -> Option<&'static str> {
-        (key == "rows").then_some("rack rows right after the Parallel row that this band runs, band 1's first")
+        (key == "rows").then_some("how many of the rack rows right after the parallel row this band runs, the first band's first; an off band's rows sit idle")
     }
 
     fn parted(self) -> Chain {

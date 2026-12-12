@@ -1,12 +1,12 @@
 use super::write::{Edit, Shift, Shifted};
 use super::notes::Filter;
-use super::{path, presets, tools};
+use super::{bands, path, presets, tools};
 use crate::arp::MidiRow;
 use crate::flatten::{self, Flattened};
 use crate::roll;
 use sdk::json::{Json, tidy};
 use crate::project::codec::clip_from_json;
-use crate::project::{Automation, Clip, Cores, Host, LONGEST_TICKS, Note, Project, RACK_ROWS, Row, SEND_COUNT, TICKS_PER_BAR, TRACKS, Track, beats, continues, joined, settled_index, settling, stacked, taken, ticks, wanted};
+use crate::project::{Automation, CHAINS, Clip, Cores, Host, LONGEST_TICKS, Note, Preset, Project, RACK_ROWS, Row, SEND_COUNT, TICKS_PER_BAR, TRACKS, Track, band_rows, beats, chained, continues, group, joined, settled_index, settling, stacked, taken, ticks, wanted};
 
 const MOST_COPIES: i32 = 1024;
 const MOST_LAID: usize = 4096;
@@ -482,11 +482,12 @@ pub(super) fn regrouped(given: &Json, document: &Json, steps: &[String]) -> Resu
         ([tracks, index], Json::Null) if tracks == "tracks" => dropped(document, index).map(Some),
         ([tracks, index, key], Json::Bool(false) | Json::Null) if tracks == "tracks" && key == "inGroup" => Ok(left_group(document, index)),
         ([.., rack, _], Json::Null) if rack == "rack" => unracked(document, steps),
-        _ => Ok(None),
+        (_, Json::Null) if bands::band_path(steps).is_some() => bands::unbanded(document, steps),
+        _ => bands::reheaded(given, document, steps),
     }
 }
 
-fn rack_of<'a>(project: &Project, steps: &'a [String]) -> Option<(Host, &'a [String])> {
+pub(super) fn rack_of<'a>(project: &Project, steps: &'a [String]) -> Option<(Host, &'a [String])> {
     let (host, owner) = match steps {
         [tracks, track, rack, _] if tracks == "tracks" && rack == "rack" => (Host::Track(track.parse().ok()?), &steps[..2]),
         [returns, send, rack, _] if returns == "returns" && rack == "rack" => (Host::Send(send.parse().ok().filter(|send| *send < SEND_COUNT)?), &steps[..2]),
@@ -496,9 +497,9 @@ fn rack_of<'a>(project: &Project, steps: &'a [String]) -> Option<(Host, &'a [Str
     host.track().is_none_or(|track| track < project.tracks.len()).then_some((host, owner))
 }
 
-fn owned(project: &Project, owner: &[String], did: String, said: Option<Json>) -> Result<Vec<Edit>, String> {
+pub(super) fn owned(project: &Project, owner: &[String], did: String, said: Option<Json>) -> Result<Vec<Edit>, String> {
     let sent = path::locate(&project.to_json(), owner).cloned().ok_or("The project came back without the rack's owner")?;
-    Ok(vec![Edit { steps: owner.to_vec(), sent, did: Some(did), arranged: true, said, shifts: Vec::new() }])
+    Ok(vec![Edit { steps: owner.to_vec(), sent, did: Some(did), arranged: true, said, shifts: Vec::new(), kept: Vec::new() }])
 }
 
 fn unracked(document: &Json, steps: &[String]) -> Result<Option<Vec<Edit>>, String> {
@@ -509,7 +510,8 @@ fn unracked(document: &Json, steps: &[String]) -> Result<Option<Vec<Edit>>, Stri
         return Ok(None);
     };
     let at = path::joined(steps);
-    let entries = path::locate(document, &steps[..steps.len() - 1]).and_then(Json::as_array).unwrap_or(&[]);
+    let list_steps = &steps[..steps.len() - 1];
+    let entries = path::locate(document, list_steps).and_then(Json::as_array).unwrap_or(&[]);
     let Some(written) = steps.last().and_then(|row| row.parse::<usize>().ok()) else {
         return Ok(None);
     };
@@ -519,7 +521,7 @@ fn unracked(document: &Json, steps: &[String]) -> Result<Option<Vec<Edit>>, Stri
     let Some(index) = presets::settled(&project, host, entries, written) else {
         return Ok(None);
     };
-    let rack = project.rack(host);
+    let rack = project.rack(host).clone();
     if index == 0 && rack[index].is_midi() {
         return Err(format!("{at} is the midi row, which a MIDI track keeps at row 0"));
     }
@@ -527,29 +529,45 @@ fn unracked(document: &Json, steps: &[String]) -> Result<Option<Vec<Edit>>, Stri
     if core && project.cores(host) == Cores::Required && rack.iter().filter(|row| row.is_core()).count() <= 1 {
         return Err(format!("{at} is the track's only Core, and a MIDI track keeps one"));
     }
-    let kind = presets::kind_of(&rack[index]).unwrap_or_default();
-    let (rows, lanes) = (rack.len(), project.automation(host).clone());
-    project.remove_row(host, index);
+    let (list, lanes) = (path::joined(list_steps), project.automation(host).clone());
+    let what = match chained(&rack, index) {
+        Some((head, band)) => format!("{} at {at} from {list}/{head}/bands/{band}", bands::named(&rack, index)),
+        None => format!("{} at {at}", bands::named(&rack, index)),
+    };
+    let mut map = project.remove_row(host, index);
+    let rows = project.rack(host).len();
     project.tidy_rack(host);
+    let tidied = (project.rack(host).len() < rows).then(|| map.iter().position(|to| *to == Some(rows - 1))).flatten();
+    if let Some(last) = tidied {
+        map[last] = None;
+    }
     if let (true, Host::Track(track)) = (core, host) {
         project.tracks[track].forget_sound();
     }
-    let tidied = (project.rack(host).len() + 1 < rows).then(|| if index + 1 == rows { index - 1 } else { rows - 1 });
-    let below = rows - 1 - index - usize::from(tidied.is_some_and(|last| last > index));
-    let (gone, later) = (aimed(&lanes, |row| row == index || Some(row) == tidied), aimed(&lanes, |row| row > index && Some(row) != tidied));
-    let bus = tidied.map(|last| format!("the bus row at {}/{last}, left last with no row below it to split off, removed with it", path::joined(&steps[..steps.len() - 1])));
-    let on = if tidied.is_some() { "on them" } else { "on it" };
-    let said = listed([tally(below, "row", " below moved up one"), bus, gone.map(|gone| format!("{gone} {on} dropped")), later.map(|later| format!("{later} below renumbered"))], "nothing else moved");
-    owned(&project, owner, format!("Removed the {kind} row at {at}: {said}"), None).map(|edits| Some(renumbering(edits, &steps[..steps.len() - 1], vec![Shift::Remove(written)])))
+    let bus = tidied.map(|last| format!("the bus row at {list}/{last}, left last with no row below it to split off, removed with it"));
+    let [gone, renumbered] = bands::lanes_moved(&lanes, &map);
+    let said = listed([bands::moved_by(&map, &[], " below"), bus, gone, renumbered], "nothing else moved");
+    let shifts = bands::shifts(&map, project.rack(host).len());
+    owned(&project, owner, format!("Removed {what}: {said}"), None).map(|edits| Some(renumbering(edits, list_steps, shifts)))
 }
 
 pub(super) fn relocated(given: &Json, document: &Json, steps: &[String]) -> Result<Vec<Edit>, String> {
-    let to = given.as_f64().filter(|to| *to >= 0.0 && to.fract() == 0.0).map(|to| to as usize).ok_or("move is the index to move to, a whole number from 0")?;
+    if let ([.., rack, _], Json::String(band)) = (steps, given)
+        && rack == "rack"
+    {
+        return moved_row(document, steps, To::Band(path::steps(band)));
+    }
+    let to = given.as_f64().filter(|to| *to >= 0.0 && to.fract() == 0.0).map(|to| to as usize).ok_or("move is the index to move to, a whole number from 0, or at a rack row a band of its rack, like tracks/0/rack/1/bands/0")?;
     match steps {
         [tracks, index] if tracks == "tracks" => moved_track(document, index, to),
-        [.., rack, _] if rack == "rack" => moved_row(document, steps, to),
+        [.., rack, _] if rack == "rack" => moved_row(document, steps, To::Row(to)),
         _ => Err(format!("move takes tracks/N or a rack row like tracks/N/rack/R; {} is neither", path::joined(steps))),
     }
+}
+
+enum To {
+    Row(usize),
+    Band(Vec<String>),
 }
 
 fn moved_track(document: &Json, index: &str, to: usize) -> Result<Vec<Edit>, String> {
@@ -611,86 +629,151 @@ fn among(to: usize, below: usize) -> String {
     format!("tracks/{to} lies among the members of another group, and a group lands outside other groups; tracks/{below} is just below them")
 }
 
-fn moved_row(document: &Json, steps: &[String], to: usize) -> Result<Vec<Edit>, String> {
+fn moved_row(document: &Json, steps: &[String], to: To) -> Result<Vec<Edit>, String> {
     let at = path::joined(steps);
     let mut project = Project::from_json(document).ok_or("The document would not read as a project")?;
     let (host, owner) = rack_of(&project, steps).ok_or_else(|| format!("{at} is not a rack row"))?;
-    let entries = path::locate(document, &steps[..steps.len() - 1]).and_then(Json::as_array).unwrap_or(&[]);
+    let list_steps = &steps[..steps.len() - 1];
+    let list = path::joined(list_steps);
+    let entries = path::locate(document, list_steps).and_then(Json::as_array).unwrap_or(&[]);
     let settled = |written: usize| (written < entries.len()).then(|| presets::settled(&project, host, entries, written)).flatten();
     let from = steps.last().and_then(|row| row.parse::<usize>().ok()).and_then(settled).ok_or_else(|| format!("No row at {at}: the rack has {}", counted(entries.len(), "row")))?;
-    let written = steps.last().and_then(|row| row.parse::<usize>().ok()).map(|row| Shift::Move(row, to));
-    let to = settled(to).ok_or_else(|| format!("{at} can move to row 0 through {}; {to} is past that", entries.len().saturating_sub(1)))?;
-    let rack = project.rack(host);
-    if from.min(to) == 0 && rack[0].is_midi() {
+    let (rack, lanes) = (project.rack(host).clone(), project.automation(host).clone());
+    let midi = |row: usize| row == 0 && rack[0].is_midi();
+    if midi(from) {
         return Err(format!("row 0 of {} is the midi row, which stays there", path::joined(owner)));
     }
+    let moving: Vec<usize> = group(&rack, from).collect();
+    let (what, was) = (bands::named(&rack, from), bands::spot(&rack, &list, from));
     let kind = presets::kind_of(&rack[from]).unwrap_or_default();
-    if from == to {
-        return owned(&project, owner, format!("The {kind} row already sits at {at}: nothing moved"), None);
+    let map = match to {
+        To::Band(band_steps) => {
+            let target = path::joined(&band_steps);
+            let Some((row_at, band)) = bands::band_path(&band_steps).filter(|(row_at, _)| row_at[..row_at.len() - 1] == *list_steps) else {
+                return Err(format!("move takes a band of the same rack, like {list}/1/bands/0; {target} is not one"));
+            };
+            let head = row_at.last().and_then(|row| row.parse::<usize>().ok()).and_then(settled).ok_or_else(|| format!("No row at {}: the rack has {}", path::joined(row_at), counted(entries.len(), "row")))?;
+            bands::banding(&rack, head, band, &list)?;
+            if !rack[from].chainable() {
+                return Err(format!("{target} takes no {kind} row: {}", bands::IN_BANDS));
+            }
+            project.move_into_band(host, from, head, band, usize::MAX)
+        }
+        To::Row(to) => {
+            let most = rack.len() - moving.len();
+            if to > most {
+                return Err(format!("{at} can move to row 0 through {most}; {to} is past that"));
+            }
+            if midi(to) {
+                return Err(format!("row 0 of {} is the midi row, which stays there", path::joined(owner)));
+            }
+            if to == from {
+                return owned(&project, owner, format!("{} already sits at {was}: nothing moved", capitalized(&what)), None);
+            }
+            let before = if to < from { to } else { to + moving.len() };
+            match chained(&rack, before) {
+                Some((head, band)) if !rack[from].chainable() => return Err(format!("{list}/{to} would sit inside {list}/{head}/bands/{band}, counting the rack as it is now, and {}; move {what} to that parallel row's index or past the rows its bands run", bands::IN_BANDS)),
+                Some((head, band)) => project.move_into_band(host, from, head, band, bands::into_band(&rack, head, band, before, Some(from))),
+                None => project.move_before(host, from, before),
+            }
+        }
+    };
+    let after = project.rack(host).clone();
+    let landed = map.get(from).copied().flatten().unwrap_or(from);
+    if map.iter().enumerate().all(|(row, to)| *to == Some(row)) && after == rack {
+        return owned(&project, owner, format!("{} already sits at {was}: nothing moved", capitalized(&what)), None);
     }
-    let (low, high) = (from.min(to), from.max(to));
-    let lanes = aimed(project.automation(host), |row| (low..=high).contains(&row));
-    project.move_row(host, from, to);
-    let said = listed([tally(high - low, "row", if to < from { " moved down one" } else { " moved up one" }), lanes.map(|lanes| format!("{lanes} renumbered"))], "nothing else moved");
-    owned(&project, owner, format!("Moved the {kind} row from {at} to {}/rack/{to}: {said}", path::joined(owner)), None).map(|edits| renumbering(edits, &steps[..steps.len() - 1], written.into_iter().collect()))
+    let chain = (moving.len() > 1).then(|| format!("its chain now {list}/{} to {list}/{}", landed + 1, landed + moving.len() - 1));
+    let [_, renumbered] = bands::lanes_moved(&lanes, &map);
+    let said = listed([chain, bands::moved_by(&map, &moving, " between"), renumbered], "nothing else moved");
+    let shifts = bands::shifts(&map, after.len());
+    owned(&project, owner, format!("Moved {what} from {was} to {}: {said}", bands::spot(&after, &list, landed)), None).map(|edits| renumbering(edits, list_steps, shifts))
 }
 
-pub(super) fn racked(row: &Json, document: &Json, steps: &[String]) -> Result<Vec<Edit>, String> {
+fn capitalized(said: &str) -> String {
+    let mut letters = said.chars();
+    letters.next().map(|first| first.to_uppercase().chain(letters).collect()).unwrap_or_default()
+}
+
+pub(super) fn racked(row: &Json, chain: Vec<Row>, kept: Vec<String>, document: &Json, steps: &[String], preset: &dyn Fn(&str) -> Option<Json>) -> Result<Vec<Edit>, String> {
     let at = path::joined(steps);
-    let project = Project::from_json(document).ok_or("The document would not read as a project")?;
-    let (host, owner) = rack_of(&project, steps).ok_or_else(|| format!("insert with a row takes a rack row like tracks/N/rack/R; {at} is not one"))?;
-    let list = path::joined(&steps[..steps.len() - 1]);
-    let entries = path::locate(document, &steps[..steps.len() - 1]).and_then(Json::as_array).unwrap_or(&[]);
-    let index = steps.last().and_then(|row| row.parse::<usize>().ok()).filter(|index| *index <= entries.len()).ok_or_else(|| format!("{list} holds {}; a row goes in at 0 through {}", counted(entries.len(), "row"), entries.len()))?;
-    if index == entries.len() {
-        return Ok(vec![Edit { steps: steps.to_vec(), sent: row.clone(), did: None, arranged: false, said: None, shifts: Vec::new() }]);
-    }
-    let short = (taken(project.rack(host)) + Row::from_json(row).map_or(1, |row| row.times())).saturating_sub(RACK_ROWS);
+    let banded = bands::band_path(steps);
+    let row_at = banded.map_or(steps, |(row_at, _)| row_at);
+    let mut project = Project::from_json(document).ok_or("The document would not read as a project")?;
+    let (host, owner) = rack_of(&project, row_at).ok_or_else(|| format!("insert with a row takes a rack row like tracks/N/rack/R, or a band like tracks/N/rack/R/bands/B; {at} is neither"))?;
+    let list_steps = &row_at[..row_at.len() - 1];
+    let list = path::joined(list_steps);
+    let entries = path::locate(document, list_steps).and_then(Json::as_array).unwrap_or(&[]);
+    let index = row_at.last().and_then(|row| row.parse::<usize>().ok()).filter(|index| *index <= entries.len()).ok_or_else(|| format!("{list} holds {}; a row goes in at 0 through {}", counted(entries.len(), "row"), entries.len()))?;
+    let file = row.get("preset").and_then(Json::as_str);
+    let rows: Vec<Row> = match file {
+        Some(file) => match preset(file).as_ref().and_then(|fetched| fetched.get("document")).and_then(Preset::from_json) {
+            Some(Preset::Row(head, chain, _)) => std::iter::once(head).chain(chain).collect(),
+            _ => return Ok(vec![Edit { steps: row_at.to_vec(), sent: row.clone(), did: None, arranged: false, said: None, shifts: Vec::new(), kept: Vec::new() }]),
+        },
+        None => Row::from_json(row).map(|head| std::iter::once(head).chain(chain).collect()).unwrap_or_default(),
+    };
+    let Some(&head) = rows.first() else {
+        return Err(format!("{at} takes no {} row there: the row would not read; manual at tracks/1/rack gives each kind's keys", row.get("kind").and_then(Json::as_str).unwrap_or("such")));
+    };
+    let kind = presets::kind_of(&head).unwrap_or_default();
+    let short = (taken(project.rack(host)) + taken(&rows)).saturating_sub(RACK_ROWS);
     if short > 0 {
         return Err(format!("{list} has no room for the row: it would be {}", crowding(short)));
     }
-    if index == 0 && project.cores(host) == Cores::Required {
+    let rack = project.rack(host).clone();
+    let spot = if index < entries.len() { presets::settled(&project, host, entries, index).unwrap_or(rack.len()) } else { rack.len() };
+    let band = match banded {
+        Some((_, band)) => {
+            let head = (index < entries.len()).then_some(spot).filter(|spot| *spot < rack.len()).ok_or_else(|| format!("No row at {}: the rack has {}", path::joined(row_at), counted(entries.len(), "row")))?;
+            bands::banding(&rack, head, band, &list)?;
+            Some((head, band, usize::MAX))
+        }
+        None => chained(&rack, spot).map(|(head, band)| (head, band, bands::into_band(&rack, head, band, spot, None))),
+    };
+    if band.is_some() && !rows.iter().all(Row::chainable) {
+        return Err(format!("{at} takes no {kind} row: {}", bands::IN_BANDS));
+    }
+    if band.is_none() && index == 0 && project.cores(host) == Cores::Required {
         return Err(format!("{at} is the midi row's place; a MIDI track's other rows go in from row 1"));
     }
-    let Some(Json::Object(fields)) = path::locate(document, owner) else {
-        return Err(format!("{} is not there", path::joined(owner)));
+    let (mut whole, lanes) = (project.clone(), project.automation(host).clone());
+    let lay = |project: &mut Project, rows: Vec<Row>| match band {
+        Some((head, band, position)) => project.insert_in_band(host, head, band, position, rows),
+        None => project.insert_rows(host, spot, rows),
     };
-    let later = |row: usize| if row >= index { row + 1 } else { row };
-    let mut landed = Vec::with_capacity(fields.len());
-    for (key, value) in fields {
-        let moved = match (key.as_str(), value) {
-            ("rack", Json::Array(rows)) => {
-                let mut rows: Vec<Json> = rows.iter().enumerate().map(|(at, entry)| seeded(entry, presets::settled(&project, host, entries, at).and_then(|at| project.rack(host).get(at)))).collect();
-                rows.insert(index, row.clone());
-                Json::Array(rows)
-            }
-            ("curves" | "lfos", Json::Array(lanes)) => Json::Array(lanes.iter().map(|lane| rerowed(lane, &later)).collect()),
-            _ => value.clone(),
-        };
-        landed.push((key.clone(), moved));
-    }
-    let landed = Json::Object(landed);
-    let kind = row.get("kind").and_then(Json::as_str);
-    if row.get("preset").is_none() {
+    let (map, landed) = lay(&mut whole, rows.clone());
+    let mut stand = head;
+    stand.set_chains([0; CHAINS]);
+    let (_, own) = lay(&mut project, if file.is_some() { vec![stand] } else { rows.clone() });
+    let raw = row.clone();
+    let mut sent = path::locate(&project.to_json(), owner).cloned().ok_or("The project came back without the rack's owner")?;
+    path::place(&mut sent, &[String::from("rack"), own.start.to_string()], raw.clone())?;
+    if file.is_none() {
         let mut probe = document.clone();
-        path::place(&mut probe, owner, landed.clone())?;
-        let fits = Row::from_json(row).is_some() && Project::from_json(&probe).is_some_and(|probe| probe.rack(host).len() == project.rack(host).len() + 1);
-        if !fits {
-            let why = match Row::from_json(row) {
-                None => "the row would not read; manual at tracks/1/rack gives each kind's keys",
-                Some(new) if new.takes_notes() && project.cores(host) == Cores::Refused => "only a MIDI track's rack holds midi, Core and bus rows",
-                Some(new) if new.is_bus() && project.rack(host).iter().any(Row::is_bus) => "a rack holds one bus row, and this one has its own",
-                Some(_) => "the app would not keep it",
+        path::place(&mut probe, owner, sent.clone())?;
+        if !Project::from_json(&probe).is_some_and(|probe| probe.rack(host).len() == project.rack(host).len()) {
+            let why = if head.takes_notes() && project.cores(host) == Cores::Refused {
+                "only a MIDI track's rack holds midi, Core and bus rows"
+            } else if head.is_bus() && rack.iter().any(Row::is_bus) {
+                "a rack holds one bus row, and this one has its own"
+            } else {
+                "the app would not keep it"
             };
-            return Err(format!("{at} takes no {} row there: {why}", kind.unwrap_or("such")));
+            return Err(format!("{at} takes no {kind} row there: {why}"));
         }
     }
-    let what = kind.map_or_else(|| String::from("a row"), |kind| format!("the {kind} row"));
-    let lanes = aimed(project.automation(host), |row| presets::settled(&project, host, entries, index).is_some_and(|index| row >= index));
-    let said = listed([tally(entries.len() - index, "row", " below moved down one"), lanes.map(|lanes| format!("{lanes} renumbered"))], "nothing else moved");
-    let typed = Json::Object(vec![(String::from("rack"), Json::Array((0..=index).map(|slot| if slot == index { row.clone() } else { Json::Null }).collect()))]);
-    let edits = vec![Edit { steps: owner.to_vec(), sent: landed, did: Some(format!("Inserted {what} at {at}: {said}")), arranged: true, said: Some(typed), shifts: Vec::new() }];
-    Ok(renumbering(edits, &steps[..steps.len() - 1], vec![Shift::Insert(index)]))
+    let after = whole.rack(host);
+    let what = match file {
+        Some(file) => format!("{file}, {}", bands::named(after, landed.start)),
+        None => bands::named(after, landed.start),
+    };
+    let [_, renumbered] = bands::lanes_moved(&lanes, &map);
+    let said = listed([bands::moved_by(&map, &[], " below"), renumbered], "nothing else moved");
+    let typed = Json::Object(vec![(String::from("rack"), Json::Array((0..=own.start).map(|slot| if slot == own.start { raw.clone() } else { Json::Null }).collect()))]);
+    let did = format!("Inserted {what} at {}: {said}", bands::spot(after, &list, landed.start));
+    let edits = vec![Edit { steps: owner.to_vec(), sent, did: Some(did), arranged: true, said: Some(typed), shifts: Vec::new(), kept }];
+    Ok(renumbering(edits, list_steps, bands::shifts(&map, after.len())))
 }
 
 pub(super) struct Seat {
@@ -829,12 +912,13 @@ pub(super) fn added(document: &Json, steps: &[String]) -> bool {
     row.parse::<usize>().ok() == Some(path::locate(document, list).and_then(Json::as_array).map_or(0, <[Json]>::len))
 }
 
-pub(super) fn fresh(app: &dyn tools::Host, row: &Json) -> Json {
-    let (Json::Object(written), None, Some(fresh)) = (row, row.get("preset"), row.get("kind").and_then(Json::as_str).and_then(|kind| app.fresh_row(kind))) else {
-        return row.clone();
+pub(super) fn fresh(app: &dyn tools::Host, row: &Json, place: &str, kept: &mut Vec<String>) -> (Json, Vec<Row>) {
+    let rows = match (row, row.get("preset"), row.get("kind").and_then(Json::as_str)) {
+        (Json::Object(_), None, Some(kind)) => app.fresh_rows(kind),
+        _ => Vec::new(),
     };
-    let Json::Object(mut fields) = fresh.to_json() else {
-        return row.clone();
+    let (Json::Object(written), Some(Json::Object(mut fields))) = (row, rows.first().map(Row::to_json)) else {
+        return (row.clone(), Vec::new());
     };
     for (key, value) in written {
         match fields.iter_mut().find(|(known, _)| known == key) {
@@ -842,14 +926,14 @@ pub(super) fn fresh(app: &dyn tools::Host, row: &Json) -> Json {
             None => fields.push((key.clone(), value.clone())),
         }
     }
-    Json::Object(fields)
-}
-
-fn seeded(entry: &Json, row: Option<&Row>) -> Json {
-    match (entry, row) {
-        (Json::Object(fields), Some(Row::Core(layer))) if entry.get("seed").is_none() => Json::Object(fields.iter().cloned().chain(std::iter::once((String::from("seed"), Json::Number(layer.seed as f64)))).collect()),
-        _ => entry.clone(),
-    }
+    let merged = Json::Object(fields);
+    let Some(count) = Row::from_json(&merged).and_then(|head| head.parallel().map(|parallel| parallel.count())) else {
+        return (merged, Vec::new());
+    };
+    let (default, spans) = (rows[0].chains().unwrap_or([0; CHAINS]), band_rows(&rows, 0));
+    let chains: [usize; CHAINS] = std::array::from_fn(|band| if band < count { default[band] } else { 0 });
+    let chain = spans.into_iter().take(count).flat_map(|band| rows[band].to_vec()).collect();
+    (bands::row_with_rows(&merged, chains, place, kept), chain)
 }
 
 pub(super) fn rerowed(lane: &Json, later: &impl Fn(usize) -> usize) -> Json {
@@ -863,7 +947,7 @@ pub(super) fn rerowed(lane: &Json, later: &impl Fn(usize) -> usize) -> Json {
     Json::Object(moved.collect())
 }
 
-fn aimed(lanes: &Automation, on: impl Fn(usize) -> bool) -> Option<String> {
+pub(super) fn aimed(lanes: &Automation, on: impl Fn(usize) -> bool) -> Option<String> {
     let held = |row: Option<usize>| row.is_some_and(&on);
     lanes_said(lanes.curves.iter().filter(|curve| held(curve.aim.row())).count(), lanes.lfos.iter().filter(|lfo| held(lfo.aim.row())).count())
 }
@@ -1269,7 +1353,7 @@ fn quantized(given: &Json, document: &Json, project: &mut Project, steps: &[Stri
 
 fn noted(project: &Project, index: usize, did: String) -> Result<Vec<Edit>, String> {
     let sent = project.to_json().get("tracks").and_then(Json::as_array).and_then(|tracks| tracks.get(index)).cloned().ok_or_else(|| format!("The project came back without tracks/{index}"))?;
-    Ok(vec![Edit { steps: vec![String::from("tracks"), index.to_string()], sent, did: Some(did), arranged: false, said: None, shifts: Vec::new() }])
+    Ok(vec![Edit { steps: vec![String::from("tracks"), index.to_string()], sent, did: Some(did), arranged: false, said: None, shifts: Vec::new(), kept: Vec::new() }])
 }
 
 pub(super) fn flattened(app: &dyn tools::Host, document: &Json, steps: &[String]) -> Result<Vec<Edit>, String> {
@@ -1489,7 +1573,7 @@ fn origins(tags: &[Option<usize>], starts: &[Option<i32>], before: &[Option<i32>
     origins
 }
 
-fn reshuffled(origins: &[Option<usize>], before: usize) -> Vec<Shift> {
+pub(super) fn reshuffled(origins: &[Option<usize>], before: usize) -> Vec<Shift> {
     let mut stays = vec![false; before];
     for old in origins.iter().flatten() {
         stays[*old] = true;
@@ -1515,7 +1599,7 @@ fn reshuffled(origins: &[Option<usize>], before: usize) -> Vec<Shift> {
     shifts
 }
 
-fn renumbering(mut edits: Vec<Edit>, list: &[String], shifts: Vec<Shift>) -> Vec<Edit> {
+pub(super) fn renumbering(mut edits: Vec<Edit>, list: &[String], shifts: Vec<Shift>) -> Vec<Edit> {
     if let Some(first) = edits.first_mut() {
         first.shifts = shifts.into_iter().map(|shift| Shifted { list: list.to_vec(), shift }).collect();
     }
@@ -1571,7 +1655,7 @@ fn edits(project: &Project, document: &Json, scope: Scope, before: Marks, after:
 }
 
 fn edit(steps: &[&str], sent: Json, did: &str) -> Edit {
-    Edit { steps: steps.iter().map(|step| String::from(*step)).collect(), sent, did: Some(String::from(did)), arranged: true, said: None, shifts: Vec::new() }
+    Edit { steps: steps.iter().map(|step| String::from(*step)).collect(), sent, did: Some(String::from(did)), arranged: true, said: None, shifts: Vec::new(), kept: Vec::new() }
 }
 
 pub(crate) fn counted(count: usize, noun: &str) -> String {
@@ -1588,7 +1672,7 @@ fn marked(before: Marks, after: Marks) -> [Option<String>; 2] {
     [playhead, looped]
 }
 
-fn listed(parts: impl IntoIterator<Item = Option<String>>, none: &str) -> String {
+pub(super) fn listed(parts: impl IntoIterator<Item = Option<String>>, none: &str) -> String {
     let parts: Vec<String> = parts.into_iter().flatten().collect();
     if parts.is_empty() { String::from(none) } else { parts.join(", ") }
 }

@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 mod aim;
 mod arrange;
+mod bands;
 mod catalogue;
 mod duck;
 mod harmony;

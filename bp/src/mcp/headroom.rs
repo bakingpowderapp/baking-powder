@@ -1,7 +1,7 @@
 use super::tools::{Host, beats_arg};
 use super::{counted, object, path, write};
 use crate::project::codec::{curve_from_json, curve_to_json, lfo_from_json, lfo_to_json};
-use crate::project::{self, Aim, Automation, Curve, LaneLfo, LfoField, Node, Project, Row, TOP_DB, UNITY_POSITION, bowed};
+use crate::project::{self, Aim, Automation, Curve, LaneLfo, LfoField, Node, Project, Row, TOP_DB, UNITY_POSITION, bowed, chained, idle_rows};
 use sdk::json::{self, Json, single};
 use sdk::schema::items;
 
@@ -231,10 +231,15 @@ fn answering(project: &Project, moved: &[usize]) -> Vec<String> {
             project::Host::Send(send) => (format!("returns/{send}"), fed(send)),
             project::Host::Master => (String::from("master"), true),
         };
-        for (row, entry) in project.rack(host).iter().enumerate() {
+        let rack = project.rack(host);
+        let idle = idle_rows(rack);
+        for (row, entry) in rack.iter().enumerate() {
             let Row::Effect(slot) = entry else {
                 continue;
             };
+            if idle[row] {
+                continue;
+            }
             let lanes = project.automation(host);
             let steady = !aims(lanes).any(|aim| matches!(aim, Aim::Knob { row: aimed, .. } if *aimed == row));
             let mixed = slot.wet > 0.0 || aims(lanes).any(|aim| *aim == Aim::Wet(row));
@@ -244,6 +249,9 @@ fn answering(project: &Project, moved: &[usize]) -> Vec<String> {
                 continue;
             }
             let mut line = format!("{at}/rack/{row} {}", slot.kind().name());
+            if let Some((head, band)) = chained(rack, row) {
+                line.push_str(&format!(", in {at}/rack/{head}/bands/{band}"));
+            }
             if slot.limiting() {
                 line.push_str(", limiting");
             }

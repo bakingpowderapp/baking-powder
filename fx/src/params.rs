@@ -357,7 +357,11 @@ impl Slot {
         fields.push("kind", Json::from(kind.name()));
         fields.manual("wet", bounded(1.0, 0.0..=1.0, false), "how much of the row's output is the effect, the rest dry");
         fields.manual("bypass", either(false), "the row passes sound through untouched");
-        fields.manual("times", bounded(1.0, 1.0..=MAX_TIMES as f64, true), "the row sounds as this many copies of itself one after the other, each with the same settings, lanes and signal and its own state; its latency is multiplied, and every copy counts toward the rack's rows");
+        if kind == Kind::Parallel {
+            fields.manual("times", bounded(1.0, 1.0..=1.0, true), "fixed at 1: a parallel row plays once, with its bands' rows inside it");
+        } else {
+            fields.manual("times", bounded(1.0, 1.0..=MAX_TIMES as f64, true), "the row sounds as this many copies of itself one after the other, each with the same settings, lanes and signal and its own state; its latency is multiplied, and every copy counts toward the rack's rows");
+        }
         kind.manual(fields);
     }
 }

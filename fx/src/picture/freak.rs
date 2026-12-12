@@ -4,7 +4,8 @@ use sdk::face::{LABEL_SCALE, THROW, spell};
 use sdk::font;
 use crate::face::Cells;
 use crate::params::freak::{FreakBand, SHAPE1, SHAPE2, SHAPE3, SHAPE4};
-use crate::params::{FREAK_BANDS, Freak};
+use crate::Params;
+use crate::params::{FREAK_BANDS, Freak, Slot};
 use sdk::param::Param;
 use sdk::spectrum::{self, Spectrum};
 use super::eq::{hz_of_x, x_of_hz};
@@ -141,6 +142,52 @@ pub(super) fn split_bands<B: Copy>(bands: &mut [B; FREAK_BANDS], crossovers: &mu
     crossovers[band] = hz.clamp(low, high);
     *band_count = count + 1;
     true
+}
+
+fn collapse_band<P: Banded>(band: usize, p: &mut P) -> Collapsed {
+    let count = p.count();
+    let line = band.saturating_sub(1);
+    let mut hz = p.crossovers();
+    hz.copy_within(line + 1..count - 1, line);
+    let mut gone = [false; FREAK_BANDS];
+    gone[band] = true;
+    p.destroy(gone);
+    p.set_crossovers(hz);
+    gone
+}
+
+fn removed<P: Banded>(band: usize, p: &mut P) -> bool {
+    let kept = band < p.count() && p.count() > 1;
+    if kept {
+        collapse_band(band, p);
+    }
+    kept
+}
+
+impl Slot {
+    pub fn band_count(&self) -> Option<usize> {
+        match &self.params {
+            Params::Freak(p) => Some(Banded::count(p)),
+            Params::Chorus(p) => Some(Banded::count(p)),
+            Params::Flanger(p) => Some(Banded::count(p)),
+            Params::Phaser(p) => Some(Banded::count(p)),
+            Params::Parallel(p) => Some(Banded::count(p)),
+            Params::Suppressor(p) => Some(Banded::count(p)),
+            _ => None,
+        }
+    }
+
+    pub fn remove_band(&mut self, band: usize) -> bool {
+        match &mut self.params {
+            Params::Freak(p) => removed(band, p),
+            Params::Chorus(p) => removed(band, p),
+            Params::Flanger(p) => removed(band, p),
+            Params::Phaser(p) => removed(band, p),
+            Params::Parallel(p) => removed(band, p),
+            Params::Suppressor(p) => removed(band, p),
+            _ => false,
+        }
+    }
 }
 
 pub(super) fn destroy_bands<B: Copy>(bands: &mut [B; FREAK_BANDS], band_count: &mut usize, gone: Collapsed, rest: B) {
@@ -339,16 +386,8 @@ impl Picture {
     }
 
     fn remove_band<P: Banded>(&mut self, band: usize, p: &mut P) {
-        let count = p.count();
-        let line = band.saturating_sub(1);
-        let mut hz = p.crossovers();
-        hz.copy_within(line + 1..count - 1, line);
-        let mut gone = [false; FREAK_BANDS];
-        gone[band] = true;
-        p.destroy(gone);
-        p.set_crossovers(hz);
-        self.gone = Some(gone);
-        self.band = Some(line);
+        self.gone = Some(collapse_band(band, p));
+        self.band = Some(band.saturating_sub(1));
     }
 
     pub(super) fn moved_crossover<P: Banded>(&self, x: i32, inner: Rect, fine: bool, p: &mut P) -> bool {

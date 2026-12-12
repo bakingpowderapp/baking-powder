@@ -1,4 +1,5 @@
 use super::counted;
+use crate::project::Row;
 use crate::theory::pitch_class_name;
 use sdk::json::{self, Json, tidy};
 use sdk::schema::{EMPTY, TEXT};
@@ -163,7 +164,7 @@ fn folded(key: &str, value: &Json, at: &[String], source: Option<&str>, notes: b
     let (noun, detail) = match key {
         "notes" if notes => ("note", range_of(items)),
         "clips" if outline && notes => ("clip", span_of(items)),
-        "rack" if outline => ("row", named(items, "kind")),
+        "rack" if outline => ("row", grouped(items)),
         "curves" if outline => ("curve", named(items, "param")),
         "lfos" if outline => ("lfo", named(items, "param")),
         "palette" if outline => ("column", String::new()),
@@ -183,6 +184,26 @@ fn span_of(clips: &[Json]) -> String {
     let at = |clip: &Json, key: &str| clip.get(key).and_then(Json::as_f64);
     let (from, until) = clips.iter().filter_map(|clip| Some((at(clip, "startBeat")?, at(clip, "lengthBeats")?))).fold((f64::INFINITY, f64::NEG_INFINITY), |(from, until), (start, length)| (from.min(start), until.max(start + length)));
     if from <= until { format!(", beats {} to {}", tidy(from), tidy(until)) } else { String::new() }
+}
+
+fn grouped(items: &[Json]) -> String {
+    let kind = |item: &Json| item.get("kind").and_then(Json::as_str).map(String::from);
+    let mut names = Vec::new();
+    let mut row = 0;
+    while let Some(item) = items.get(row) {
+        row += 1;
+        let Some((chains, count)) = Row::from_json(item).and_then(|head| Some((head.chains()?, head.parallel()?.count()))) else {
+            names.extend(kind(item));
+            continue;
+        };
+        let bands: Vec<String> = chains.into_iter().take(count).enumerate().map(|(band, rows)| {
+            let held: Vec<String> = items[row.min(items.len())..(row + rows).min(items.len())].iter().filter_map(kind).collect();
+            row += rows;
+            if held.is_empty() { format!("bands/{band} empty") } else { format!("bands/{band} {}", held.join(", ")) }
+        }).collect();
+        names.push(format!("{} ({})", kind(item).unwrap_or_default(), bands.join("; ")));
+    }
+    if names.is_empty() { String::new() } else { format!(", {}", names.join(", ")) }
 }
 
 fn named(items: &[Json], key: &str) -> String {

@@ -21,6 +21,10 @@ pub trait Engine {
     fn restart(&mut self);
 
     fn process(&mut self, l: &mut [f32], r: &mut [f32], stage: &Self::Stage, wet: f32, clock: &Clock);
+
+    fn bounded(out: [f32; 2]) -> [f32; 2] {
+        out
+    }
 }
 
 pub(crate) fn widened(l: f32, r: f32, width: f32) -> (f32, f32) {
@@ -170,14 +174,14 @@ impl<E: Engine> Multiband<E> {
                 sum[1] += signal[1][i];
             }
             plain_fade = if engaged { (plain_fade + 1).min(plain_len) } else { plain_fade.saturating_sub(1) };
-            let out = if plain_fade >= plain_len {
+            let out = E::bounded(if plain_fade >= plain_len {
                 sum
             } else if plain_fade == 0 {
                 plain
             } else {
                 let m = plain_fade as f32 / plain_len as f32;
                 [plain[0] + m * (sum[0] - plain[0]), plain[1] + m * (sum[1] - plain[1])]
-            };
+            });
             l[i] = out[0];
             r[i] = out[1];
         }

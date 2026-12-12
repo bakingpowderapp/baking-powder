@@ -100,8 +100,6 @@ struct Block {
     clamp_stages: bool,
     twin_frames: usize,
     ease: f32,
-    cap_knee: f32,
-    cap_room: f32,
 }
 
 fn allpass_coeff(hz: f64, inv_sr: f64) -> f32 {
@@ -369,8 +367,6 @@ impl Engine for PhaserEngine {
                 clamp_stages: false,
                 twin_frames: (TWIN_SECONDS * sample_rate) as usize,
                 ease: dsp::smoothing(EASE_SECONDS, sample_rate) as f32,
-                cap_knee: dsp::db_to_gain(CAP_KNEE_DB) as f32,
-                cap_room: (dsp::db_to_gain(CAP_TOP_DB) - dsp::db_to_gain(CAP_KNEE_DB)) as f32,
             },
             glide: dsp::smoothing(GLIDE_SECONDS, sample_rate),
             fade_len: FADE_MIN_FRAMES.max((FADE_SECONDS * sample_rate) as usize),
@@ -452,11 +448,17 @@ impl Engine for PhaserEngine {
             }
             let mix = self.mix.tick(wet);
             let held = 1.0 - mix;
-            l[i] = dsp::finite(held * dry[0] + mix * capped(phased[0], block.cap_knee, block.cap_room));
-            r[i] = dsp::finite(held * dry[1] + mix * capped(phased[1], block.cap_knee, block.cap_room));
+            l[i] = dsp::finite(held * dry[0] + mix * phased[0]);
+            r[i] = dsp::finite(held * dry[1] + mix * phased[1]);
         }
         self.knobs = Some(knobs);
         self.tickle = tickle;
         self.fade_left = fade_left;
+    }
+
+    fn bounded(out: [f32; 2]) -> [f32; 2] {
+        let knee = dsp::db_to_gain(CAP_KNEE_DB) as f32;
+        let room = (dsp::db_to_gain(CAP_TOP_DB) - dsp::db_to_gain(CAP_KNEE_DB)) as f32;
+        out.map(|x| capped(x, knee, room))
     }
 }

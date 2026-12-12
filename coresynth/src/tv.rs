@@ -10,7 +10,6 @@ use sdk::font;
 
 const PAD: i32 = 10;
 const GAP: i32 = 6;
-const LINE: i32 = font::GLYPH_H + GAP;
 const NODE: i32 = 5;
 const ARM: i32 = 3;
 const LEAST_W: f64 = 12.0;
@@ -25,7 +24,6 @@ const WAVE_NAMES: [&str; WAVES] = ["WAVE 1", "WAVE 2", "WAVE 3", "WAVE 4"];
 const SHOWN_CYCLES: f64 = 2.0;
 const LAST_TURN: f64 = 1.0 - 1e-9;
 const TV_SEED: u64 = 0x5EED;
-const DRAWN_HINT: &str = "Press the line to add a point, press a lit point to remove it; SHIFT-drag a segment to bend it, SHIFT-press it twice to straighten";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Which {
@@ -92,16 +90,6 @@ impl Stage {
             Stage::Decay => "DECAY",
             Stage::Sustain => "SUSTAIN",
             Stage::Release => "RELEASE",
-        }
-    }
-
-    fn hint(self) -> &'static str {
-        match self {
-            Stage::Delay => "The wait before the attack; set it in the DLY cell",
-            Stage::Attack => "Drag to bend the attack, SHIFT-press to reset",
-            Stage::Decay => "Drag to bend the decay, SHIFT-press to reset",
-            Stage::Sustain => "Drag to set the sustain level, SHIFT-press to reset",
-            Stage::Release => "Drag to bend the release, SHIFT-press to reset",
         }
     }
 
@@ -176,14 +164,8 @@ pub fn straighten(p: &mut Params, which: Which, stage: Stage) {
 }
 
 fn plot(inner: Rect) -> Rect {
-    let values = inner.y + inner.h - PAD - font::GLYPH_H - face::HINT_LINES as i32 * LINE;
+    let values = inner.y + inner.h - PAD - font::GLYPH_H;
     Rect::new(inner.x + PAD, inner.y + PAD, inner.w - 2 * PAD, values - GAP - inner.y - PAD)
-}
-
-fn draw_hint(list: &mut DrawList, plot: Rect, values: i32, hint: &str) {
-    for (index, line) in font::fitted(hint, font::glyphs_in(plot.w, LABEL_SCALE), face::HINT_LINES).iter().enumerate() {
-        list.text(plot.x, values + (index as i32 + 1) * LINE, line, Tone::Ink75, LABEL_SCALE);
-    }
 }
 
 fn y_of(plot: Rect, level: f64) -> i32 {
@@ -431,9 +413,6 @@ impl Tv {
             let text = if font::width(&labelled, LABEL_SCALE) + GAP > column { value } else { labelled };
             list.text(plot.x + (index as i32 + 1) * column, values, &text, tone, LABEL_SCALE);
         }
-        if let Some(stage) = self.lit() {
-            draw_hint(list, plot, values, stage.hint());
-        }
     }
 }
 
@@ -485,9 +464,6 @@ fn draw_lfo(list: &mut DrawList, inner: Rect, p: &Params, index: usize, selected
             continue;
         };
         list.text(plot.x + (slot as i32 + 1) * column, values, &font::shortened(&face::spelled(cell, p), room), Tone::Ink100, LABEL_SCALE);
-    }
-    if drawn {
-        draw_hint(list, plot, values, DRAWN_HINT);
     }
 }
 
@@ -551,8 +527,5 @@ fn draw_wave(list: &mut DrawList, inner: Rect, p: &Params, index: usize, slot: u
         };
         let tone = if k == slot { Tone::Ink100 } else { Tone::Ink50 };
         list.text(plot.x + (k as i32 + 1) * column, values, &font::shortened(&format!("{} {}", osc.shapes[k].short(), face::spelled(cell, p)), room), tone, LABEL_SCALE);
-    }
-    if drawn {
-        draw_hint(list, plot, values, DRAWN_HINT);
     }
 }

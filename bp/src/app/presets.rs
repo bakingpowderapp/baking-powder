@@ -5,7 +5,6 @@ use std::sync::OnceLock;
 
 const DEFAULT_OPTION: &str = "Default";
 const EFFECTS_OPTION: &str = "Effects";
-pub(super) const STOCK_DESC: &str = "Factory presets for this effect; press one to hear it";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Saving {

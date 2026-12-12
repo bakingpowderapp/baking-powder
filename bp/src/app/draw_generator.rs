@@ -7,7 +7,6 @@ use super::wave::{ALL, CEILING_GRAB, CeilingPart, FADE_INSET, FADE_NODES, FadePa
 const LFO_MARK: [(i32, i32); 5] = [(1, 0), (0, 1), (2, 1), (4, 1), (3, 2)];
 const LFO_MARK_W: i32 = 5;
 const LFO_MARK_H: i32 = 3;
-const HEAD_DESC: &str = "Where the clip starts in its file; STRT nudges it";
 const FADE_STEPS: i32 = 4;
 const FADE_SEAM: i32 = 1;
 const CURVE_BAR: i32 = 2;
@@ -162,10 +161,10 @@ impl App {
         if (matches!(self.drag, Some(Drag::Head)) || self.hover == Hover::WaveHead)
             && let Some(entry) = self.shown_file().map(File::entry)
         {
-            face::show_readout(&mut self.list, rows, AUDIO, "HEAD", &clock(entry), HEAD_DESC);
+            face::show_value(&mut self.list, rows, AUDIO, "HEAD", &clock(entry));
         }
-        if let Some((param, value, desc)) = self.wave_readout() {
-            face::show_readout(&mut self.list, rows, AUDIO, param, &value, desc);
+        if let Some((param, value)) = self.wave_readout() {
+            face::show_value(&mut self.list, rows, AUDIO, param, &value);
         }
         self.draw_square_readout();
         if let Some(notice) = &self.notice {

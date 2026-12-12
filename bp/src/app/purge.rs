@@ -1,8 +1,6 @@
 use super::*;
 use crate::project::TRACKS;
 
-pub(super) const PURGE_DESC: &str = "Removes every track with no clips and nothing feeding it notes, then every group left without members";
-
 fn every(count: usize) -> u64 {
     if count >= TRACKS { u64::MAX } else { (1u64 << count) - 1 }
 }

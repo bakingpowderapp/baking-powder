@@ -2,7 +2,6 @@ use super::*;
 use super::files::{Bound, Exporting, Rendering, mix_lanes, spanned, trimmed};
 use crate::arp::Transport;
 
-pub(super) const SWELL_DESC: &str = "Renders the clip through its track, keeps only its tail, reversed, rising into where the clip started";
 const SWELL: &str = "SWELL";
 const SWELLING: &str = "SWELLING";
 const SWELLED: &str = "swell";

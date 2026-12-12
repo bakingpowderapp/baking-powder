@@ -121,18 +121,6 @@ impl Lane {
             Lane::Mod => format!("{value:+}%"),
         }
     }
-
-    pub fn describe(self) -> &'static str {
-        match self {
-            Lane::Note => "Which chord note each step plays, counted up from the lowest and stopping at the highest; RUN follows STYLE. SHIFT-press clears the lane",
-            Lane::Octave => "Octaves each step is moved up or down. SHIFT-press clears the lane",
-            Lane::Semitone => "Semitones each step plays above or below the key you hold, OCT adding octaves. SHIFT-press clears the lane",
-            Lane::Cents => "Cents each step plays above or below its note, up to half a semitone either way; a fractional stack offset adds its own. SHIFT-press clears the lane",
-            Lane::Velocity => "How hard each step plays, as a share of the key's velocity, or of full velocity once the label reads FIX. SHIFT-press clears the lane",
-            Lane::Gate => "How much of its step each note sounds before it lets go; a tie holds it into the next. SHIFT-press clears the lane",
-            Lane::Mod => "A value a step's note keeps; the Core's MOD boxes aim it at levels, tunes, cutoff, pan and pulse width. SHIFT-press clears the lane",
-        }
-    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

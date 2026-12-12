@@ -6,7 +6,7 @@ pub enum Plan {
     Palette,
     Replaces,
     Cores,
-    Joins { stripped: bool },
+    Joins,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -111,7 +111,7 @@ impl Project {
         let landing: usize = rows.iter().filter(lands).map(|row| row.times()).sum();
         let freed = swapped.filter(|_| rows.len() == 1).and_then(|row| rack.get(row)).map_or(0, Row::times);
         Denial::over(landing.max(usize::from(swapped.is_none())).saturating_sub(room(rack) + freed))?;
-        Ok(Plan::Joins { stripped: kept < rows.len() })
+        Ok(Plan::Joins)
     }
 
     fn fitting(&self, host: Host, preset: &Preset, plan: Plan) -> Result<Plan, Denial> {

@@ -1,20 +1,12 @@
 use super::*;
 use super::files::DELAY;
 use super::pool::{Landing, Peek, Score};
-use super::presets::{STOCK_DESC, Site, stocked};
-use super::tracks::TRIM_DESC;
+use super::presets::stocked;
 use super::files::spanned;
-use super::swell::SWELL_DESC;
-use super::purge::{PURGE_DESC, purged};
+use super::purge::purged;
 
-const WAVE_HINT: &str = "Press to hear, double-press for a new audio track";
-const WAVE_LOADING_HINT: &str = "Press again to stop it; double-press for a new audio track";
-const WAVE_PLAYING_HINT: &str = "Press again to stop it, or the wave to play from there; double-press for a new audio track";
-const WAVE_HELD_HINT: &str = "Press the wave to play from there; press the file again to stop it";
-const MIDI_HINT: &str = "Press to hear through the selected track; double-press for a new MIDI track";
-const MIDI_PLAYING_HINT: &str = "Press again to stop it; double-press for a new MIDI track";
-const TIMES_HINT: &str = "Press for 2, 3 or 4 of this row; drag to move it";
-const TIMES_FIXED_HINT: &str = "Press for 2, 3 or 4 of this row";
+const NOT_PRESET: &str = "Not a preset this app can read";
+const NOT_FILE: &str = "Not a preset or project";
 const SCORE_ROWS: i32 = 7;
 const SCORE_ROW_H: f32 = 6.0;
 const NOTE_GAP: i32 = 1;
@@ -99,97 +91,82 @@ impl App {
                 Lifted::Preset { name, preset } => {
                     let mut shown = String::from(name);
                     let outcome = match (self.site_at(x, y), preset) {
-                        (None, _) => (String::new(), "Drop on the Core, rack or a track, or outside the window as a file"),
-                        (Some(_), None) => (String::from(UNREADABLE), "Not a preset this app can read"),
+                        (None, _) => (String::new(), ""),
+                        (Some(_), None) => (String::from(UNREADABLE), NOT_PRESET),
                         (Some(site), Some(preset)) => match self.plan(site, preset, false) {
                             Err(denial) => {
                                 shown = turned_away(name, denial);
-                                (String::from(denial.reason()), "Let go elsewhere to keep the rack")
+                                (String::from(denial.reason()), "")
                             }
-                            Ok(plan) => plan_readout(site, plan),
+                            Ok(plan) => (String::from(planned(plan)), ""),
                         },
                     };
                     ("PRESET", shown, outcome)
                 }
-                Lifted::Project { name } => ("PROJECT", String::from(name), (String::new(), "Drop outside the window as a file")),
-                Lifted::Wave { name } => {
-                    let outcome = match self.landing_at(x, y, browser::Kind::Wave) {
-                        Some(Landing { track: Some(_), .. }) => (String::from("JOINS"), "Let go to place it on this audio track"),
-                        Some(_) => (String::from("NEW TRACK"), "Let go for a new audio track"),
-                        None => (String::new(), "Drop on the tracks, or outside the window as a file"),
-                    };
-                    (AUDIO, String::from(name), outcome)
-                }
-                Lifted::Midi { name } => {
-                    let outcome = match self.landing_at(x, y, browser::Kind::Midi) {
-                        Some(Landing { track: Some(_), .. }) => (String::from("JOINS"), "Let go to place it here, other parts on new tracks below"),
-                        Some(_) => (String::from("NEW TRACK"), "Let go for new MIDI tracks, one per part"),
-                        None => (String::new(), "Drop on the tracks, or outside the window as a file"),
-                    };
-                    (MIDI, String::from(name), outcome)
-                }
+                Lifted::Project { name } => ("PROJECT", String::from(name), (String::new(), "")),
+                Lifted::Wave { name } => (AUDIO, String::from(name), (String::from(landing_word(self.landing_at(x, y, browser::Kind::Wave))), "")),
+                Lifted::Midi { name } => (MIDI, String::from(name), (String::from(landing_word(self.landing_at(x, y, browser::Kind::Midi))), "")),
             }
         });
         let rows = self.readout_rows();
-        if let Some((band, name, (value, desc))) = dragged {
-            face::show_readout(&mut self.list, rows, band, &name, &value, desc);
+        if let Some((band, name, (value, error))) = dragged {
+            face::show_readout(&mut self.list, rows, band, &name, &value, error);
             return;
         }
         let lit = |on: bool| String::from(if on { "ON" } else { "OFF" });
         let held = self.audition_held();
         let glimpsed = self.glimpsed(held);
         let shown: Option<(&str, String, String, &str)> = match self.hover {
-            Hover::Button(Button::Save) => Some(("PRESET", String::from("SAVE"), String::new(), "Saves this row, the whole rack or its effects alone as a JSON file")),
-            Hover::Load => Some(("PRESET", String::from("LOAD"), String::new(), "Opens a preset; a Core rack replaces, others join")),
-            Hover::Button(Button::Stock) => self.stock_kind().map(|kind| ("PRESET", String::from("FACTORY"), counted(stocked(kind).count() as i32, "PRESET"), STOCK_DESC)),
+            Hover::Button(Button::Save) => Some(("PRESET", String::from("SAVE"), String::new(), "")),
+            Hover::Load => Some(("PRESET", String::from("LOAD"), String::new(), "")),
+            Hover::Button(Button::Stock) => self.stock_kind().map(|kind| ("PRESET", String::from("FACTORY"), counted(stocked(kind).count() as i32, "PRESET"), "")),
             Hover::StockOption(index) => self.stock.and_then(|panel| stocked(panel.kind).nth(index)).map(|entry| ("PRESET", entry.name.clone(), entry.kind.label().to_uppercase(), entry.description.as_str())),
-            Hover::Button(Button::Show(Aside::Spectrum)) => Some(("SPECTRUM", String::from("SHOW"), lit(self.view.aside == Aside::Spectrum), "The master's output, 20 Hz to 20 kHz")),
+            Hover::Button(Button::Show(Aside::Spectrum)) => Some(("SPECTRUM", String::from("SHOW"), lit(self.view.aside == Aside::Spectrum), "")),
             Hover::Button(Button::Show(Aside::Browser)) => Some(("BROWSER", String::from("SHOW"), lit(self.view.aside == Aside::Browser), "")),
-            Hover::Button(Button::Show(Aside::Wave)) => Some((AUDIO, String::from("SHOW"), lit(self.view.aside == Aside::Wave), "The picked audio clip's file, its played part in ink")),
-            Hover::Button(Button::Show(Aside::Pattern)) => Some(("PATTERN", String::from("SHOW"), lit(self.view.aside == Aside::Pattern), "The MIDI row's step pattern, lane by lane")),
-            Hover::Button(Button::Show(Aside::Picture)) => Some(("PICTURE", String::from("BIG"), lit(self.view.aside == Aside::Picture), "Its picture in the big view, with room to edit")),
+            Hover::Button(Button::Show(Aside::Wave)) => Some((AUDIO, String::from("SHOW"), lit(self.view.aside == Aside::Wave), "")),
+            Hover::Button(Button::Show(Aside::Pattern)) => Some(("PATTERN", String::from("SHOW"), lit(self.view.aside == Aside::Pattern), "")),
+            Hover::Button(Button::Show(Aside::Picture)) => Some(("PICTURE", String::from("BIG"), lit(self.view.aside == Aside::Picture), "")),
             Hover::Clear(lane) => self.automations().get(lane).map(|(_, armed)| {
-                let desc = if armed.lfo.is_some() { "Deletes every node on this lane; LOCK keeps them" } else { "Deletes every node on this lane and its LFO; LOCK keeps them" };
                 let (band, param) = armed.aim.words();
-                ("AUTOMATION", String::from("CLEAR"), format!("{band} {param}"), desc)
+                ("AUTOMATION", String::from("CLEAR"), format!("{band} {param}"), "")
             }),
             Hover::Roll => self.edited_clip().and_then(|(track, index)| self.roll.under(&self.project.tracks[track].clips[index])).map(|under| match under {
-                roll::Under::Keys(keys) => ("ROLL", String::from("KEYS"), keys, "Drag across to zoom, up or down to scroll; double-press resets"),
-                roll::Under::Zoom(bars) => ("ROLL", String::from("ZOOM"), bars, "Drag up or down to zoom, across to pan; double-press fits the clip"),
-                roll::Under::Big(on) => ("ROLL", String::from("BIG"), lit(on), "Fills the window with the roll"),
-                roll::Under::Save => ("ROLL", String::from("SAVE"), String::new(), "Saves the clip as a MIDI file"),
-                roll::Under::Preview(on) => ("ROLL", String::from("PREVIEW"), lit(on), "Sounds notes as you press keys, draw or move them"),
-                roll::Under::Guide(on) => ("ROLL", String::from("GUIDE"), lit(on), "Shows the other tracks' notes behind this clip's"),
-                roll::Under::InKey(on) => ("ROLL", String::from("IN KEY"), lit(on), "Shows only the song key's notes, and draws only them"),
-                roll::Under::Fold(on) => ("ROLL", String::from("FOLD"), lit(on), "Shows only the pitches this clip's notes use"),
-                roll::Under::Loop => ("ROLL", String::from("LOOP"), String::new(), "Loops the timeline over the selected notes"),
-                roll::Under::Fit => ("ROLL", String::from("FIT"), String::new(), "Lists the keys the clip's notes fit; pick one to set the song's"),
-                roll::Under::Chords => ("ROLL", String::from("CHORDS"), String::new(), "Turns the clip's arp into chords, each held until the next"),
-                roll::Under::Double => ("ROLL", String::from("×2"), String::new(), "Doubles the clip's length, its notes stretching with it, stopping at the next clip"),
-                roll::Under::Halve => ("ROLL", String::from("/2"), String::new(), "Halves the clip's length, its notes shrinking with it, down to one tick"),
-                roll::Under::Reverse => ("ROLL", String::from("REV"), String::new(), "Reverses the clip's notes in time, the last heard first"),
-                roll::Under::Up => ("ROLL", String::from("+OCT"), String::new(), "Moves every note up an octave; a note at the top stays"),
-                roll::Under::Down => ("ROLL", String::from("−OCT"), String::new(), "Moves every note down an octave; a note at the bottom stays"),
-                roll::Under::Tie(picked, join) => ("TIE", counted(picked as i32, "NOTE"), join.map_or_else(String::new, |join| String::from(join.spell())), "Cycles PLAY, TIE, SLIDE: TIE joins with no attack, SLIDE glides at GLD. SHIFT-press for PLAY"),
-                roll::Under::Dial(dial, picked, value) => (dial.label(), counted(picked as i32, "NOTE"), value.map_or_else(String::new, |value| face::spell(dial.format(), value)), dial.describe()),
-                roll::Under::Note(note) => ("NOTE", roll::name(note.pitch), articulated(&note), "Press to pick, drag to move or stretch; SHIFT-press adds, SHIFT-drag copies, double-press shortens to a step"),
+                roll::Under::Keys(keys) => ("ROLL", String::from("KEYS"), keys, ""),
+                roll::Under::Zoom(bars) => ("ROLL", String::from("ZOOM"), bars, ""),
+                roll::Under::Big(on) => ("ROLL", String::from("BIG"), lit(on), ""),
+                roll::Under::Save => ("ROLL", String::from("SAVE"), String::new(), ""),
+                roll::Under::Preview(on) => ("ROLL", String::from("PREVIEW"), lit(on), ""),
+                roll::Under::Guide(on) => ("ROLL", String::from("GUIDE"), lit(on), ""),
+                roll::Under::InKey(on) => ("ROLL", String::from("IN KEY"), lit(on), ""),
+                roll::Under::Fold(on) => ("ROLL", String::from("FOLD"), lit(on), ""),
+                roll::Under::Loop => ("ROLL", String::from("LOOP"), String::new(), ""),
+                roll::Under::Fit => ("ROLL", String::from("FIT"), String::new(), ""),
+                roll::Under::Chords => ("ROLL", String::from("CHORDS"), String::new(), ""),
+                roll::Under::Double => ("ROLL", String::from("×2"), String::new(), ""),
+                roll::Under::Halve => ("ROLL", String::from("/2"), String::new(), ""),
+                roll::Under::Reverse => ("ROLL", String::from("REV"), String::new(), ""),
+                roll::Under::Up => ("ROLL", String::from("+OCT"), String::new(), ""),
+                roll::Under::Down => ("ROLL", String::from("−OCT"), String::new(), ""),
+                roll::Under::Tie(picked, join) => ("TIE", counted(picked as i32, "NOTE"), join.map_or_else(String::new, |join| String::from(join.spell())), ""),
+                roll::Under::Dial(dial, picked, value) => (dial.label(), counted(picked as i32, "NOTE"), value.map_or_else(String::new, |value| face::spell(dial.format(), value)), ""),
+                roll::Under::Note(note) => ("NOTE", roll::name(note.pitch), articulated(&note), ""),
             }),
             Hover::Lanes => self
                 .shown_arp()
                 .and_then(|arp| self.lanes.under(arp))
                 .map(|under| match under {
-                    lanes::Under::Length(length) => ("STEPS", counted(length as i32, "STEP"), String::new(), "Pattern length. Press to show 16, 32 or 64 steps; SHIFT-press sets 16"),
-                    lanes::Under::Count(count) => ("STEPS", counted(count as i32, "STEP"), String::new(), "Press to make the pattern this long, or drag along the row"),
-                    lanes::Under::Rests(rests) => ("REST", counted(rests as i32, "REST"), String::new(), "Silent steps that keep their notes. SHIFT-press clears them"),
-                    lanes::Under::Rest(index, rested) => ("REST", format!("STEP {}", index + 1), lit(rested), "Press to rest or play it, drag to paint; SHIFT-press plays it"),
-                    lanes::Under::Ties(ties) => ("TIE", counted(ties as i32, "TIE"), String::new(), "TIE joins the step before with no attack, SLIDE glides at GLD. SHIFT-press clears them"),
-                    lanes::Under::Tie(index, join) => ("TIE", format!("STEP {}", index + 1), String::from(join.spell()), "Press to cycle PLAY, TIE, SLIDE, drag to paint; SHIFT-press for PLAY"),
-                    lanes::Under::Lane(lane) => (arp::Lane::LABELS[lane.index()], String::new(), String::new(), lane.describe()),
-                    lanes::Under::Velocity(fixed) => ("VEL", String::from(if fixed { "FIXED" } else { "FOLLOWS KEY" }), String::new(), "FIXED ignores the key's velocity, FOLLOWS KEY scales by it; SHIFT-press clears the lane"),
-                    lanes::Under::Step(lane, index, value) => (arp::Lane::LABELS[lane.index()], format!("STEP {}", index + 1), lane.spell(value), step_hint(lane)),
+                    lanes::Under::Length(length) => ("STEPS", counted(length as i32, "STEP"), String::new(), ""),
+                    lanes::Under::Count(count) => ("STEPS", counted(count as i32, "STEP"), String::new(), ""),
+                    lanes::Under::Rests(rests) => ("REST", counted(rests as i32, "REST"), String::new(), ""),
+                    lanes::Under::Rest(index, rested) => ("REST", format!("STEP {}", index + 1), lit(rested), ""),
+                    lanes::Under::Ties(ties) => ("TIE", counted(ties as i32, "TIE"), String::new(), ""),
+                    lanes::Under::Tie(index, join) => ("TIE", format!("STEP {}", index + 1), String::from(join.spell()), ""),
+                    lanes::Under::Lane(lane) => (arp::Lane::LABELS[lane.index()], String::new(), String::new(), ""),
+                    lanes::Under::Velocity(fixed) => ("VEL", String::from(if fixed { "FIXED" } else { "FOLLOWS KEY" }), String::new(), ""),
+                    lanes::Under::Step(lane, index, value) => (arp::Lane::LABELS[lane.index()], format!("STEP {}", index + 1), lane.spell(value), ""),
                 }),
             Hover::Browser => self.browser.under().and_then(|under| Some(match under {
-                Under::Add => ("BROWSER", String::from("ADD FOLDER"), String::new(), "Press to choose a folder, or drop one in"),
+                Under::Add => ("BROWSER", String::from("ADD FOLDER"), String::new(), ""),
                 Under::Search { text, found, scope } => {
                     let value = match found {
                         Some(found) => counted(found as i32, "FILE"),
@@ -201,37 +178,27 @@ impl App {
                         Some(scope) => format!("SEARCH {scope}"),
                         None => String::from("SEARCH"),
                     };
-                    let help = if scope.is_some() { "Search filenames in the selected folder; press the folder again for all. Up and Down select, Escape leaves" } else { "Search filenames in these folders. Up and Down select, Escape leaves" };
-                    ("BROWSER", name, value, help)
+                    ("BROWSER", name, value, "")
                 }
-                Under::Clear => ("BROWSER", String::from("SEARCH"), String::from("CLEAR"), "Clears the search and shows the folders"),
-                Under::Refresh => ("BROWSER", String::from("FOLDERS"), String::from("REFRESH"), "Reads every folder again from disk"),
-                Under::Big => ("BROWSER", String::from("BIG"), lit(self.view.browser_big), "Fills the window with the browser"),
-                Under::Locate => return self.pool.auditioned().map(|path| ("BROWSER", stem_of(path), String::from("FIND"), "Shows the sound that is playing")),
-                Under::Collapse => ("BROWSER", String::from("FOLDERS"), String::from("CLOSE ALL"), "Closes every folder"),
-                Under::Hearts(on) => ("BROWSER", String::from("HEARTED"), lit(on), "Shows only what you have hearted"),
-                Under::Heart { name, on } => ("HEART", String::from(name), lit(on), "Keeps it under the heart at the top"),
-                Under::Remove { name } => ("FOLDER", String::from(name), String::from("REMOVE"), "Removes the folder from the browser, not from disk"),
-                Under::Reveal { name } => ("BROWSER", String::from(name), String::from("OPEN"), "Shows it on disk, in its folder"),
-                Under::Copy { name, done } => ("BROWSER", String::from(name), String::from(if done { "COPIED" } else { "COPY" }), "Copies its path"),
-                Under::Grip { name } => ("FOLDER", String::from(name), String::from("MOVE"), "Drag up or down to reorder"),
-                Under::Folder { name, open, root, fixed } => ("FOLDER", String::from(name), lit(open), match (fixed, root) {
-                    (true, true) => "Baking Powder's own presets; press to open or close it",
-                    (true, false) | (false, true) => "Press to open or close it",
-                    (false, false) => "Press to open or close it; Return renames, Delete trashes",
-                }),
-                Under::Preset { name, preset, author, about } => ("PRESET", byline(name, author), preset.name().to_uppercase(), match preset {
-                    _ if !about.is_empty() => about,
-                    Preset::Chords(_) => "Press to load it into the chord palette",
-                    Preset::Rack(sound) if sound.rack.iter().any(Row::is_core) => "Press or drag to load; SHIFT loads only its MIDI and Core rows",
-                    Preset::Rack(..) | Preset::Row(..) => "Press or drag to load",
-                }),
-                Under::Project { name, tracks, length } => ("PROJECT", format!("{name} \u{b7} {}", counted(bars(length), "BAR")), counted(tracks as i32, "TRACK"), "Double-press to open, or drag outside the window as a file"),
-                Under::Unreadable { name } => ("FILE", String::from(name), String::from(UNREADABLE), "Not a preset or project; Delete trashes it"),
-                Under::Wave { name, path } if self.pool.auditioning(path) => (AUDIO, String::from(name), String::from("PLAYING"), WAVE_LOADING_HINT),
-                Under::Wave { name, .. } => (AUDIO, String::from(name), String::from("WAV"), WAVE_HINT),
-                Under::Midi { name, path, .. } if self.pool.auditioning(path) => (MIDI, String::from(name), String::from("PLAYING"), MIDI_PLAYING_HINT),
-                Under::Midi { name, extension, .. } => (MIDI, String::from(name), extension.trim_start_matches('.').to_ascii_uppercase(), MIDI_HINT),
+                Under::Clear => ("BROWSER", String::from("SEARCH"), String::from("CLEAR"), ""),
+                Under::Refresh => ("BROWSER", String::from("FOLDERS"), String::from("REFRESH"), ""),
+                Under::Big => ("BROWSER", String::from("BIG"), lit(self.view.browser_big), ""),
+                Under::Locate => return self.pool.auditioned().map(|path| ("BROWSER", stem_of(path), String::from("FIND"), "")),
+                Under::Collapse => ("BROWSER", String::from("FOLDERS"), String::from("CLOSE ALL"), ""),
+                Under::Hearts(on) => ("BROWSER", String::from("HEARTED"), lit(on), ""),
+                Under::Heart { name, on } => ("HEART", String::from(name), lit(on), ""),
+                Under::Remove { name } => ("FOLDER", String::from(name), String::from("REMOVE"), ""),
+                Under::Reveal { name } => ("BROWSER", String::from(name), String::from("OPEN"), ""),
+                Under::Copy { name, done } => ("BROWSER", String::from(name), String::from(if done { "COPIED" } else { "COPY" }), ""),
+                Under::Grip { name } => ("FOLDER", String::from(name), String::from("MOVE"), ""),
+                Under::Folder { name, open } => ("FOLDER", String::from(name), lit(open), ""),
+                Under::Preset { name, preset, author, about } => ("PRESET", byline(name, author), preset.name().to_uppercase(), about),
+                Under::Project { name, tracks, length } => ("PROJECT", format!("{name} \u{b7} {}", counted(bars(length), "BAR")), counted(tracks as i32, "TRACK"), ""),
+                Under::Unreadable { name } => ("FILE", String::from(name), String::from(UNREADABLE), NOT_FILE),
+                Under::Wave { name, path } if self.pool.auditioning(path) => (AUDIO, String::from(name), String::from("PLAYING"), ""),
+                Under::Wave { name, .. } => (AUDIO, String::from(name), String::from("WAV"), ""),
+                Under::Midi { name, path, .. } if self.pool.auditioning(path) => (MIDI, String::from(name), String::from("PLAYING"), ""),
+                Under::Midi { name, extension, .. } => (MIDI, String::from(name), extension.trim_start_matches('.').to_ascii_uppercase(), ""),
             })),
             Hover::Button(Button::Send(slot)) => {
                 let send = self.send_ordinal(slot);
@@ -239,8 +206,8 @@ impl App {
                     Some(row) => {
                         let label = self.project.rack(self.host())[row].label();
                         let short = self.send_short(send, row);
-                        let (state, desc) = if short == 0 { ("JOINS", "Let go to move the effect to this return") } else { ("FULL", "Let go elsewhere to keep the effect") };
-                        Some(("SEND", lacking(&format!("{} \u{b7} {label}", SEND_NAMES[send]), short, ROW), String::from(state), desc))
+                        let state = if short == 0 { "JOINS" } else { "FULL" };
+                        Some(("SEND", lacking(&format!("{} \u{b7} {label}", SEND_NAMES[send]), short, ROW), String::from(state), ""))
                     }
                     None => {
                         let state = if self.soloed == Some(send) {
@@ -250,15 +217,15 @@ impl App {
                         } else {
                             "OFF"
                         };
-                        Some(("SEND", String::from(SEND_NAMES[send]), String::from(state), "Press to open the return, again to solo it"))
+                        Some(("SEND", String::from(SEND_NAMES[send]), String::from(state), ""))
                     }
                 }
             }
-            Hover::Trim => Some(("MASTER", String::from("MIX"), String::new(), TRIM_DESC)),
-            Hover::Button(Button::Swell) => self.swell_target().map(|(track, index)| ("SWELL", spanned(self.project.tracks[track].clips[index].length).to_uppercase(), String::new(), SWELL_DESC)),
-            Hover::Button(Button::Purge) => Some(purged(&self.project).len()).filter(|&doomed| doomed > 0).map(|doomed| ("PURGE", counted(doomed as i32, TRACK), String::new(), PURGE_DESC)),
-            Hover::Item(index) => self.menu.and_then(|menu| self.delay_bar(menu, index)).map(|track| (TRACK, String::from(DELAY), milliseconds(self.project.tracks[track].delay_ms), "Drag up for later, down for earlier, 100 ms at most; SHIFT-drag for tenths, double-press for 0")),
-            Hover::Rack => self.rack.handled().and_then(|row| self.project.rack(self.host()).get(row).map(|entry| (row, entry))).map(|(row, entry)| (entry.label(), String::from("TIMES"), format!("{}\u{d7}", entry.times()), if row == 0 && entry.is_midi() { TIMES_FIXED_HINT } else { TIMES_HINT })),
+            Hover::Trim => Some(("MASTER", String::from("MIX"), String::new(), "")),
+            Hover::Button(Button::Swell) => self.swell_target().map(|(track, index)| ("SWELL", spanned(self.project.tracks[track].clips[index].length).to_uppercase(), String::new(), "")),
+            Hover::Button(Button::Purge) => Some(purged(&self.project).len()).filter(|&doomed| doomed > 0).map(|doomed| ("PURGE", counted(doomed as i32, TRACK), String::new(), "")),
+            Hover::Item(index) => self.menu.and_then(|menu| self.delay_bar(menu, index)).map(|track| (TRACK, String::from(DELAY), milliseconds(self.project.tracks[track].delay_ms), "")),
+            Hover::Rack => self.rack.handled().and_then(|row| self.project.rack(self.host()).get(row)).map(|entry| (entry.label(), String::from("TIMES"), format!("{}\u{d7}", entry.times()), "")),
             _ => None,
         };
         let rows = self.readout_rows();
@@ -266,27 +233,19 @@ impl App {
         match glimpsed {
             Some((name, Peek::Wave(wave), playing)) => {
                 let progress = playing.then(|| audio.and_then(Audio::preview_progress)).flatten();
-                let hint = if held {
-                    WAVE_HELD_HINT
-                } else if playing {
-                    WAVE_PLAYING_HINT
-                } else {
-                    WAVE_HINT
-                };
                 let skip = match self.hover {
                     Hover::Audition(column) if held => column,
                     _ => None,
                 };
-                face::show_pictured(&mut self.list, rows, AUDIO, &name, hint, |list, area| draw_overview(list, area, &wave, progress, skip));
+                face::show_pictured(&mut self.list, rows, AUDIO, &name, |list, area| draw_overview(list, area, &wave, progress, skip));
             }
             Some((name, Peek::Score(score), playing)) => {
                 let beat = playing.then(|| audio.and_then(Audio::rehearsal_beat)).flatten();
-                let hint = if playing { MIDI_PLAYING_HINT } else { MIDI_HINT };
-                face::show_pictured(&mut self.list, rows, MIDI, &name, hint, |list, area| draw_score(list, area, &score, beat));
+                face::show_pictured(&mut self.list, rows, MIDI, &name, |list, area| draw_score(list, area, &score, beat));
             }
             None => {
-                if let Some((band, param, value, desc)) = shown {
-                    face::show_readout(&mut self.list, rows, band, &param, &value, desc);
+                if let Some((band, param, value, about)) = shown {
+                    face::show_readout(&mut self.list, rows, band, &param, &value, about);
                 }
             }
         }
@@ -343,17 +302,20 @@ fn byline(name: &str, author: &str) -> String {
     if author.is_empty() { String::from(name) } else { format!("{name} by {author}") }
 }
 
-fn plan_readout(site: Site, plan: Plan) -> (String, &'static str) {
-    let (value, desc) = match (plan, site) {
-        (Plan::Palette, _) => ("REPLACES", "Let go to load it into the chord palette"),
-        (Plan::Replaces, Site::Generator) => ("REPLACES", "Let go to replace the rack"),
-        (Plan::Replaces, Site::Track(_)) => ("REPLACES", "Let go to make it this track's sound"),
-        (Plan::Cores, _) => ("CORES", "Let go to swap in only its MIDI and Core rows"),
-        (Plan::Joins { stripped: true }, _) => ("JOINS", "Let go to add its effects, not its MIDI and Core rows"),
-        (Plan::Joins { .. }, Site::Generator) => ("JOINS", "Let go to add it to the end of this rack"),
-        (Plan::Joins { .. }, Site::Track(_)) => ("JOINS", "Let go to add it to the end of the track's rack"),
-    };
-    (String::from(value), desc)
+fn planned(plan: Plan) -> &'static str {
+    match plan {
+        Plan::Palette | Plan::Replaces => "REPLACES",
+        Plan::Cores => "CORES",
+        Plan::Joins => "JOINS",
+    }
+}
+
+fn landing_word(landing: Option<Landing>) -> &'static str {
+    match landing {
+        Some(Landing { track: Some(_), .. }) => "JOINS",
+        Some(_) => "NEW TRACK",
+        None => "",
+    }
 }
 
 fn articulated(note: &Note) -> String {
@@ -372,11 +334,4 @@ fn articulated(note: &Note) -> String {
         parts.push(String::from(articulation.join.spell()));
     }
     parts.join(" \u{b7} ")
-}
-
-fn step_hint(lane: arp::Lane) -> &'static str {
-    match lane {
-        arp::Lane::Mod => "Held MOD value for this step's voice; drag to set, SHIFT-press resets",
-        _ => "Drag to set, SHIFT-press resets; SHIFT-drag resets a run",
-    }
 }

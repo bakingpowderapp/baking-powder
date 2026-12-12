@@ -35,7 +35,6 @@ pub(super) struct MasterDrag {
     pub(super) origin: f32,
 }
 
-pub(super) const TRIM_DESC: &str = "Drag to move every track up to 3 dB";
 const TRIM_PX_PER_TENTH: i32 = 3;
 const TRIM_MOST_TENTHS: i32 = 30;
 const TRIM_ROOM_SLACK: f32 = 1e-3;

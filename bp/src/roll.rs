@@ -70,15 +70,6 @@ impl Dial {
         }
     }
 
-    pub fn describe(self) -> &'static str {
-        match self {
-            Dial::Velocity => "How hard the picked notes strike; SHIFT-press or double-press for 127",
-            Dial::Cents => "Tunes the picked notes in cents; SHIFT-press or double-press for 0",
-            Dial::Mod => "Held MOD value of the picked notes; SHIFT-press or double-press clears it",
-            Dial::Shift => "Arp step shift in semitones, scaled by STEP SHARE; SHIFT-press or double-press for 0",
-        }
-    }
-
     fn range(self) -> (f64, f64) {
         match self {
             Dial::Velocity => (1.0, f64::from(VELOCITY)),

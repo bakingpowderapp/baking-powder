@@ -5,30 +5,10 @@ use super::draw_tracks::{AUTO_HALO, AUTO_NODE};
 const SPAN_PX_PER_DB: f64 = 5.0;
 const SPAN_STEP: f64 = 0.1;
 const SPAN_COARSE: f64 = 1.0;
-const ZOOM_DESC: &str = "Down zooms in, up out, sideways pans; SHIFT-press fits";
-const SELECT_DESC: &str = "Drag across to select, SHIFT-drag to box a ceiling; the lane below sets its level";
-const SPAN_DESC: &str = "Drag sets its level; SHIFT-press or Delete removes it";
-const EDGE_DESC: &str = "Drag to move this end; it cuts what it lands on";
-const OFFER_DESC: &str = "Press and drag down to make a span here, up to lift it";
-const LANE_DESC: &str = "Select a stretch above, then drag here to set its level";
-const LOOP_DESC: &str = "Plays the selection round and round, the ruler's loop without one; SHIFT-press turns it off";
-const REVERSE_DESC: &str = "Turns the clip's sound back to front, onto a file of its own; press again to turn it back";
-const SAVE_DESC: &str = "Writes the clip as heard to a .wav file of your choosing";
 const REVERSED: &str = " reverse";
-const ALL_DESC: &str = "Gives this clip's fades, spans, ceilings, PTCH and FIN to every clip on its track that sounds like it";
 const ALIKE_SECONDS: f64 = 1.0;
 const ALIKE_LENGTHS: f64 = 4.0;
 pub(super) const ALL: &str = "ALL";
-const IN_START_DESC: &str = "Drag across: the floor level up to here, up and down sets it; SHIFT-press returns it to the start and silence";
-const IN_END_DESC: &str = "Drag across: the level rises from the lower node to here; SHIFT-press removes the fade";
-const IN_BEND_DESC: &str = "Up lifts the level sooner, down holds it back longer; SHIFT-press straightens it";
-const OUT_START_DESC: &str = "Drag across: the level falls from here to the lower node; SHIFT-press removes the fade";
-const OUT_END_DESC: &str = "Drag across: the floor level from here on, up and down sets it; SHIFT-press returns it to the end and silence";
-const OUT_BEND_DESC: &str = "Up holds the level longer, down drops it sooner; SHIFT-press straightens it";
-const FADE_SELECT_DESC: &str = "Drag across to select, SHIFT-drag to box a ceiling; the fade's middle node bends it";
-const CEILING_DESC: &str = "Drag sets how loud it may play; SHIFT-press or Delete removes it";
-const CEILING_EDGE_DESC: &str = "Drag to move this end; SHIFT-press or Delete removes the box";
-const CEILING_DRAW_DESC: &str = "Nothing inside the box plays louder than its top edge";
 
 pub(super) const WAVE_LEAST_PER_COLUMN: f64 = 16.0;
 pub(super) const SPAN_GRAB: i32 = 8;
@@ -207,11 +187,6 @@ impl ShownWave {
             (Slope::Rise, FadePart::Top) | (Slope::Fall, FadePart::Bottom) => to,
             (_, FadePart::Middle) => (from + to) / 2.0,
         }
-    }
-
-    fn over_fade(&self, x: i32) -> bool {
-        let seconds = self.frame_at(x) / self.wave.rate;
-        Slope::BOTH.into_iter().filter_map(|slope| self.fades.of(slope).map(|fade| fade.ends(slope))).any(|(start, end)| seconds > start && seconds < end)
     }
 
     pub(super) fn bent(&self) -> impl Iterator<Item = Slope> {
@@ -1020,16 +995,16 @@ impl App {
         changed
     }
 
-    fn ceiling_readout(&self, index: usize, part: CeilingPart) -> Option<(&'static str, String, &'static str)> {
+    fn ceiling_readout(&self, index: usize, part: CeilingPart) -> Option<(&'static str, String)> {
         let level = face::spell(Format::Decibels, self.shown_file()?.ceilings.get(index)?.level);
         Some(match part {
-            CeilingPart::Top | CeilingPart::Bottom => ("CEILING", level, CEILING_DESC),
-            CeilingPart::Start => ("CEILING START", level, CEILING_EDGE_DESC),
-            CeilingPart::End => ("CEILING END", level, CEILING_EDGE_DESC),
+            CeilingPart::Top | CeilingPart::Bottom => ("CEILING", level),
+            CeilingPart::Start => ("CEILING START", level),
+            CeilingPart::End => ("CEILING END", level),
         })
     }
 
-    pub(super) fn wave_readout(&self) -> Option<(&'static str, String, &'static str)> {
+    pub(super) fn wave_readout(&self) -> Option<(&'static str, String)> {
         let shown = self.shown_wave()?;
         let w = self.wave_body().w;
         let selected = || shown.selection.map(|(from, to)| face::spell(Format::Seconds, to - from));
@@ -1038,12 +1013,12 @@ impl App {
             let bend = || face::spell(Format::SignedPercent, f64::from(shown.fades.of(slope).map_or(0.0, |fade| fade.bend)));
             let floored = || format!("{} {}", at(), face::spell(Format::Floor, shown.fades.of(slope).map_or(f64::NEG_INFINITY, Fade::floor_db)));
             return Some(match (slope, part) {
-                (Slope::Rise, FadePart::Bottom) => ("FADE IN START", floored(), IN_START_DESC),
-                (Slope::Rise, FadePart::Middle) => ("FADE IN BEND", bend(), IN_BEND_DESC),
-                (Slope::Rise, FadePart::Top) => ("FADE IN END", at(), IN_END_DESC),
-                (Slope::Fall, FadePart::Top) => ("FADE OUT START", at(), OUT_START_DESC),
-                (Slope::Fall, FadePart::Middle) => ("FADE OUT BEND", bend(), OUT_BEND_DESC),
-                (Slope::Fall, FadePart::Bottom) => ("FADE OUT END", floored(), OUT_END_DESC),
+                (Slope::Rise, FadePart::Bottom) => ("FADE IN START", floored()),
+                (Slope::Rise, FadePart::Middle) => ("FADE IN BEND", bend()),
+                (Slope::Rise, FadePart::Top) => ("FADE IN END", at()),
+                (Slope::Fall, FadePart::Top) => ("FADE OUT START", at()),
+                (Slope::Fall, FadePart::Middle) => ("FADE OUT BEND", bend()),
+                (Slope::Fall, FadePart::Bottom) => ("FADE OUT END", floored()),
             });
         }
         if let Some((index, part)) = self.lit_ceiling() {
@@ -1052,28 +1027,28 @@ impl App {
         Some(match (&self.drag, self.hover) {
             (Some(Drag::Ceiling(CeilingDrag::Draw { origin, index })), _) => {
                 let level = index.and_then(|index| self.shown_file()?.ceilings.get(index).map(|ceiling| ceiling.level)).unwrap_or_else(|| ceiling_level(self.drawn_reach(origin.1)));
-                ("CEILING", face::spell(Format::Decibels, level), CEILING_DRAW_DESC)
+                ("CEILING", face::spell(Format::Decibels, level))
             }
-            (Some(Drag::WaveZoom(_) | Drag::WaveZoomAt(_)), _) | (None, Hover::WaveZoom) => ("ZOOM", face::spell(Format::Seconds, shown.shown_seconds(w)), ZOOM_DESC),
-            (None, Hover::WaveLoop) => ("LOOP", String::from(face::OFF_ON[usize::from(self.view.wave_loop)]), LOOP_DESC),
-            (None, Hover::WaveReverse) => ("REVERSE", shown.wave.name.clone(), REVERSE_DESC),
-            (None, Hover::WaveSave) => ("SAVE", shown.wave.name.clone(), SAVE_DESC),
-            (None, Hover::WaveAll) => (ALL, shown.wave.name.clone(), ALL_DESC),
-            (Some(Drag::Select(drag)), _) => ("SELECT", selected().unwrap_or_else(|| clock(shown.seconds_at_x(drag.at_x - self.wave_body().x))), SELECT_DESC),
-            (None, Hover::WaveBody(x)) => ("SELECT", selected().unwrap_or_else(|| clock(shown.seconds_at_x(x))), if shown.over_fade(x) { FADE_SELECT_DESC } else { SELECT_DESC }),
+            (Some(Drag::WaveZoom(_) | Drag::WaveZoomAt(_)), _) | (None, Hover::WaveZoom) => ("ZOOM", face::spell(Format::Seconds, shown.shown_seconds(w))),
+            (None, Hover::WaveLoop) => ("LOOP", String::from(face::OFF_ON[usize::from(self.view.wave_loop)])),
+            (None, Hover::WaveReverse) => ("REVERSE", shown.wave.name.clone()),
+            (None, Hover::WaveSave) => ("SAVE", shown.wave.name.clone()),
+            (None, Hover::WaveAll) => (ALL, shown.wave.name.clone()),
+            (Some(Drag::Select(drag)), _) => ("SELECT", selected().unwrap_or_else(|| clock(shown.seconds_at_x(drag.at_x - self.wave_body().x)))),
+            (None, Hover::WaveBody(x)) => ("SELECT", selected().unwrap_or_else(|| clock(shown.seconds_at_x(x)))),
             (Some(Drag::Span(drag)), _) => match drag.part {
-                SpanPart::Level => ("SPAN", face::spell(Format::Decibels, drag.laid.level), SPAN_DESC),
-                SpanPart::Start => ("SPAN START", clock(drag.laid.from), EDGE_DESC),
-                SpanPart::End => ("SPAN END", clock(drag.laid.to), EDGE_DESC),
+                SpanPart::Level => ("SPAN", face::spell(Format::Decibels, drag.laid.level)),
+                SpanPart::Start => ("SPAN START", clock(drag.laid.from)),
+                SpanPart::End => ("SPAN END", clock(drag.laid.to)),
             },
             (None, Hover::WaveLane(hit)) => {
                 let file = self.shown_file()?;
                 match hit {
-                    SpanHit::Body(index) => ("SPAN", face::spell(Format::Decibels, file.spans.get(index)?.level), SPAN_DESC),
-                    SpanHit::Start(index) => ("SPAN START", clock(file.spans.get(index)?.from), EDGE_DESC),
-                    SpanHit::End(index) => ("SPAN END", clock(file.spans.get(index)?.to), EDGE_DESC),
-                    SpanHit::Offer => ("SPAN", selected().unwrap_or_default(), OFFER_DESC),
-                    SpanHit::Nothing => ("SPANS", counted(file.spans.len() as i32, "SPAN"), LANE_DESC),
+                    SpanHit::Body(index) => ("SPAN", face::spell(Format::Decibels, file.spans.get(index)?.level)),
+                    SpanHit::Start(index) => ("SPAN START", clock(file.spans.get(index)?.from)),
+                    SpanHit::End(index) => ("SPAN END", clock(file.spans.get(index)?.to)),
+                    SpanHit::Offer => ("SPAN", selected().unwrap_or_default()),
+                    SpanHit::Nothing => ("SPANS", counted(file.spans.len() as i32, "SPAN")),
                 }
             }
             _ => return None,

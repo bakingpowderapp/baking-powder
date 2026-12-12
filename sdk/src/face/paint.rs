@@ -96,13 +96,12 @@ pub fn show_readout(list: &mut DrawList, rows: i32, band: &str, param: &str, val
 pub fn pictured_rect(rows: i32) -> Rect {
     let lines = lines(rows);
     let inner = interior(readout_rect(rows));
-    Rect::new(lines.x, lines.top, inner.w - 2 * READOUT_PAD, lines.hint_y - lines.top - READOUT_PAD)
+    Rect::new(lines.x, lines.top, inner.w - 2 * READOUT_PAD, inner.y + inner.h - READOUT_PAD - lines.top)
 }
 
-pub fn show_pictured(list: &mut DrawList, rows: i32, band: &str, param: &str, hint: &str, picture: impl FnOnce(&mut DrawList, Rect)) {
-    let lines = readout_lines(list, rows, band, param);
+pub fn show_pictured(list: &mut DrawList, rows: i32, band: &str, param: &str, picture: impl FnOnce(&mut DrawList, Rect)) {
+    readout_lines(list, rows, band, param);
     picture(list, pictured_rect(rows));
-    show_hint(list, &lines, hint);
 }
 
 pub fn show_entry(list: &mut DrawList, rows: i32, band: &str, param: &str, text: &str, unit: &str, hint: &str) {

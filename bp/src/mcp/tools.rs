@@ -241,7 +241,7 @@ fn taken(json: Json, steps: &[String]) -> Json {
 fn default_in(line: &str) -> Option<Json> {
     let (_, rest) = line.split_once("default ")?;
     let said = rest.split([':', ';']).next()?.trim();
-    Some(match said {
+    let one = match said {
         "" => return None,
         several if several.contains([',', '(']) => return None,
         "true" => Json::Bool(true),
@@ -249,6 +249,11 @@ fn default_in(line: &str) -> Option<Json> {
         EMPTY => Json::String(String::new()),
         word if line.starts_with(TEXT) => Json::String(String::from(word)),
         token => token.parse::<f64>().map_or_else(|_| Json::String(String::from(token)), Json::Number),
+    };
+    let mut words = line.split_whitespace();
+    Some(match (words.next().and_then(|count| count.parse::<usize>().ok()), words.next()) {
+        (Some(count), Some("numbers")) => Json::Array(vec![one; count]),
+        _ => one,
     })
 }
 

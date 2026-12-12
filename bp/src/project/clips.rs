@@ -761,8 +761,8 @@ impl Track {
 pub fn joined(parts: &[Clip], start: i32, end: i32, file: Option<File>) -> Clip {
     let label = parts.first().map(|clip| clip.label.clone()).unwrap_or_default();
     let notes = parts.iter().flat_map(|clip| {
-        let shift = beats(clip.start - start) as f32;
-        clip.notes.iter().map(move |note| Note { start: note.start + shift, ..*note })
+        let (shift, room) = (beats(clip.start - start) as f32, clip.beats());
+        clip.notes.iter().filter(move |note| note.start < room).map(move |note| Note { start: note.start + shift, length: note.length.min(room - note.start), ..*note })
     });
     Clip { start, length: end - start, label, notes: notes.collect(), file }
 }

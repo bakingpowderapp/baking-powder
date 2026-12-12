@@ -2,8 +2,8 @@ use super::tools::{Host, flag_arg, revision_arg, text_arg};
 use super::{aim, arrange, counted, harmony, library, notes, path, presets};
 use crate::arp::Arp;
 use sdk::json::{Json, tidy};
-use crate::project::codec::{Laned, TRACK_GAIN, clip_from_json, fade_to_json, fades_from_json, lanes_landed};
-use crate::project::{BEATS_PER_BAR, Clip, DEFAULT_BPM, Host as Owner, LEAST_BPM, LONGEST_TICKS, LfoField, MOST_BPM, Note, Project, RACK_ROWS, Row, SEND_COUNT, Slope, SongNote, TRACKS, beats, moved_index, plays_no_core, removed_index, ticks, warp};
+use crate::project::codec::{Laned, TRACK_GAIN, clip_from_json, fade_to_json, fades_from_json, lanes_landed, palette_column, palette_spelled};
+use crate::project::{BEATS_PER_BAR, Clip, DECKS, DEFAULT_BPM, Host as Owner, LEAST_BPM, LONGEST_TICKS, LfoField, MOST_BPM, Note, Project, RACK_ROWS, Row, SEND_COUNT, Slope, SongNote, TRACKS, beats, moved_index, plays_no_core, removed_index, ticks, warp};
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -23,6 +23,7 @@ const CLIPS: &str = "clips";
 const CURVES: &str = "curves";
 const NODES: &str = "nodes";
 const NOTES: &str = "notes";
+const PALETTE: &str = "palette";
 const LANES: [&str; 2] = [CURVES, "lfos"];
 const IMPORTING: &str = "importing ";
 const UPLOADED: &str = "importing upload ";
@@ -507,7 +508,7 @@ pub(super) fn written(host: &mut dyn Host, args: &Json) -> Result<String, String
     listed(&mut out, "Named as the app names a new track:", &named);
     listed(&mut out, "Rack rows landed elsewhere, so read and write them there:", &relanded);
     listed(&mut out, "Clips landed elsewhere, so read and write them there:", &clips.relanded());
-    listed(&mut out, "Curve nodes landed elsewhere, so read and write them there:", &inner.relanded());
+    listed(&mut out, "Nodes and entries landed elsewhere, so read and write them there:", &inner.relanded());
     listed(&mut out, "Notes:", &played);
     listed(&mut out, "Preset pitch:", &sounds.pitch);
     listed(&mut out, DISPLACED, &displaced.into_iter().map(|(at, why)| format!("{at}: {why}")).collect::<Vec<_>>());
@@ -761,6 +762,22 @@ impl Lists {
                 lists.extend([(list, landed)]);
             }
         }
+        let written = laid.get(PALETTE).and_then(Json::as_array).unwrap_or(&[]);
+        let held = kept.get(PALETTE).and_then(Json::as_array).unwrap_or(&[]);
+        let columns: Vec<Option<(usize, i32)>> = written.iter().map(palette_column).collect();
+        let overwritten = |index: usize| columns[index].and_then(|column| columns[index + 1..].iter().position(|later| *later == Some(column)).map(|later| (index + 1 + later, column)));
+        let landed: Vec<Option<usize>> = (0..written.len()).map(|index| columns[index].filter(|_| overwritten(index).is_none()).and_then(|column| held.iter().position(|entry| palette_column(entry) == Some(column)))).collect();
+        if landed.iter().flatten().count() == held.len() {
+            for (index, entry) in written.iter().enumerate() {
+                let why = match overwritten(index) {
+                    _ if columns[index].is_none() => Some(format!("a palette entry takes deck 0 to {} and degree 1 to 7", DECKS - 1)),
+                    Some((later, (deck, degree))) if palette_spelled(entry) => Some(format!("entry {later} written after it sets deck {deck} degree {degree}, and the palette keeps one entry a column")),
+                    _ => None,
+                };
+                lists.gone.extend(why.map(|why| (vec![String::from(PALETTE), index.to_string()], why)));
+            }
+            lists.extend([(vec![String::from(PALETTE)], landed)]);
+        }
         lists
     }
 
@@ -787,9 +804,12 @@ impl Lists {
         for (list, landed) in self.moved.iter().filter(|(list, _)| list.last().is_none_or(|key| key != NOTES)) {
             let (written, now): (Vec<String>, Vec<String>) = landed.iter().enumerate().filter_map(|(written, at)| at.filter(|at| *at != written).map(|at| (written.to_string(), at.to_string()))).unzip();
             if !written.is_empty() {
-                let clips = list.last().is_some_and(|key| key == CLIPS);
-                let (noun, why) = if clips { ("clip", "a track keeping its clips in startBeat order") } else { ("node", "a curve keeping its nodes in beat order") };
-                let (noun, sit) = if written.len() == 1 { (String::from(noun), "sits") } else { (format!("{noun}s"), "sit") };
+                let (noun, why) = match list.last().map(String::as_str) {
+                    Some(CLIPS) => ("clip", "a track keeping its clips in startBeat order"),
+                    Some(PALETTE) => ("entry", "the palette keeping one entry a column, in deck then degree order, its defaults left out"),
+                    _ => ("node", "a curve keeping its nodes in beat order"),
+                };
+                let (noun, sit) = if written.len() == 1 { (String::from(noun), "sits") } else { (format!("{}s", noun.strip_suffix('y').map_or_else(|| String::from(noun), |stem| format!("{stem}ie"))), "sit") };
                 out.push(format!("{}: {noun} written {} {sit} at {}, {why}", path::joined(list), written.join(", "), now.join(", ")));
             }
         }

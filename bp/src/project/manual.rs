@@ -28,7 +28,7 @@ pub fn document() -> Json {
     fields.push("kind", Json::from("project; presets use rack, chords or a row kind"));
     Project::document(&Project::blank(), &mut fields);
     fields.push("tracks", listed(&format!("up to {TRACKS} tracks; members follow their group with inGroup"), track()));
-    fields.push("palette", listed(&format!("nondefault palette columns; 7 degrees on each of {DECKS} decks"), column()));
+    fields.push("palette", listed(&format!("nondefault palette columns; 7 degrees on each of {DECKS} decks; kept one a column, in deck then degree order, the last written winning"), column()));
     fields.whole("master", |fields| return_fields(fields, "master effects after tracks/returns sum; no core rows"));
     fields.push("returns", listed(&format!("{SEND_COUNT} returns A-P, fed by sendLevels; {{}} is an empty return"), return_object()));
     fields.into_json()

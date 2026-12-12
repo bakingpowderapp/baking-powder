@@ -164,6 +164,16 @@ impl PaletteColumn {
     }
 }
 
+pub fn palette_column(entry: &Json) -> Option<(usize, i32)> {
+    let int = |key: &str| entry.get(key).and_then(Json::as_i32).unwrap_or(0);
+    let deck = usize::try_from(int("deck")).ok().filter(|deck| *deck < DECKS)?;
+    Some((deck, int("degree"))).filter(|(_, degree)| (1..=7).contains(degree))
+}
+
+pub fn palette_spelled(entry: &Json) -> bool {
+    PaletteColumn::from_json(entry) != PaletteColumn::DEFAULT
+}
+
 fn column_to_json(column: PaletteColumn, deck: usize, degree: i32) -> Json {
     let mut fields = Fields::new();
     fields.number("deck", deck as f64, 0.0);
@@ -301,7 +311,6 @@ impl Project {
 
     pub fn from_json(json: &Json) -> Option<Project> {
         let flag = |value: &Json, key: &str| value.get(key).and_then(Json::as_bool).unwrap_or(false);
-        let int = |value: &Json, key: &str| value.get(key).and_then(Json::as_i32).unwrap_or(0);
         let mut project = Project::blank();
         project.read(Some(json));
         project.master = json.get("master").map_or(Return::DEFAULT, Return::from_json);
@@ -341,11 +350,7 @@ impl Project {
         project.renumber(|source| (source < count).then_some(source));
         project.unloop_gates();
         for entry in json.get("palette").and_then(Json::as_array).unwrap_or(&[]) {
-            let degree = int(entry, "degree");
-            let Some(deck) = usize::try_from(int(entry, "deck")).ok().filter(|deck| *deck < DECKS) else {
-                continue;
-            };
-            if (1..=7).contains(&degree) {
+            if let Some((deck, degree)) = palette_column(entry) {
                 *project.column_mut(deck, degree) = PaletteColumn::from_json(entry);
             }
         }

@@ -766,6 +766,8 @@ impl App {
     }
 
     pub(super) fn session_manual(fields: &mut Fields) {
+        fields.push("revision", Json::from("whole number: the revision a whole read names, as a path read gives it after the value, to pass as unchangedSince, since, against or revision; read only"));
+        fields.push("outlined", Json::from("the size of a large read that outlined itself to fit a reply, its clips, racks, curves, LFOs and palette folded; read only"));
         fields.push("projectPath", Json::from("absolute path of the open project's file, or null while it has never been saved; read only, and save with path sets it"));
         fields.push("projectName", Json::from("that file's name without its folder or .json, or null while it has never been saved; read only"));
         fields.push("build",Json::from("debug when the app is a debug build; read only, left out for release"));

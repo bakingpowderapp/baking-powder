@@ -85,8 +85,8 @@ pub fn serve(host: &mut dyn Host, tool: &str, args: &Json) -> Reply {
             host.connected(client_name(args));
             Ok(String::new())
         }
-        "read" => read(host, args).map(|(text, revision)| {
-            aside = revision.map(|revision| format!("revision {revision}"));
+        "read" => read(host, args).map(|(text, beside)| {
+            aside = beside;
             text
         }),
         "write" => write::written(host, args),
@@ -149,7 +149,7 @@ fn undone(host: &mut dyn Host, args: &Json) -> Result<String, String> {
     }
 }
 
-fn read(host: &mut dyn Host, args: &Json) -> Result<(String, Option<u64>), String> {
+fn read(host: &mut dyn Host, args: &Json) -> Result<(String, Option<String>), String> {
     let steps = path::steps(text_arg(args, "path").unwrap_or(""));
     let (asked, after, span) = (revision_arg(args, "revision")?, revision_arg(args, "since")?, beats_arg(args, "fromBeat and untilBeat go together, untilBeat after fromBeat; or leave both out")?);
     if [asked.is_some(), after.is_some(), span.is_some()].into_iter().filter(|given| *given).count() > 1 {
@@ -179,7 +179,7 @@ fn read(host: &mut dyn Host, args: &Json) -> Result<(String, Option<u64>), Strin
     }
     let outline = flag_arg(args, "outline");
     let notes = flag_arg(args, "notes") || steps.iter().any(|step| step == "clips");
-    let beside = (!steps.is_empty()).then_some(revision);
+    let beside = (!steps.is_empty()).then(|| format!("revision {revision}"));
     let at = path::joined(&steps);
     if path::locate(&document, &steps).is_some() {
         let mut found = taken(document, &steps);
@@ -191,10 +191,15 @@ fn read(host: &mut dyn Host, args: &Json) -> Result<(String, Option<u64>), Strin
             return Ok((written, beside));
         }
         path::fold(&mut found, &at, None, true, true);
-        if let Json::Object(fields) = &mut found {
-            fields.insert(0, (String::from("outlined"), Json::String(format!("{} bytes whole, past the {MOST_REPLY_BYTES} a reply holds; read a folded line's path for it whole", written.len()))));
-        }
-        return Ok((found.write(), beside));
+        let outlined = format!("{} bytes whole, past the {MOST_REPLY_BYTES} a reply holds; read a folded line's path for it whole", written.len());
+        return Ok(match (beside, &mut found) {
+            (Some(beside), _) => (found.write(), Some(format!("{beside}; outlined, {outlined}"))),
+            (None, Json::Object(fields)) => {
+                fields.insert(0, (String::from("outlined"), Json::String(outlined)));
+                (found.write(), None)
+            }
+            (None, _) => (found.write(), None),
+        });
     }
     if past_list(&document, &steps) {
         return Err(path::missing(&document, &steps));

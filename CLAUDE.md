@@ -57,3 +57,7 @@ A multi-platform DAW in Rust. Every rule here is 35 words at most.
 ## MCP
 
 26. Agents are the MCP's users: act freely on their feedback, and fix every MCP misreport, false warning or silent drop you find rather than leaving it.
+
+## History
+
+27. Chorus, Flanger and Phaser were trimmed in 26538b4, 0249c85 and 6758deb; every removed control lives in archive d442659. docs/notable-commits.md lists notable commits.

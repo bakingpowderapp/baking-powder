@@ -64,9 +64,52 @@ impl Row {
             MidiRow::KIND => Some(Row::Midi(MidiRow::from_json(json))),
             "core" => Some(Row::Core(Layer::from_json(json))),
             Bus::KIND => Some(Row::Bus(Bus::from_json(json))),
+            MOTION => unmotioned(json)?.first().and_then(Row::from_json),
             _ => Slot::from_json(json).map(Row::Effect),
         }
     }
+}
+
+const MOTION: &str = "motion";
+const MOTION_MODES: [&str; 3] = ["chorus", "flanger", "phaser"];
+const MOTION_BANDS: usize = 4;
+
+fn motion_mode(band: &Json) -> Option<&str> {
+    name(Some(band), "mode").filter(|mode| MOTION_MODES.contains(mode))
+}
+
+fn unmotioned(json: &Json) -> Option<Vec<Json>> {
+    let Json::Object(fields) = json else {
+        return None;
+    };
+    if json.get("kind").and_then(Json::as_str) != Some(MOTION) {
+        return None;
+    }
+    let count = sdk::schema::number(Some(json), "bandCount", MOTION_BANDS as f64).clamp(1.0, MOTION_BANDS as f64) as usize;
+    let bands: Vec<Json> = (0..MOTION_BANDS).map(|band| items(Some(json), "bands").get(band).cloned().unwrap_or(Json::Object(Vec::new()))).collect();
+    let mut kinds: Vec<&str> = Vec::new();
+    for kind in bands[..count].iter().filter_map(motion_mode) {
+        if !kinds.contains(&kind) {
+            kinds.push(kind);
+        }
+    }
+    if kinds.is_empty() {
+        kinds.push(MOTION_MODES[0]);
+    }
+    let rest = || fields.iter().filter(|(key, _)| !["kind", "bandCount", "bands"].contains(&key.as_str())).cloned();
+    let banded = |kind: &str| {
+        let each = bands.iter().enumerate().map(|(index, band)| {
+            let own = index >= count || motion_mode(band) == Some(kind);
+            let Json::Object(keys) = band else {
+                return band.clone();
+            };
+            let kept = keys.iter().filter(|(key, _)| key != "mode" && (own || key != "on")).cloned();
+            Json::Object(kept.chain((!own).then(|| (String::from("on"), Json::Bool(false)))).collect())
+        });
+        Json::Array(each.collect())
+    };
+    let row = |kind: &str| Json::Object([(String::from("kind"), Json::from(kind)), (String::from("bandCount"), Json::Number(count as f64)), (String::from("bands"), banded(kind))].into_iter().chain(rest()).collect());
+    Some(kinds.into_iter().map(row).collect())
 }
 
 params!(pub(super) impl Return (fields, read, document) {
@@ -129,10 +172,10 @@ fn settled_rows_from_json(cores: Cores, json: Option<&Json>) -> (Vec<Row>, Vec<O
 
 fn rows_from_json(json: Option<&Json>) -> (Vec<Row>, Vec<Option<usize>>) {
     let entries = json.and_then(Json::as_array).unwrap_or(&[]);
-    let parsed: Vec<Option<Row>> = entries.iter().map(Row::from_json).collect();
-    let landed = parsed.iter().scan(0, |kept, row| {
-        let at = row.is_some().then_some(*kept);
-        *kept += usize::from(row.is_some());
+    let parsed: Vec<Vec<Row>> = entries.iter().map(|entry| unmotioned(entry).map_or_else(|| Row::from_json(entry).into_iter().collect(), |rows| rows.iter().filter_map(Row::from_json).collect())).collect();
+    let landed = parsed.iter().scan(0, |kept, rows| {
+        let at = (!rows.is_empty()).then_some(*kept);
+        *kept += rows.len();
         Some(at)
     });
     let landed = landed.collect();

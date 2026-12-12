@@ -1,5 +1,6 @@
 use crate::lfo_shape::{Join, begun, turns};
-use crate::{Clock, Unit};
+use crate::Clock;
+use crate::bands::{Engine, GLIDE_SECONDS, Multiband, kept, widened};
 use sdk::dsp::{self, DcBlock, Mix, Ring};
 use crate::params::{self, FlangerMode, FlangerShape};
 use std::f64::consts::PI;
@@ -7,7 +8,6 @@ use std::f64::consts::PI;
 const RING_SECONDS: f64 = 0.030;
 const RING_PAD: usize = 8;
 const RING_MIN: usize = 256;
-const SMOOTH_SECONDS: f64 = 0.030;
 const LFO_START_OFFSET: f64 = 0.25;
 const MAX_EXCURSION_MS_STANDARD: f64 = 4.0;
 const MAX_EXCURSION_MS_THRU_ZERO: f64 = 10.0;
@@ -152,7 +152,9 @@ fn delays(s: &Smoothed, lfo: f64, log: bool) -> (f64, f64) {
     }
 }
 
-pub struct Flanger {
+pub type Flanger = Multiband<FlangerEngine>;
+
+pub struct FlangerEngine {
     sample_rate: f64,
     smooth: f64,
     tilt_coeff: f32,
@@ -169,27 +171,15 @@ pub struct Flanger {
     tickle: f32,
 }
 
-impl Flanger {
-    pub(super) fn clear(&mut self) {
-        self.left.flush();
-        self.right.flush();
-        self.smoothed = None;
-        self.phase = None;
-        self.join = Join::default();
-        self.mix = Mix::new(self.sample_rate);
-        self.tickle = TICKLE;
-    }
-}
+impl Engine for FlangerEngine {
+    type Stage = params::FlangerStage;
 
-impl Unit for Flanger {
-    type Params = params::Flanger;
-
-    fn new(sample_rate: f64, _: usize) -> Flanger {
+    fn new(sample_rate: f64, _: usize) -> FlangerEngine {
         let samples = ((RING_SECONDS * sample_rate).ceil() as usize + RING_PAD).max(RING_MIN);
         let tone_hz = TONE_HZ.min(sample_rate * NYQUIST_GUARD);
-        Flanger {
+        FlangerEngine {
             sample_rate,
-            smooth: dsp::smoothing(SMOOTH_SECONDS, sample_rate),
+            smooth: dsp::smoothing(GLIDE_SECONDS, sample_rate),
             tilt_coeff: (-2.0 * std::f32::consts::PI * TAPE_TILT_HZ / sample_rate as f32).exp(),
             tone_hz,
             tone_coeff: dsp::lp_coeff(tone_hz, sample_rate),
@@ -205,11 +195,21 @@ impl Unit for Flanger {
         }
     }
 
+    fn clear(&mut self) {
+        self.left.flush();
+        self.right.flush();
+        self.smoothed = None;
+        self.phase = None;
+        self.join = Join::default();
+        self.mix = Mix::new(self.sample_rate);
+        self.tickle = TICKLE;
+    }
+
     fn restart(&mut self) {
         self.joining = true;
     }
 
-    fn process(&mut self, l: &mut [f32], r: &mut [f32], params: &params::Flanger, wet: f32, clock: &Clock) {
+    fn process(&mut self, l: &mut [f32], r: &mut [f32], params: &params::FlangerStage, wet: f32, clock: &Clock) {
         dsp::sanitize(l, r);
         let sr = self.sample_rate;
         let standard = params.mode == FlangerMode::Standard;
@@ -259,13 +259,11 @@ impl Unit for Flanger {
                 0.0
             };
             let color = Color { mode, bbd_coeff, tilt_coeff, tone_coeff, dc_pole };
-            let mut flange_l = self.left.tick(l[i], delays(&s, lfo_l, log), &s, color, tickle);
-            let mut flange_r = self.right.tick(r[i], delays(&s, lfo_r, log), &s, color, tickle);
-            if (s.width - 1.0).abs() > dsp::WIDTH_UNITY_EPS {
-                (flange_l, flange_r) = dsp::widen(flange_l, flange_r, s.width);
-            }
+            let flange_l = self.left.tick(l[i], delays(&s, lfo_l, log), &s, color, tickle);
+            let flange_r = self.right.tick(r[i], delays(&s, lfo_r, log), &s, color, tickle);
+            let (flange_l, flange_r) = widened(flange_l, flange_r, s.width);
             let mix = self.mix.tick(wet);
-            let dry = 1.0 - mix + params.dry as f32 * mix;
+            let dry = kept(mix, params.dry);
             let out_l = dry * l[i] + mix * flange_l;
             let out_r = dry * r[i] + mix * flange_r;
             blown |= !out_l.is_finite() || !out_r.is_finite();

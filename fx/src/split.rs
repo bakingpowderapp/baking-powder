@@ -1,10 +1,10 @@
 use sdk::dsp::crossover::{FirSplit, Line};
 use sdk::dsp::svf::{BiquadCoeffs, StereoBiquad, high_pass, high_pass_6db, low_pass, low_pass_6db};
 use sdk::dsp::smoothing;
-use crate::params::{FreakSlope, MOTION_BANDS};
+use crate::params::{FreakSlope, SPLIT_BANDS};
 use std::f64::consts::{FRAC_1_SQRT_2, PI};
 
-pub(crate) const BANDS: usize = MOTION_BANDS;
+pub(crate) const BANDS: usize = SPLIT_BANDS;
 const SPLITS: usize = BANDS - 1;
 const SPLIT_STAGES: usize = 3;
 const PASS_STAGES: usize = 2;

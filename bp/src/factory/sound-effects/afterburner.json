@@ -92,12 +92,10 @@
     },
     {"kind": "utility", "gainDb": -2.81, "limiterOn": false, "ceilingDb": -1},
     {
-      "kind": "motion",
+      "kind": "flanger",
       "wet": 0.25,
-      "bandCount": 1,
       "bands": [
         {
-          "mode": "flanger",
           "flanger": {
             "mode": "standard",
             "shape": "sine",

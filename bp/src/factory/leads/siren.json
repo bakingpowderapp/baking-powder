@@ -94,12 +94,10 @@
       "width": 0.961
     },
     {
-      "kind": "motion",
+      "kind": "chorus",
       "wet": 0.1452,
-      "bandCount": 1,
       "bands": [
         {
-          "mode": "chorus",
           "chorus": {
             "mode": "standard",
             "sync": false,

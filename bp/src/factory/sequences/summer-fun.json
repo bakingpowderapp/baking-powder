@@ -65,12 +65,10 @@
       "mod": {"osc1Level": 0.85, "osc2Level": -0.6, "osc2Semitones": 24}
     },
     {
-      "kind": "motion",
+      "kind": "chorus",
       "wet": 0.55,
-      "bandCount": 1,
       "bands": [
         {
-          "mode": "chorus",
           "chorus": {"mode": "standard", "sync": false, "division": "1/4", "rateHz": 1.2, "depth": 0.22, "centerMs": 2.95}
         },
         {},

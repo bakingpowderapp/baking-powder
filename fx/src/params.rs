@@ -27,6 +27,7 @@ pub trait Filtered {
     }
 }
 
+pub mod bands;
 pub mod chorus;
 pub mod compressor;
 pub mod delay;
@@ -34,7 +35,6 @@ pub mod eq;
 pub mod flanger;
 pub mod freak;
 pub mod gate;
-pub mod motion;
 pub mod phaser;
 pub mod repeat;
 pub mod reverb;
@@ -46,15 +46,14 @@ pub mod transient;
 pub mod utility;
 pub mod volume_lfo;
 
-pub use chorus::{Chorus, ChorusMode};
+pub use chorus::{Chorus, ChorusMode, ChorusStage};
 pub use compressor::Compressor;
 pub use delay::{Delay, DelayMode};
 pub use eq::{BandPass, Channel, Eq, EqBand, PassBand, Shape};
-pub use flanger::{Flanger, FlangerMode, FlangerShape};
+pub use flanger::{Flanger, FlangerMode, FlangerShape, FlangerStage};
 pub use freak::{BandStereo, Curve, DetectMode, DetectSlope, DetectStereo, FLIP_LABELS, Freak, FreakSlope, RippleShape};
 pub use gate::Gate;
-pub use motion::{Motion, MotionMode};
-pub use phaser::{Phaser, PhaserShape, Routing, STAGES, STAGE_LABELS};
+pub use phaser::{Phaser, PhaserShape, PhaserStage, Routing, STAGES, STAGE_LABELS};
 pub use repeat::{Repeat, RepeatStyle};
 pub use reverb::{Reverb, Tank};
 pub use sidechain::Sidechain;
@@ -66,7 +65,7 @@ pub use utility::{LookaheadCurve, Utility};
 
 pub const EQ_BANDS: usize = 8;
 pub const FREAK_BANDS: usize = 4;
-pub const MOTION_BANDS: usize = 4;
+pub const SPLIT_BANDS: usize = 4;
 pub const SUPPRESSOR_BANDS: usize = 4;
 pub const PASS_BANDS: usize = 3;
 pub const RATE_HZ: Scale = Scale::Log { lo: RATE_MIN_HZ, hi: RATE_MAX_HZ };
@@ -138,7 +137,9 @@ impl Params {
         match self {
             Params::Compressor(_) | Params::Delay(_) | Params::Freak(_) | Params::Transient(_) => input(true),
             Params::Reverb(p) => input(!steady || p.shimmer > 0.0),
-            Params::Motion(p) => input(!steady || p.bands[..p.count()].iter().any(motion::MotionBand::reacts)),
+            Params::Chorus(p) => input(!steady || p.reacts()),
+            Params::Flanger(p) => input(!steady || p.reacts()),
+            Params::Phaser(p) => input(!steady || p.reacts()),
             Params::Utility(p) => input(p.limit),
             Params::Gate(p) => Reacts { input: !p.signalled(), signal: p.signalled() },
             Params::Sidechain(p) => Reacts { input: false, signal: p.signal.track().is_some() },
@@ -152,7 +153,7 @@ impl Params {
         match self {
             Params::Delay(p) => Some(p),
             Params::Freak(p) => Some(p),
-            Params::Motion(p) => Some(p),
+            Params::Chorus(p) => Some(p),
             _ => None,
         }
     }
@@ -161,7 +162,7 @@ impl Params {
         match self {
             Params::Delay(p) => Some(p),
             Params::Freak(p) => Some(p),
-            Params::Motion(p) => Some(p),
+            Params::Chorus(p) => Some(p),
             _ => None,
         }
     }
@@ -176,7 +177,9 @@ impl Params {
             Params::Time(_) => time::Time::LATENCY,
             Params::Suppressor(p) => p.latency(sample_rate),
             Params::Freak(p) => p.latency(sample_rate),
-            Params::Motion(p) => p.latency(sample_rate),
+            Params::Chorus(p) => p.latency(sample_rate),
+            Params::Flanger(p) => p.latency(sample_rate),
+            Params::Phaser(p) => p.latency(sample_rate),
             _ => 0,
         }
     }
@@ -186,7 +189,9 @@ impl Params {
         match self {
             Params::Compressor(p) if at((compressor::MAKEUP.band, compressor::MAKEUP.name)) || at(("OUTPUT", "SOFT CLIP")) => p.lookahead.samples(sample_rate),
             Params::Freak(p) if p.slope == FreakSlope::Linear && p.count() > 1 && !at((freak::SUB_CUT.band, freak::SUB_CUT.name)) && !at(("MASTER", "SUB CUT SLOPE")) => sdk::dsp::crossover::half(sample_rate),
-            Params::Motion(p) if p.slope == FreakSlope::Linear && p.count() > 1 => sdk::dsp::crossover::half(sample_rate),
+            Params::Chorus(p) => p.latency(sample_rate),
+            Params::Flanger(p) => p.latency(sample_rate),
+            Params::Phaser(p) => p.latency(sample_rate),
             Params::Suppressor(p) if name == suppressor::BAND_2_CROSSOVER.name => p.lookahead(sample_rate),
             Params::Time(_) => self.latency(sample_rate),
             _ => 0,
@@ -231,11 +236,7 @@ pub struct Slot {
 
 impl Slot {
     pub fn new(kind: Kind) -> Slot {
-        let params = match kind {
-            Kind::Motion => Params::Motion(Motion::FRESH),
-            _ => Params::default_for(kind),
-        };
-        Slot { wet: 1.0, bypass: false, times: 1, params }
+        Slot { wet: 1.0, bypass: false, times: 1, params: Params::default_for(kind) }
     }
 
     pub fn kind(&self) -> Kind {

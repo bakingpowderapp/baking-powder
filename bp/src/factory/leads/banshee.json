@@ -52,12 +52,10 @@
       ]
     },
     {
-      "kind": "motion",
+      "kind": "chorus",
       "wet": 0.5,
-      "bandCount": 1,
       "bands": [
         {
-          "mode": "chorus",
           "chorus": {"mode": "standard", "sync": false, "division": "1/4", "rateHz": 0.17, "depth": 0, "centerMs": 40, "feedback": 0.9}
         },
         {},

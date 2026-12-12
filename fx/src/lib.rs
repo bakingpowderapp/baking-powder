@@ -1,4 +1,5 @@
 mod band_pass;
+mod bands;
 mod bound;
 mod chorus;
 mod compressor;
@@ -10,7 +11,6 @@ mod freak;
 mod gate;
 mod keyed;
 mod lfo_shape;
-mod motion;
 mod net;
 pub mod params;
 mod phaser;
@@ -338,13 +338,15 @@ impl Kind {
 }
 
 effects! {
+    Chorus: chorus, "Chorus", "chorus";
     Compressor: compressor, "Compressor", "compressor";
     Delay: delay, "Delay", "delay";
     Eq: eq, "EQ", "eq";
+    Flanger: flanger, "Flanger", "flanger";
     Freak: freak, "Freak", "freak";
     Gate: gate, "Gate", "gate";
     VolumeLfo: volume_lfo, "LFO", "volume-lfo";
-    Motion: motion, "Motion", "motion";
+    Phaser: phaser, "Phaser", "phaser";
     Repeat: repeat, "Repeat", "repeat";
     Reverb: reverb, "Reverb", "reverb";
     Sidechain: sidechain, "Sidechain", "sidechain";

@@ -1,11 +1,9 @@
 {
-  "kind": "motion",
+  "kind": "chorus",
   "description": "Quick warbling warm stereo chorus that widens keys, pads and leads",
   "wet": 0.5904,
-  "bandCount": 1,
   "bands": [
     {
-      "mode": "chorus",
       "chorus": {
         "mode": "standard",
         "sync": false,

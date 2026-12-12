@@ -166,6 +166,6 @@ pub const PRESETS: [(&str, &str); 166] = [
     ("Effects/Freak/Tusk.json", include_str!("factory/effects/freak/tusk.json")),
     ("Effects/Freak/Phase Distortion.json", include_str!("factory/effects/freak/phase-distortion.json")),
     ("Effects/Freak/Phase Distortion 1.json", include_str!("factory/effects/freak/phase-distortion-1.json")),
-    ("Effects/Motion/Stereo Widener 1.json", include_str!("factory/effects/motion/stereo-widener-1.json")),
-    ("Effects/Motion/Stereo Widener 2.json", include_str!("factory/effects/motion/stereo-widener-2.json")),
+    ("Effects/Chorus/Stereo Widener 1.json", include_str!("factory/effects/chorus/stereo-widener-1.json")),
+    ("Effects/Chorus/Stereo Widener 2.json", include_str!("factory/effects/chorus/stereo-widener-2.json")),
 ];

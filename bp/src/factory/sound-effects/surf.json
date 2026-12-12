@@ -38,11 +38,9 @@
       "trimDb": 3.58
     },
     {
-      "kind": "motion",
-      "bandCount": 1,
+      "kind": "phaser",
       "bands": [
         {
-          "mode": "phaser",
           "phaser": {
             "stages": 6,
             "sync": true,
@@ -63,11 +61,9 @@
       ]
     },
     {
-      "kind": "motion",
-      "bandCount": 1,
+      "kind": "phaser",
       "bands": [
         {
-          "mode": "phaser",
           "phaser": {
             "stages": 6,
             "sync": true,

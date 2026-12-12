@@ -53,12 +53,10 @@
       ]
     },
     {
-      "kind": "motion",
+      "kind": "chorus",
       "wet": 0.446,
-      "bandCount": 1,
       "bands": [
         {
-          "mode": "chorus",
           "chorus": {"mode": "standard", "sync": false, "division": "1/4", "rateHz": 0.223, "depth": 0.52, "centerMs": 6.06, "spread": 0.5}
         },
         {},
@@ -67,12 +65,10 @@
       ]
     },
     {
-      "kind": "motion",
+      "kind": "chorus",
       "wet": 0.446,
-      "bandCount": 1,
       "bands": [
         {
-          "mode": "chorus",
           "chorus": {
             "mode": "standard",
             "sync": false,

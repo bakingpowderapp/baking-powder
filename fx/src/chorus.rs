@@ -1,8 +1,9 @@
 use sdk::dsp::filter::{Coeffs, Path, State, Tuned};
 use sdk::dsp::svf::Svf;
 use crate::lfo_shape::{Join, begun, seconds, turns};
-use crate::{Clock, Unit};
-use sdk::dsp::{Mix, Ring, WIDTH_UNITY_EPS, db_to_gain, finite, lp_coeff, one_pole_lp, sanitize, sine, smoothing, triangle, widen};
+use crate::Clock;
+use crate::bands::{Engine, GLIDE_SECONDS, Multiband, widened};
+use sdk::dsp::{Mix, Ring, db_to_gain, finite, lp_coeff, one_pole_lp, sanitize, sine, smoothing, triangle};
 use crate::params::{self, ChorusMode, Filter, Slope};
 use std::convert::identity;
 use std::f64::consts::{PI, SQRT_2};
@@ -12,11 +13,10 @@ const RING_PAD: usize = 8;
 const RING_MIN: usize = 256;
 const MIN_READ_DELAY_SAMPLES: f64 = 1.5;
 const DC_TICKLE: f32 = 1e-15;
-const SMOOTH_SECONDS: f64 = 0.030;
 const MODE_GAIN_SECONDS: f64 = 0.005;
 const NYQUIST_GUARD: f64 = 0.45;
 const RECON_HZ: f64 = 6600.0;
-const FILTERS: usize = params::Chorus::FILTERS;
+const FILTERS: usize = params::ChorusStage::FILTERS;
 const WET_CUT: usize = 0;
 const LINE_CUT: usize = 1;
 const LOOP_CEILING: f32 = 0.5;
@@ -121,7 +121,7 @@ struct Knobs {
 }
 
 impl Knobs {
-    fn target(params: &params::Chorus, rate: f64, filters: [Coeffs; FILTERS], sample_rate: f64) -> Knobs {
+    fn target(params: &params::ChorusStage, rate: f64, filters: [Coeffs; FILTERS], sample_rate: f64) -> Knobs {
         let feedback = params.mode.feedback_max() * (params.feedback as f32).tanh();
         Knobs {
             rate,
@@ -224,7 +224,9 @@ impl Channel {
     }
 }
 
-pub struct Chorus {
+pub type Chorus = Multiband<ChorusEngine>;
+
+pub struct ChorusEngine {
     sample_rate: f64,
     recon_g: f64,
     l: Channel,
@@ -240,8 +242,29 @@ pub struct Chorus {
     tickle: f32,
 }
 
-impl Chorus {
-    pub(super) fn clear(&mut self) {
+impl Engine for ChorusEngine {
+    type Stage = params::ChorusStage;
+
+    fn new(sample_rate: f64, _: usize) -> ChorusEngine {
+        let ring = ((RING_SECONDS * sample_rate).ceil() as usize + RING_PAD).max(RING_MIN);
+        ChorusEngine {
+            sample_rate,
+            recon_g: (PI * RECON_HZ.min(sample_rate * NYQUIST_GUARD) / sample_rate).tan(),
+            l: Channel::new(ring),
+            r: Channel::new(ring),
+            mode: None,
+            knobs: None,
+            filters: params::ChorusStage::DEFAULT.filters().map(|filter| Tuned::of(&filter, sample_rate)),
+            phases: None,
+            joins: [Join::default(); 2],
+            joining: false,
+            mode_gain: 1.0,
+            mix: Mix::new(sample_rate),
+            tickle: DC_TICKLE,
+        }
+    }
+
+    fn clear(&mut self) {
         self.l.clear();
         self.r.clear();
         self.mode = None;
@@ -252,35 +275,12 @@ impl Chorus {
         self.mix = Mix::new(self.sample_rate);
         self.tickle = DC_TICKLE;
     }
-}
-
-impl Unit for Chorus {
-    type Params = params::Chorus;
-
-    fn new(sample_rate: f64, _: usize) -> Chorus {
-        let ring = ((RING_SECONDS * sample_rate).ceil() as usize + RING_PAD).max(RING_MIN);
-        Chorus {
-            sample_rate,
-            recon_g: (PI * RECON_HZ.min(sample_rate * NYQUIST_GUARD) / sample_rate).tan(),
-            l: Channel::new(ring),
-            r: Channel::new(ring),
-            mode: None,
-            knobs: None,
-            filters: params::Chorus::DEFAULT.filters().map(|filter| Tuned::of(&filter, sample_rate)),
-            phases: None,
-            joins: [Join::default(); 2],
-            joining: false,
-            mode_gain: 1.0,
-            mix: Mix::new(sample_rate),
-            tickle: DC_TICKLE,
-        }
-    }
 
     fn restart(&mut self) {
         self.joining = true;
     }
 
-    fn process(&mut self, l: &mut [f32], r: &mut [f32], params: &params::Chorus, wet: f32, clock: &Clock) {
+    fn process(&mut self, l: &mut [f32], r: &mut [f32], params: &params::ChorusStage, wet: f32, clock: &Clock) {
         let n = l.len().min(r.len());
         sanitize(l, r);
         let sr = self.sample_rate;
@@ -320,7 +320,7 @@ impl Unit for Chorus {
         let far_phase = params.far_phase;
         let bbd = mode == ChorusMode::Vintage;
         let wet_scale = if params.crossfade { 1.0 } else { mode.wet_scale() };
-        let glide = smoothing(SMOOTH_SECONDS, sr);
+        let glide = smoothing(GLIDE_SECONDS, sr);
         let mode_gain_coeff = smoothing(MODE_GAIN_SECONDS, sr) as f32;
         let max_excursion = samples(mode.excursion_ms(), sr);
         let tap_offset = samples(ENSEMBLE_TAP_OFFSET_MS, sr);
@@ -412,9 +412,7 @@ impl Unit for Chorus {
             let wet_gain = mode_gain * wet_scale;
             wet_l = cl.cut_wet(wet_l * wet_gain, paths[WET_CUT], &knobs.filters[WET_CUT]);
             wet_r = cr.cut_wet(wet_r * wet_gain, paths[WET_CUT], &knobs.filters[WET_CUT]);
-            if (knobs.width - 1.0).abs() > WIDTH_UNITY_EPS {
-                (wet_l, wet_r) = widen(wet_l, wet_r, knobs.width);
-            }
+            (wet_l, wet_r) = widened(wet_l, wet_r, knobs.width);
 
             let mix = self.mix.tick(wet);
             let (out_l, out_r) = if params.crossfade {

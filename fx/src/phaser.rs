@@ -1,11 +1,11 @@
 use crate::lfo_shape::{begun, turns};
-use crate::{Clock, Unit};
+use crate::Clock;
+use crate::bands::{Engine, GLIDE_SECONDS, Multiband, kept, widened};
 use sdk::dsp::{self, Mix, OnePoleHp};
 use crate::params::{self, PhaserShape, Routing, STAGES};
 use std::f64::consts::PI;
 
 const MAX_STAGES: usize = 16;
-const GLIDE_SECONDS: f64 = 0.030;
 const SQUARE_SECONDS: f64 = 0.002;
 const FADE_SECONDS: f64 = 0.010;
 const FADE_MIN_FRAMES: usize = 64;
@@ -40,7 +40,7 @@ struct Topology {
 }
 
 impl Topology {
-    fn of(params: &params::Phaser) -> Topology {
+    fn of(params: &params::PhaserStage) -> Topology {
         Topology { routing: params.routing, stages_a: params.stages, stages_b: snap_stages(params.stages as i32 + params.stage_offset) }
     }
 }
@@ -66,8 +66,8 @@ struct Knobs {
 }
 
 impl Knobs {
-    fn of(params: &params::Phaser, rate_hz: f64, sample_rate: f64) -> Knobs {
-        let open = params.feedback_high_cut_hz >= params::Phaser::HIGH_CUT_OFF_HZ;
+    fn of(params: &params::PhaserStage, rate_hz: f64, sample_rate: f64) -> Knobs {
+        let open = params.feedback_high_cut_hz >= params::PhaserStage::HIGH_CUT_OFF_HZ;
         Knobs {
             rate: rate_hz,
             ratio: params.rate_ratio,
@@ -415,7 +415,9 @@ impl Circuit {
     }
 }
 
-pub struct Phaser {
+pub type Phaser = Multiband<PhaserEngine>;
+
+pub struct PhaserEngine {
     sample_rate: f64,
     block: Block,
     glide: f64,
@@ -430,24 +432,12 @@ pub struct Phaser {
     joining: bool,
 }
 
-impl Phaser {
-    pub(super) fn clear(&mut self) {
-        self.circuit = Circuit::new(Topology::of(&params::Phaser::DEFAULT));
-        self.outgoing = self.circuit;
-        self.fade_left = 0;
-        self.knobs = None;
-        self.mix = Mix::new(self.sample_rate);
-        self.tickle = TICKLE;
-        self.restarting = true;
-    }
-}
+impl Engine for PhaserEngine {
+    type Stage = params::PhaserStage;
 
-impl Unit for Phaser {
-    type Params = params::Phaser;
-
-    fn new(sample_rate: f64, _: usize) -> Phaser {
-        let circuit = Circuit::new(Topology::of(&params::Phaser::DEFAULT));
-        Phaser {
+    fn new(sample_rate: f64, _: usize) -> PhaserEngine {
+        let circuit = Circuit::new(Topology::of(&params::PhaserStage::DEFAULT));
+        PhaserEngine {
             sample_rate,
             block: Block {
                 shape: PhaserShape::Sine,
@@ -473,12 +463,22 @@ impl Unit for Phaser {
         }
     }
 
+    fn clear(&mut self) {
+        self.circuit = Circuit::new(Topology::of(&params::PhaserStage::DEFAULT));
+        self.outgoing = self.circuit;
+        self.fade_left = 0;
+        self.knobs = None;
+        self.mix = Mix::new(self.sample_rate);
+        self.tickle = TICKLE;
+        self.restarting = true;
+    }
+
     fn restart(&mut self) {
         self.restarting = true;
         self.joining = true;
     }
 
-    fn process(&mut self, l: &mut [f32], r: &mut [f32], params: &params::Phaser, wet: f32, clock: &Clock) {
+    fn process(&mut self, l: &mut [f32], r: &mut [f32], params: &params::PhaserStage, wet: f32, clock: &Clock) {
         dsp::sanitize(l, r);
         let wet = wet.clamp(0.0, 1.0);
         if wet <= 0.0 && self.mix.z <= 0.0 {
@@ -528,14 +528,11 @@ impl Unit for Phaser {
                 }
                 fade_left -= 1;
             }
-            if (knobs.width - 1.0).abs() > dsp::WIDTH_UNITY_EPS {
-                let (left, right) = dsp::widen(phased[0], phased[1], knobs.width);
-                phased = [left, right];
-            }
+            let (left, right) = widened(phased[0], phased[1], knobs.width);
             let mix = self.mix.tick(wet);
-            let kept = 1.0 - mix + params.dry as f32 * mix;
-            l[i] = dsp::finite(kept * dry[0] + mix * capped(phased[0], block.cap_knee, block.cap_room));
-            r[i] = dsp::finite(kept * dry[1] + mix * capped(phased[1], block.cap_knee, block.cap_room));
+            let held = kept(mix, params.dry);
+            l[i] = dsp::finite(held * dry[0] + mix * capped(left, block.cap_knee, block.cap_room));
+            r[i] = dsp::finite(held * dry[1] + mix * capped(right, block.cap_knee, block.cap_room));
         }
         self.knobs = Some(knobs);
         self.tickle = tickle;

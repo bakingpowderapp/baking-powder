@@ -34,12 +34,10 @@
       }
     },
     {
-      "kind": "motion",
+      "kind": "chorus",
       "wet": 0.3526,
-      "bandCount": 1,
       "bands": [
         {
-          "mode": "chorus",
           "chorus": {
             "mode": "classic",
             "sync": false,
@@ -59,12 +57,10 @@
       ]
     },
     {
-      "kind": "motion",
+      "kind": "chorus",
       "wet": 0.3526,
-      "bandCount": 1,
       "bands": [
         {
-          "mode": "chorus",
           "chorus": {
             "mode": "classic",
             "sync": false,

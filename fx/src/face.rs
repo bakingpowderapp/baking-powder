@@ -4,7 +4,7 @@ use sdk::face::{self, Act, Cell, Face, Faced, Format::*, Kind::*, VALUE_SCALE, b
 use crate::Params;
 use sdk::keyboard::Key;
 use sdk::param::{self, Param};
-use crate::params::{self as params, FREAK_BANDS, BandStereo, Channel, ChorusMode, Compressor, Curve, DelayMode, Delay, Eq, EqBand, Filtered, FlangerMode, FlangerShape, Freak, FreakSlope, Gate, Lookahead, LookaheadCurve, DetectMode, DetectSlope, DetectStereo, Motion, MotionMode, Pass, PhaserShape, Repeat, RepeatStyle, Reverb, RippleShape, Routing, STAGES, STAGE_LABELS, Shape, Sidechain, Signal, Slope, Slot, Space, Suppressor, Tank, Time, Transient, Utility, VolumeLfo, EQ_BANDS, PASS_BANDS, FLIP_LABELS};
+use crate::params::{self as params, FREAK_BANDS, BandStereo, Channel, Chorus, ChorusMode, ChorusStage, Compressor, Curve, DelayMode, Delay, Eq, EqBand, Filtered, Flanger, FlangerMode, FlangerShape, FlangerStage, Freak, FreakSlope, Gate, Lookahead, LookaheadCurve, DetectMode, DetectSlope, DetectStereo, Pass, Phaser, PhaserShape, PhaserStage, Repeat, RepeatStyle, Reverb, RippleShape, Routing, STAGES, STAGE_LABELS, Shape, Sidechain, Signal, Slope, Slot, Space, Suppressor, Tank, Time, Transient, Utility, VolumeLfo, EQ_BANDS, PASS_BANDS, FLIP_LABELS};
 use crate::picture::{draw_banded, draw_curve, draw_duck, draw_filter, draw_duck_tv, draw_ramp, draw_reduction, draw_roll, draw_shape, draw_space, draw_suppress};
 use crate::picture::Picture;
 use sdk::spectrum::{CURVE, Spectrum};
@@ -49,12 +49,15 @@ macro_rules! tap {
     };
 }
 
+pub(crate) mod bands;
+pub(crate) mod chorus;
 pub(crate) mod compressor;
 pub(crate) mod delay;
 pub(crate) mod eq;
+pub(crate) mod flanger;
 pub(crate) mod freak;
 pub(crate) mod gate;
-pub(crate) mod motion;
+pub(crate) mod phaser;
 pub(crate) mod repeat;
 pub(crate) mod reverb;
 pub(crate) mod sidechain;
@@ -70,12 +73,14 @@ pub(super) use eq::soloed;
 macro_rules! each {
     ($params:expr, |$cells:ident, $p:ident| $body:expr) => {
         match $params {
+            Params::Chorus($p) => { let $cells: &[Cell<Chorus>] = &chorus::CELLS; $body }
             Params::Compressor($p) => { let $cells: &[Cell<Compressor>] = &compressor::CELLS; $body }
             Params::Delay($p) => { let $cells: &[Cell<Delay>] = &delay::CELLS; $body }
             Params::Eq($p) => { let $cells: &[Cell<Eq>] = &eq::CELLS; $body }
+            Params::Flanger($p) => { let $cells: &[Cell<Flanger>] = &flanger::CELLS; $body }
             Params::Freak($p) => { let $cells: &[Cell<Freak>] = &freak::CELLS; $body }
             Params::Gate($p) => { let $cells: &[Cell<Gate>] = &gate::CELLS; $body }
-            Params::Motion($p) => { let $cells: &[Cell<Motion>] = &motion::CELLS; $body }
+            Params::Phaser($p) => { let $cells: &[Cell<Phaser>] = &phaser::CELLS; $body }
             Params::Repeat($p) => { let $cells: &[Cell<Repeat>] = &repeat::CELLS; $body }
             Params::Reverb($p) => { let $cells: &[Cell<Reverb>] = &reverb::CELLS; $body }
             Params::Sidechain($p) => { let $cells: &[Cell<Sidechain>] = &sidechain::CELLS; $body }
@@ -217,7 +222,9 @@ impl Slot {
         match self.params {
             Params::Eq(_) if cell < EQ_BANDS * eq::BAND_CELLS => Some(cell / eq::BAND_CELLS),
             Params::Freak(_) => freak::CELLS.get(cell).and_then(|cell| cell.page).map(|page| page / self.views()),
-            Params::Motion(_) => motion::CELLS.get(cell).and_then(|cell| cell.page),
+            Params::Chorus(_) => chorus::CELLS.get(cell).and_then(|cell| cell.page),
+            Params::Flanger(_) => flanger::CELLS.get(cell).and_then(|cell| cell.page),
+            Params::Phaser(_) => phaser::CELLS.get(cell).and_then(|cell| cell.page),
             Params::Suppressor(_) => suppressor::CELLS.get(cell).and_then(|cell| cell.page),
             _ => None,
         }
@@ -227,7 +234,9 @@ impl Slot {
         let views = self.views();
         match &self.params {
             Params::Freak(p) => picture.band.unwrap_or(0).min(p.count() - 1) * views + page % views,
-            Params::Motion(p) => picture.band.unwrap_or(0).min(p.count() - 1),
+            Params::Chorus(p) => picture.band.unwrap_or(0).min(p.count() - 1),
+            Params::Flanger(p) => picture.band.unwrap_or(0).min(p.count() - 1),
+            Params::Phaser(p) => picture.band.unwrap_or(0).min(p.count() - 1),
             Params::Suppressor(p) => picture.band.unwrap_or(0).min(p.count() - 1),
             Params::Eq(_) => page,
             _ => 0,
@@ -305,7 +314,7 @@ impl Slot {
         match (face.view().tray, &self.params) {
             (Some(open), Params::Delay(p)) => return draw_filtered(face, list, rows, &delay::CELLS, p, open),
             (Some(open), Params::Freak(p)) => return draw_filtered(face, list, rows, &freak::CELLS, p, open),
-            (Some(open), Params::Motion(p)) => return draw_filtered(face, list, rows, &motion::CELLS, p, open),
+            (Some(open), Params::Chorus(p)) => return draw_filtered(face, list, rows, &chorus::CELLS, p, open),
             _ => {}
         }
         match &self.params {
@@ -317,7 +326,9 @@ impl Slot {
             Params::Compressor(p) => face.draw(list, rows, &compressor::CELLS, p, |list, inner| draw_reduction(list, inner, gauge)),
             Params::Suppressor(p) => face.draw(list, rows, &suppressor::CELLS, p, |list, inner| draw_suppress(list, inner, p, strips, spectrum, picture.marks(p), &cuts)),
             Params::Freak(p) => face.draw(list, rows, &freak::CELLS, p, |list, inner| draw_banded(list, inner, p, strips, spectrum, picture.marks(p), |_, _| {})),
-            Params::Motion(p) => face.draw(list, rows, &motion::CELLS, p, |list, inner| draw_banded(list, inner, p, strips, spectrum, picture.marks(p), |_, _| {})),
+            Params::Chorus(p) => face.draw(list, rows, &chorus::CELLS, p, |list, inner| draw_banded(list, inner, p, strips, spectrum, picture.marks(p), |_, _| {})),
+            Params::Flanger(p) => face.draw(list, rows, &flanger::CELLS, p, |list, inner| draw_banded(list, inner, p, strips, spectrum, picture.marks(p), |_, _| {})),
+            Params::Phaser(p) => face.draw(list, rows, &phaser::CELLS, p, |list, inner| draw_banded(list, inner, p, strips, spectrum, picture.marks(p), |_, _| {})),
             Params::Sidechain(p) => {
                 let shown = face.shown_value(&sidechain::CELLS, p);
                 face.draw_pictured(list, rows, &sidechain::CELLS, p, |list, inner| match &shown {

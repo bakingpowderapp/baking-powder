@@ -180,12 +180,10 @@
     },
     {"kind": "utility", "gainDb": 2.53, "limiterOn": false, "ceilingDb": -1},
     {
-      "kind": "motion",
+      "kind": "chorus",
       "wet": 0.5,
-      "bandCount": 1,
       "bands": [
         {
-          "mode": "chorus",
           "chorus": {
             "mode": "standard",
             "sync": false,

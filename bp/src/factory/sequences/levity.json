@@ -85,12 +85,10 @@
       "wetTrimDb": 8
     },
     {
-      "kind": "motion",
+      "kind": "chorus",
       "wet": 0.9,
-      "bandCount": 1,
       "bands": [
         {
-          "mode": "chorus",
           "chorus": {"mode": "classic", "sync": false, "division": "1/4", "rateHz": 0.7, "depth": 0.15, "centerMs": 2.1, "filter2": {"cutoffHz": 10000}, "width": 1.5}
         },
         {},

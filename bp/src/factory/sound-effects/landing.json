@@ -73,12 +73,10 @@
       }
     },
     {
-      "kind": "motion",
+      "kind": "phaser",
       "wet": 0.6689,
-      "bandCount": 1,
       "bands": [
         {
-          "mode": "phaser",
           "phaser": {
             "stages": 4,
             "sync": true,

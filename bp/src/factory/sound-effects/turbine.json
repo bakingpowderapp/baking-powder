@@ -91,12 +91,10 @@
       }
     },
     {
-      "kind": "motion",
+      "kind": "phaser",
       "wet": 0.6,
-      "bandCount": 1,
       "bands": [
         {
-          "mode": "phaser",
           "phaser": {
             "stages": 6,
             "sync": true,
@@ -117,12 +115,10 @@
       ]
     },
     {
-      "kind": "motion",
+      "kind": "phaser",
       "wet": 0.6,
-      "bandCount": 1,
       "bands": [
         {
-          "mode": "phaser",
           "phaser": {
             "stages": 6,
             "sync": true,
@@ -143,12 +139,10 @@
       ]
     },
     {
-      "kind": "motion",
+      "kind": "chorus",
       "wet": 0.5,
-      "bandCount": 1,
       "bands": [
         {
-          "mode": "chorus",
           "chorus": {
             "mode": "standard",
             "sync": false,

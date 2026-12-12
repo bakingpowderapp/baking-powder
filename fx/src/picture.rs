@@ -3,7 +3,7 @@ mod eq;
 mod filter;
 mod freak;
 mod lfo;
-mod motion;
+mod bands;
 mod ramp;
 mod roll;
 mod space;
@@ -151,7 +151,9 @@ impl Picture {
             Params::Eq(eq) => self.down_eq(x, y, inner, eq),
             Params::VolumeLfo(lfo) => self.sketch.down(x, y, plot(inner), &mut lfo.drawn, shift, clicks),
             Params::Freak(p) => self.down_banded(x, y, inner, p, clicks),
-            Params::Motion(p) => self.down_banded(x, y, inner, p, clicks),
+            Params::Chorus(p) => self.down_banded(x, y, inner, p, clicks),
+            Params::Flanger(p) => self.down_banded(x, y, inner, p, clicks),
+            Params::Phaser(p) => self.down_banded(x, y, inner, p, clicks),
             Params::Suppressor(p) => self.down_banded(x, y, inner, p, clicks),
             _ => false,
         }
@@ -160,7 +162,9 @@ impl Picture {
     pub fn right(&mut self, x: i32, y: i32, inner: Rect, slot: &mut Slot) -> bool {
         match &mut slot.params {
             Params::Freak(p) => self.right_banded(x, y, inner, p),
-            Params::Motion(p) => self.right_banded(x, y, inner, p),
+            Params::Chorus(p) => self.right_banded(x, y, inner, p),
+            Params::Flanger(p) => self.right_banded(x, y, inner, p),
+            Params::Phaser(p) => self.right_banded(x, y, inner, p),
             Params::Suppressor(p) => self.right_banded(x, y, inner, p),
             _ => false,
         }
@@ -183,8 +187,12 @@ impl Picture {
             (Some(Drag::Handle { .. }), Params::Eq(eq)) => self.moved_handle(x, y, dy, inner, command, eq),
             (Some(Drag::Crossover { .. }), Params::Freak(p)) if armed => self.moved_crossover(x, inner, shift, p),
             (Some(Drag::Gain { .. }), Params::Freak(p)) if armed => self.moved_gain(dy, command, shift, p),
-            (Some(Drag::Crossover { .. }), Params::Motion(p)) if armed => self.moved_crossover(x, inner, shift, p),
-            (Some(Drag::Gain { .. }), Params::Motion(p)) if armed => self.moved_gain(dy, command, shift, p),
+            (Some(Drag::Crossover { .. }), Params::Chorus(p)) if armed => self.moved_crossover(x, inner, shift, p),
+            (Some(Drag::Gain { .. }), Params::Chorus(p)) if armed => self.moved_gain(dy, command, shift, p),
+            (Some(Drag::Crossover { .. }), Params::Flanger(p)) if armed => self.moved_crossover(x, inner, shift, p),
+            (Some(Drag::Gain { .. }), Params::Flanger(p)) if armed => self.moved_gain(dy, command, shift, p),
+            (Some(Drag::Crossover { .. }), Params::Phaser(p)) if armed => self.moved_crossover(x, inner, shift, p),
+            (Some(Drag::Gain { .. }), Params::Phaser(p)) if armed => self.moved_gain(dy, command, shift, p),
             (Some(Drag::Crossover { .. }), Params::Suppressor(p)) if armed => self.moved_crossover(x, inner, shift, p),
             (Some(Drag::Gain { .. }), Params::Suppressor(p)) if armed => self.moved_gain(dy, command, shift, p),
             _ => false,
@@ -202,7 +210,9 @@ impl Picture {
         match (self.drag, slot) {
             (_, Some(Slot { params: Params::VolumeLfo(lfo), .. })) if self.sketch.dragging() => return self.sketch.up(&mut lfo.drawn),
             (Some(Drag::Crossover { split, before }), Some(Slot { params: Params::Freak(p), .. })) => self.release_crossover(split, before, p),
-            (Some(Drag::Crossover { split, before }), Some(Slot { params: Params::Motion(p), .. })) => self.release_crossover(split, before, p),
+            (Some(Drag::Crossover { split, before }), Some(Slot { params: Params::Chorus(p), .. })) => self.release_crossover(split, before, p),
+            (Some(Drag::Crossover { split, before }), Some(Slot { params: Params::Flanger(p), .. })) => self.release_crossover(split, before, p),
+            (Some(Drag::Crossover { split, before }), Some(Slot { params: Params::Phaser(p), .. })) => self.release_crossover(split, before, p),
             (Some(Drag::Crossover { split, before }), Some(Slot { params: Params::Suppressor(p), .. })) => self.release_crossover(split, before, p),
             _ => {}
         }

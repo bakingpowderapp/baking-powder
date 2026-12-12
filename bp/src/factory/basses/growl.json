@@ -30,12 +30,10 @@
       "mono": {"retrigger": true}
     },
     {
-      "kind": "motion",
+      "kind": "chorus",
       "wet": 0.45,
-      "bandCount": 1,
       "bands": [
         {
-          "mode": "chorus",
           "chorus": {"mode": "standard", "sync": false, "division": "1/4", "rateHz": 0.6, "depth": 0.5, "filter1": {"on": true, "cutoffHz": 160}, "width": 1.2}
         },
         {},

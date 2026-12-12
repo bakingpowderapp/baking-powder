@@ -1,17 +1,21 @@
-use crate::params::motion::{BAND1, BAND2, BAND3, BAND4, MotionBand};
-use crate::params::{FREAK_BANDS, MOTION_BANDS, Motion};
+use crate::face::Cells;
+use crate::params::bands::{Band, Bands, Stage};
+use crate::params::{FREAK_BANDS, SPLIT_BANDS};
 use sdk::param::Param;
 use super::freak::{BandState, Banded, Collapsed, Crossovers};
 
-impl Banded for Motion {
-    const INS: [Param<Motion>; FREAK_BANDS] = [BAND1.input, BAND2.input, BAND3.input, BAND4.input];
-    const OUTS: [Param<Motion>; FREAK_BANDS] = [BAND1.output, BAND2.output, BAND3.output, BAND4.output];
-    const MIN_HZ: f64 = Motion::MIN_CROSSOVER_HZ;
-    const MAX_HZ: f64 = Motion::MAX_CROSSOVER_HZ;
-    const RATIO: f64 = Motion::CROSSOVER_RATIO;
+impl<S: Stage> Banded for Bands<S>
+where
+    Bands<S>: Cells,
+{
+    const INS: [Param<Bands<S>>; FREAK_BANDS] = [Self::LEVELS[0].input, Self::LEVELS[1].input, Self::LEVELS[2].input, Self::LEVELS[3].input];
+    const OUTS: [Param<Bands<S>>; FREAK_BANDS] = [Self::LEVELS[0].output, Self::LEVELS[1].output, Self::LEVELS[2].output, Self::LEVELS[3].output];
+    const MIN_HZ: f64 = Self::MIN_CROSSOVER_HZ;
+    const MAX_HZ: f64 = Self::MAX_CROSSOVER_HZ;
+    const RATIO: f64 = Self::CROSSOVER_RATIO;
 
     fn count(&self) -> usize {
-        Motion::count(self)
+        Bands::count(self)
     }
 
     fn crossovers(&self) -> Crossovers {
@@ -40,13 +44,13 @@ impl Banded for Motion {
     }
 
     fn split(&mut self, band: usize, hz: f64) -> bool {
-        let count = self.count();
-        if count >= MOTION_BANDS {
+        let count = Bands::count(self);
+        if count >= SPLIT_BANDS {
             return false;
         }
-        let ratio = Motion::CROSSOVER_RATIO;
-        let low = if band == 0 { Motion::MIN_CROSSOVER_HZ } else { self.crossovers_hz[band - 1] * ratio };
-        let high = if band + 1 == count { Motion::MAX_CROSSOVER_HZ } else { self.crossovers_hz[band] / ratio };
+        let ratio = Self::CROSSOVER_RATIO;
+        let low = if band == 0 { Self::MIN_CROSSOVER_HZ } else { self.crossovers_hz[band - 1] * ratio };
+        let high = if band + 1 == count { Self::MAX_CROSSOVER_HZ } else { self.crossovers_hz[band] / ratio };
         if low > high {
             return false;
         }
@@ -58,9 +62,9 @@ impl Banded for Motion {
     }
 
     fn destroy(&mut self, gone: Collapsed) {
-        let count = self.count();
+        let count = Bands::count(self);
         let survivors = self.bands.iter().zip(gone).take(count).filter(|(_, gone)| !gone).map(|(settings, _)| *settings);
-        let mut bands = [MotionBand::DEFAULT; MOTION_BANDS];
+        let mut bands = [Band::DEFAULT; SPLIT_BANDS];
         for (slot, settings) in bands.iter_mut().zip(survivors) {
             *slot = settings;
         }

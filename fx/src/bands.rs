@@ -1,18 +1,35 @@
-use super::chorus::Chorus;
-use super::flanger::Flanger;
-use super::phaser::Phaser;
 use super::split::{Split, Voicing};
 use sdk::dsp::crossover;
-use sdk::dsp::{Ring, db_to_gain, sanitize, settle, smoothing};
-use crate::params::motion::MotionBand;
-use crate::params::{self, MOTION_BANDS, MotionMode};
+use sdk::dsp::{Ring, WIDTH_UNITY_EPS, db_to_gain, sanitize, settle, smoothing, widen};
+use crate::params::bands::{Band, Bands, Stage};
+use crate::params::{self, SPLIT_BANDS};
 use crate::silence::Silence;
 use crate::{Beat, Clock, Unit};
 
-const BANDS: usize = MOTION_BANDS;
-const SMOOTH_SECONDS: f64 = 0.030;
+const BANDS: usize = SPLIT_BANDS;
+pub(crate) const GLIDE_SECONDS: f64 = 0.030;
 const PLAIN_FADE_SECONDS: f64 = 0.010;
 const LEVEL_FLOOR_DB: f32 = -96.0;
+
+pub trait Engine {
+    type Stage: Stage;
+
+    fn new(sample_rate: f64, max_frames: usize) -> Self;
+
+    fn clear(&mut self);
+
+    fn restart(&mut self);
+
+    fn process(&mut self, l: &mut [f32], r: &mut [f32], stage: &Self::Stage, wet: f32, clock: &Clock);
+}
+
+pub(crate) fn widened(l: f32, r: f32, width: f32) -> (f32, f32) {
+    if (width - 1.0).abs() > WIDTH_UNITY_EPS { widen(l, r, width) } else { (l, r) }
+}
+
+pub(crate) fn kept(mix: f32, dry: f64) -> f32 {
+    1.0 - mix + dry as f32 * mix
+}
 
 fn level_of(peak: f32) -> f32 {
     (20.0 * peak.log10()).clamp(LEVEL_FLOOR_DB, 0.0)
@@ -26,7 +43,7 @@ struct BandLevels {
 }
 
 impl BandLevels {
-    fn target(band: &MotionBand, soloing: bool) -> BandLevels {
+    fn target<S: Stage>(band: &Band<S>, soloing: bool) -> BandLevels {
         let audible = if soloing { band.solo } else { !band.mute };
         let trim = |db: f64| if band.on { db_to_gain(db) as f32 } else { 1.0 };
         BandLevels { input: trim(band.input_db), output: trim(band.output_db), heard: if audible { 1.0 } else { 0.0 } }
@@ -49,7 +66,7 @@ struct Levels {
 }
 
 impl Levels {
-    fn target(params: &params::Motion) -> Levels {
+    fn target<S: Stage>(params: &Bands<S>) -> Levels {
         let soloing = params.bands[..params.count()].iter().any(|band| band.solo);
         Levels { bands: params.bands.each_ref().map(|band| BandLevels::target(band, soloing)) }
     }
@@ -71,63 +88,27 @@ impl Levels {
     }
 }
 
-struct Stages {
-    chorus: Chorus,
-    flanger: Flanger,
-    phaser: Phaser,
-}
-
-impl Stages {
-    fn new(sample_rate: f64, max_frames: usize) -> Stages {
-        Stages { chorus: Chorus::new(sample_rate, max_frames), flanger: Flanger::new(sample_rate, max_frames), phaser: Phaser::new(sample_rate, max_frames) }
-    }
-
-    fn clear(&mut self, mode: MotionMode) {
-        match mode {
-            MotionMode::None => {}
-            MotionMode::Chorus => self.chorus.clear(),
-            MotionMode::Flanger => self.flanger.clear(),
-            MotionMode::Phaser => self.phaser.clear(),
-        }
-    }
-
-    fn restart(&mut self) {
-        self.chorus.restart();
-        self.flanger.restart();
-        self.phaser.restart();
-    }
-
-    fn run(&mut self, mode: MotionMode, l: &mut [f32], r: &mut [f32], band: &MotionBand, wet: f32, clock: &Clock) {
-        match mode {
-            MotionMode::None => {}
-            MotionMode::Chorus => self.chorus.process(l, r, &band.chorus, wet, clock),
-            MotionMode::Flanger => self.flanger.process(l, r, &band.flanger, wet, clock),
-            MotionMode::Phaser => self.phaser.process(l, r, &band.phaser, wet, clock),
-        }
-    }
-}
-
-pub struct Motion {
+pub struct Multiband<E> {
     sample_rate: f64,
     room: usize,
     smooth: f32,
     level: Option<Levels>,
     level_settled_for: Option<Levels>,
     split: Split,
-    stages: [Stages; BANDS],
-    running: [Option<MotionMode>; BANDS],
+    stages: [E; BANDS],
+    running: [bool; BANDS],
     plain_fade: Option<usize>,
     line: [Ring; 2],
     strips: [[f32; 2]; BANDS],
     silence: Silence,
 }
 
-fn voicing(params: &params::Motion) -> Voicing {
-    Voicing::new(params.crossovers_hz, params.slope, params.count(), params::Motion::CROSSOVER_RATIO)
+fn voicing<S: Stage>(params: &Bands<S>) -> Voicing {
+    Voicing::new(params.crossovers_hz, params.slope, params.count(), Bands::<S>::CROSSOVER_RATIO)
 }
 
-impl Motion {
-    fn block(&mut self, l: &mut [f32], r: &mut [f32], params: &params::Motion, wet: f32, clock: &Clock) {
+impl<E: Engine> Multiband<E> {
+    fn block(&mut self, l: &mut [f32], r: &mut [f32], params: &Bands<E::Stage>, wet: f32, clock: &Clock) {
         let n = l.len();
         let sr = self.sample_rate;
         let count = params.count();
@@ -154,14 +135,13 @@ impl Motion {
                 *xl *= input;
                 *xr *= input;
             }
-            let mode = (band.on && band.modulating()).then_some(band.mode);
-            if let Some(mode) = mode {
-                if self.running[b] != Some(mode) {
-                    self.stages[b].clear(mode);
+            if band.on {
+                if !self.running[b] {
+                    self.stages[b].clear();
                 }
-                self.stages[b].run(mode, bl, br, band, wet * band.wet as f32, clock);
+                self.stages[b].process(bl, br, &band.stage, wet * band.wet as f32, clock);
             }
-            self.running[b] = mode;
+            self.running[b] = band.on;
             let (mut output, mut heard) = (from.output, from.heard);
             for (xl, xr) in bl.iter_mut().zip(br.iter_mut()) {
                 if level_moves {
@@ -176,7 +156,7 @@ impl Motion {
             level.bands[b] = BandLevels { input, output, heard };
         }
         for running in &mut self.running[count..] {
-            *running = None;
+            *running = false;
         }
         let plain_len = ((PLAIN_FADE_SECONDS * sr) as usize).max(1);
         let mut plain_fade = *self.plain_fade.get_or_insert(if engaged { plain_len } else { 0 });
@@ -212,20 +192,20 @@ impl Motion {
     }
 }
 
-impl Unit for Motion {
-    type Params = params::Motion;
+impl<E: Engine> Unit for Multiband<E> {
+    type Params = Bands<E::Stage>;
 
-    fn new(sample_rate: f64, max_frames: usize) -> Motion {
+    fn new(sample_rate: f64, max_frames: usize) -> Multiband<E> {
         let room = max_frames.max(1);
-        Motion {
+        Multiband {
             sample_rate,
             room,
-            smooth: smoothing(SMOOTH_SECONDS, sample_rate) as f32,
+            smooth: smoothing(GLIDE_SECONDS, sample_rate) as f32,
             level: None,
             level_settled_for: None,
             split: Split::new(sample_rate, room),
-            stages: std::array::from_fn(|_| Stages::new(sample_rate, max_frames)),
-            running: [None; BANDS],
+            stages: std::array::from_fn(|_| E::new(sample_rate, max_frames)),
+            running: [false; BANDS],
             plain_fade: None,
             line: std::array::from_fn(|_| Ring::new(crossover::half(sample_rate) + 1)),
             strips: [[0.0; 2]; BANDS],
@@ -234,8 +214,8 @@ impl Unit for Motion {
     }
 
     fn restart(&mut self) {
-        for stages in &mut self.stages {
-            stages.restart();
+        for stage in &mut self.stages {
+            stage.restart();
         }
         if self.silence.lasting(self.sample_rate) {
             self.split.renew();
@@ -243,7 +223,7 @@ impl Unit for Motion {
                 line.clear();
             }
             (self.level, self.level_settled_for, self.plain_fade) = (None, None, None);
-            self.running = [None; BANDS];
+            self.running = [false; BANDS];
         }
     }
 
@@ -251,7 +231,7 @@ impl Unit for Motion {
         self.strips
     }
 
-    fn process(&mut self, l: &mut [f32], r: &mut [f32], params: &params::Motion, wet: f32, clock: &Clock) {
+    fn process(&mut self, l: &mut [f32], r: &mut [f32], params: &Bands<E::Stage>, wet: f32, clock: &Clock) {
         sanitize(l, r);
         let quiet = Silence::trailing(l, r);
         let n = l.len().min(r.len());

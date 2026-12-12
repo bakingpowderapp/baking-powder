@@ -215,9 +215,10 @@ pub(super) fn transposed(found: &Json, semitones: &Json, at: &str, filter: &Filt
     let Some(Clips { of_track, song, each }) = clips(&mut next, at) else {
         return Err(format!("transpose takes a clip, a track or the whole song; {at} is none of these"));
     };
-    let (mut notes, mut clips_with_notes, mut lowest, mut highest, mut above, mut below) = (0, 0, f64::INFINITY, f64::NEG_INFINITY, 0, 0);
-    let (mut waves, mut left, mut semitones, mut past) = (0, 0, 0.0, None);
-    for (place, clip) in each {
+    let whole_song = song && !filter.any();
+    let (mut notes, mut clips_with_notes, mut lowest, mut highest, mut above, mut below) = (0, 0, f64::INFINITY, f64::NEG_INFINITY, Vec::new(), Vec::new());
+    let (mut waves, mut left, mut semitones, mut clamped) = (0, 0, 0.0, 0);
+    for (_, clip) in each {
         let clip_start = read(clip, "startBeat").unwrap_or(0.0);
         let mut heard = false;
         for (_, note) in notes_of(clip).enumerate().filter(|(slot, note)| filter.takes(clip_start, *slot, note)) {
@@ -227,13 +228,18 @@ pub(super) fn transposed(found: &Json, semitones: &Json, at: &str, filter: &Filt
             if pitch.fract() != 0.0 {
                 continue;
             }
-            notes += 1;
             heard = true;
-            lowest = lowest.min(*pitch);
-            highest = highest.max(*pitch);
-            *pitch += steps;
-            above += usize::from(*pitch > HIGHEST_PITCH);
-            below += usize::from(*pitch < LOWEST_PITCH);
+            let to = *pitch + steps;
+            if to > HIGHEST_PITCH {
+                above.push(*pitch);
+            } else if to < LOWEST_PITCH {
+                below.push(*pitch);
+            } else {
+                notes += 1;
+                lowest = lowest.min(to);
+                highest = highest.max(to);
+                *pitch = to;
+            }
         }
         clips_with_notes += usize::from(heard);
         if filter.any() {
@@ -247,25 +253,23 @@ pub(super) fn transposed(found: &Json, semitones: &Json, at: &str, filter: &Filt
             continue;
         }
         waves += 1;
-        semitones = read(wave, "semitones").unwrap_or(0.0) + steps;
-        if semitones.abs() > File::SEMITONES && past.is_none() {
-            past = Some((place, semitones));
-        }
+        let asked = read(wave, "semitones").unwrap_or(0.0) + steps;
+        semitones = asked.clamp(-File::SEMITONES, File::SEMITONES);
+        clamped += usize::from(semitones != asked);
         set(wave, "semitones", semitones, 0.0);
     }
-    if notes == 0 && waves == 0 {
+    if notes + above.len() + below.len() == 0 && waves == 0 {
         let or_waves = if song || filter.any() { "" } else { " or waves" };
         let hint = if left > 0 { "; a wave is transposed at its own clip or track" } else { "" };
         return Err(format!("{at} has no notes{}{or_waves} to transpose{hint}", filter.said()));
     }
-    if above > 0 {
-        return Err(format!("Transposing {at} by {steps} would take {} above {HIGHEST_PITCH}, {} the highest; {}", counted(above, "note", "notes"), pitch_name(highest as i64), room("rise", HIGHEST_PITCH - highest)));
+    let top = |pitches: &[f64]| pitches.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let bottom = |pitches: &[f64]| pitches.iter().copied().fold(f64::INFINITY, f64::min);
+    if whole_song && !above.is_empty() {
+        return Err(format!("Transposing the song by {steps} would take {} above {HIGHEST_PITCH}, {} the highest, and the app's transpose leaves the song as it is then; {}", counted(above.len(), "note", "notes"), pitch_name(top(&above) as i64), room("rise", HIGHEST_PITCH - top(&above))));
     }
-    if below > 0 {
-        return Err(format!("Transposing {at} by {steps} would take {} below {LOWEST_PITCH}, {} the lowest; {}", counted(below, "note", "notes"), pitch_name(lowest as i64), room("fall", lowest - LOWEST_PITCH)));
-    }
-    if let Some((wave_at, semitones)) = past {
-        return Err(format!("Transposing {at} by {steps} would take {wave_at}'s wave to {} semitones, past {}", json::number(semitones), File::SEMITONES.copysign(semitones)));
+    if whole_song && !below.is_empty() {
+        return Err(format!("Transposing the song by {steps} would take {} below {LOWEST_PITCH}, {} the lowest, and the app's transpose leaves the song as it is then; {}", counted(below.len(), "note", "notes"), pitch_name(bottom(&below) as i64), room("fall", bottom(&below) - LOWEST_PITCH)));
     }
     let mut said = Vec::new();
     if notes > 0 {
@@ -274,13 +278,24 @@ pub(super) fn transposed(found: &Json, semitones: &Json, at: &str, filter: &Filt
         if of_track {
             part.push_str(&format!(" in {}", counted(clips_with_notes, "clip", "clips")));
         }
-        let (low, high) = (pitch_name((lowest + steps) as i64), pitch_name((highest + steps) as i64));
+        let (low, high) = (pitch_name(lowest as i64), pitch_name(highest as i64));
         part.push_str(&if low == high { format!(", now {low}") } else { format!(", now {low} to {high}") });
         said.push(part);
     }
+    for (stayed, edge, way, past) in [(&above, bottom(&above), "up", HIGHEST_PITCH), (&below, top(&below), "down", LOWEST_PITCH)] {
+        let (from, kept, moved) = match stayed.len() {
+            0 => continue,
+            1 => (format!("at {}", pitch_name(edge as i64)), "its pitch", "it"),
+            _ => (format!("from {} {way}", pitch_name(edge as i64)), "their pitches", "them"),
+        };
+        said.push(format!("{} {from} kept at {kept}, as {steps} would take {moved} past {}, and the app's octave buttons keep such a note where it is", counted(stayed.len(), "note", "notes"), pitch_name(past as i64)));
+    }
+    let held = format!("±{}, the most a wave's pitch takes", json::number(File::SEMITONES));
     match waves {
         0 => {}
+        1 if clamped > 0 => said.push(format!("1 wave to {} semitones, clamped there at {held}", json::number(semitones))),
         1 => said.push(format!("1 wave to {} semitones", json::number(semitones))),
+        many if clamped > 0 => said.push(format!("{many} waves by {steps} semitones, {clamped} of them clamped at {held}")),
         many => said.push(format!("{many} waves by {steps} semitones")),
     }
     if left > 0 {
@@ -298,7 +313,7 @@ pub(super) fn transposed(found: &Json, semitones: &Json, at: &str, filter: &Filt
         }
         said.push(format!("root {} to {}", was.name(), now.name()));
     }
-    Ok((next, format!("Transposed {at} by {steps}: {}", said.join(", "))))
+    Ok((next, format!("Transposed {at} by {steps}: {}", said.join("; "))))
 }
 
 pub(super) fn compared(before: &Clip, after: &Clip, home: Option<(Root, ScaleName)>, played: Option<&[SongNote]>) -> Option<String> {

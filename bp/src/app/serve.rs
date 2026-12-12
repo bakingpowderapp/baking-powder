@@ -156,6 +156,7 @@ pub(super) struct Agent {
     landing: Vec<Landing>,
     rendering: Option<mcp::Call>,
     flat: Vec<Flat>,
+    unducked: Option<Project>,
     staging: Option<Staging>,
     server: Option<mcp::Server>,
     revisions: mcp::Revisions,
@@ -169,7 +170,7 @@ pub(super) struct Agent {
 
 impl Agent {
     pub(super) fn new() -> Agent {
-        Agent { calls: None, arrived: std::collections::VecDeque::new(), browsing: Vec::new(), hearing: None, heard_before: Vec::new(), landing: Vec::new(), rendering: None, flat: Vec::new(), staging: None, server: None, revisions: mcp::Revisions::default(), shifts: Vec::new(), prompted: Vec::new(), waits_on: None, pulse: Arc::default(), held: Arc::default(), status: mcp::Status::default() }
+        Agent { calls: None, arrived: std::collections::VecDeque::new(), browsing: Vec::new(), hearing: None, heard_before: Vec::new(), landing: Vec::new(), rendering: None, flat: Vec::new(), unducked: None, staging: None, server: None, revisions: mcp::Revisions::default(), shifts: Vec::new(), prompted: Vec::new(), waits_on: None, pulse: Arc::default(), held: Arc::default(), status: mcp::Status::default() }
     }
 
     fn base(&self) -> String {
@@ -203,6 +204,7 @@ impl Agent {
         self.arrived.clear();
         self.landing.clear();
         self.rendering = None;
+        self.unducked = None;
         for browsing in self.browsing.drain(..) {
             browsing.walk.cancel();
         }
@@ -406,6 +408,11 @@ impl App {
                 continue;
             }
             if [mcp::SWELL, mcp::BOUNCE, mcp::FLATTEN_TOOL].contains(&call.tool.as_str()) && !reply.failed {
+                call.release();
+                self.agent.rendering = Some(call);
+                continue;
+            }
+            if call.tool == mcp::DUCK && !reply.failed && self.agent.unducked.is_some() {
                 call.release();
                 self.agent.rendering = Some(call);
                 continue;
@@ -1459,6 +1466,20 @@ impl Host for App {
         Ok(format!("Purged {}, numbered as before: {}; the tracks left are renumbered, follows and sourceTrack with them", mcp::counted(doomed.len(), "track"), named.join(", ")))
     }
 
+    fn duck(&mut self, row: Option<(crate::project::Host, usize)>) -> Result<String, String> {
+        let (host, row) = row.or_else(|| self.shown().filter(|_| self.core_shown())).ok_or("duck takes a sidechain row; pass row as tracks/T/rack/R, returns/N/rack/R or master/rack/R, or open one in the app")?;
+        if let Some(refusal) = mcp::duck_refusal(&self.project, host, row) {
+            return Err(refusal);
+        }
+        let before = self.project.clone();
+        self.flatten_duck(host, row);
+        if self.disk.exporting.is_none() {
+            return Ok(mcp::duck_story(&before, &self.project, host, row));
+        }
+        self.agent.unducked = Some(before);
+        Ok(String::from("Printing the duck"))
+    }
+
     fn bounce(&mut self) -> Result<String, String> {
         if !self.bounce_offered() {
             return Err(if self.track_room() { String::from("The app offers no BOUNCE: no time selection is drawn and no loop is set; write loopStartBeat and loopEndBeat to loop the beats to bounce") } else { format!("The app offers no BOUNCE: the song holds {} tracks, the most it can, and a bounce lands on a new one", crate::project::TRACKS) });
@@ -1570,6 +1591,19 @@ impl Host for App {
 }
 
 impl App {
+    pub(super) fn duck_landed(&mut self, host: crate::project::Host, row: usize) {
+        if let Some(before) = self.agent.unducked.take() {
+            let story = mcp::duck_story(&before, &self.project, host, row);
+            self.agent.rendered(Ok(story));
+        }
+    }
+
+    pub(super) fn duck_stopped(&mut self, why: &str) {
+        if self.agent.unducked.take().is_some() {
+            self.agent.rendered(Err(String::from(why)));
+        }
+    }
+
     pub(super) fn bounce_landed(&mut self, at: usize, start: i32, length: i32) {
         let Some(name) = self.project.tracks.get(at).map(|track| track.name.clone()) else {
             return;

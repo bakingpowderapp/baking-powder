@@ -1206,7 +1206,7 @@ impl App {
             Rendering::Sound(Bound::File(to), _) => self.agent.unland(to),
             Rendering::Sound(Bound::Swell { .. } | Bound::Track { .. }, _) => self.agent.rendered(Err(String::from("The render was cancelled in the app"))),
             Rendering::Sound(Bound::Flatten { .. }, _) => self.flatten_told("the render was cancelled in the app"),
-            _ => {}
+            Rendering::Signal(..) => self.duck_stopped("The render was cancelled in the app"),
         }
         true
     }
@@ -1243,12 +1243,14 @@ impl App {
                         Bound::Swell { track, start, end } => self.land_swell(track, start, end, bytes),
                     }
                 }
-                Rendering::Signal(host, row, mut tracing) => {
-                    if let Some(trace) = tracing.take() {
+                Rendering::Signal(host, row, mut tracing) => match tracing.take() {
+                    Some(trace) => {
                         self.land_duck(host, row, &trace);
                         self.finish_edit();
+                        self.duck_landed(host, row);
                     }
-                }
+                    None => self.duck_stopped("The render stopped before it ended"),
+                },
             }
         }
         true

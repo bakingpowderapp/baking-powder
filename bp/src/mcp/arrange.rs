@@ -1041,12 +1041,12 @@ pub(super) fn flattened(app: &dyn tools::Host, document: &Json, steps: &[String]
     let settled = |written: usize| (written < entries.len()).then(|| presets::settled(&project, host, entries, written)).flatten();
     let row = steps.last().and_then(|row| row.parse::<usize>().ok()).and_then(settled).ok_or_else(|| format!("No row at {at}: the rack has {}", counted(entries.len(), "row")))?;
     let kind = presets::kind_of(&project.rack(host)[row]).unwrap_or_default();
+    let ducks = if kind == "sidechain" { "; the duck tool prints a sidechain row's duck, as its FLATTEN" } else { "" };
     let Host::Track(index) = host else {
-        return Err(format!("{at} is a {kind} row; flatten takes a track's midi row"));
+        return Err(format!("{at} is a {kind} row; flatten takes a track's midi row{ducks}"));
     };
     if !project.rack(host)[row].is_midi() {
-        let rendered = if kind == "sidechain" { ", and a sidechain row's FLATTEN renders its signal, so the user presses it in the app" } else { "" };
-        return Err(format!("{at} is a {kind} row; flatten takes a midi row{rendered}"));
+        return Err(format!("{at} is a {kind} row; flatten takes a midi row{ducks}"));
     }
     let marks = marks_of(document);
     let printed = |project: &Project, track: usize| {

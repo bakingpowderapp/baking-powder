@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 mod aim;
 mod arrange;
 mod catalogue;
+mod duck;
 mod harmony;
 mod headroom;
 mod hold;
@@ -23,6 +24,7 @@ mod write;
 
 pub(crate) use aim::sampled;
 pub(crate) use arrange::counted;
+pub use duck::{duck_refusal, duck_story};
 pub use headroom::{Level, lowered, next_lowering, staged, staging};
 pub use hold::{Fetch, Held};
 pub use library::Shelf;
@@ -41,6 +43,7 @@ pub const SWELL: &str = "swell";
 pub const PURGE: &str = "purge";
 pub const BOUNCE: &str = "bounce";
 pub const FLATTEN_TOOL: &str = "flatten";
+pub const DUCK: &str = "duck";
 pub const HEADROOM: &str = "headroom";
 const PATIENCE: Duration = Duration::from_secs(10);
 const WALK_PATIENCE: Duration = Duration::from_secs(120);
@@ -291,7 +294,7 @@ fn forward(calls: &Sender<Call>, pulse: &Pulse, tool: &str, args: &Json) -> Repl
     if calls.send(call).is_err() {
         return Reply::refused(CLOSED);
     }
-    waiting.reply(if [LISTEN, EXPORT, SWELL, BOUNCE, FLATTEN_TOOL, HEADROOM].contains(&tool) { RENDER_PATIENCE } else { PATIENCE }, pulse)
+    waiting.reply(if [LISTEN, EXPORT, SWELL, BOUNCE, FLATTEN_TOOL, DUCK, HEADROOM].contains(&tool) { RENDER_PATIENCE } else { PATIENCE }, pulse)
 }
 
 pub fn object(fields: Vec<(&str, Json)>) -> Json {

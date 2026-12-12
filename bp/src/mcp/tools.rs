@@ -1,5 +1,6 @@
-use super::{BOUNCE, EXPORT, FLATTEN_TOOL, HEADROOM, LIBRARY, LISTEN, MOST_REPLY_BYTES, PURGE, SWELL, Reply, Shelf, catalogue, counted, harmony, hold, library, notes, object, path, write};
+use super::{BOUNCE, DUCK, EXPORT, FLATTEN_TOOL, HEADROOM, LIBRARY, LISTEN, MOST_REPLY_BYTES, PURGE, SWELL, Reply, Shelf, catalogue, counted, harmony, hold, library, notes, object, path, write};
 use super::catalogue::REVERSE_WAVE;
+use super::duck::duck_row;
 use crate::browser::{self, Kind};
 use crate::flatten::Sent;
 use sdk::json::{self, Json};
@@ -36,6 +37,7 @@ pub trait Host {
     fn flatten(&mut self, tracks: Option<Vec<usize>>) -> Result<String, String>;
     fn purge(&mut self) -> Result<String, String>;
     fn bounce(&mut self) -> Result<String, String>;
+    fn duck(&mut self, row: Option<(Owner, usize)>) -> Result<String, String>;
     fn reverse(&mut self, track: usize, clip: usize) -> Result<String, String>;
     fn export_midi(&mut self, parts: &[(String, Vec<Json>)], bpm: Option<f64>, span: Option<(f64, f64)>, to: Sink) -> Result<String, String>;
     fn ask_folder(&mut self, at: Option<String>) -> String;
@@ -110,6 +112,7 @@ pub fn serve(host: &mut dyn Host, tool: &str, args: &Json) -> Reply {
         FLATTEN_TOOL => flattened_tracks(host, args),
         PURGE => host.purge(),
         BOUNCE => host.bounce(),
+        DUCK => ducked(host, args),
         REVERSE_WAVE => turned(host, args),
         LISTEN => Err(String::from("listen is answered by the app once its render ends")),
         HEADROOM => Err(String::from("headroom is answered by the app once its renders end")),
@@ -699,6 +702,14 @@ fn swelled(host: &mut dyn Host, args: &Json) -> Result<String, String> {
         None => None,
     };
     host.swell(clip)
+}
+
+fn ducked(host: &mut dyn Host, args: &Json) -> Result<String, String> {
+    let row = match args.get("row").filter(|row| !matches!(row, Json::Null)) {
+        Some(at) => Some(at.as_str().and_then(duck_row).ok_or("row is a sidechain row's path like tracks/2/rack/3, returns/0/rack/1 or master/rack/0")?),
+        None => None,
+    };
+    host.duck(row)
 }
 
 fn turned(host: &mut dyn Host, args: &Json) -> Result<String, String> {

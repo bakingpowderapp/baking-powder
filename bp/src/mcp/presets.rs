@@ -356,7 +356,7 @@ pub(super) fn reshaped(at: &[String]) -> Option<&[String]> {
     reshapes.then(|| &at[..hosted])
 }
 
-fn host_of(at: &[String]) -> Option<(Host, usize)> {
+pub(super) fn host_of(at: &[String]) -> Option<(Host, usize)> {
     let index = |step: &String| step.parse::<usize>().ok();
     match at {
         [master, rack, row] if master == MASTER && rack == RACK => Some((Host::Master, index(row)?)),

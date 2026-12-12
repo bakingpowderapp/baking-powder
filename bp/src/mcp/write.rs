@@ -579,6 +579,7 @@ impl Racks {
                 for (index, (lane, why)) in written.iter().zip(&list).enumerate() {
                     match why {
                         Laned::At(_) => {}
+                        Laned::Unread if key == "lfos" && lane.get("amount").and_then(Json::as_f64).is_some_and(|amount| amount <= 0.0) => {}
                         _ if rides(lane) => rode += 1,
                         why => strays.push((format!("{}/{key}/{index}", path::joined(&owner)), astray(key, lane, *why))),
                     }

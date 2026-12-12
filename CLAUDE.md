@@ -31,24 +31,25 @@ A multi-platform DAW in Rust. Every rule here is 35 words at most.
 
 17. Playback must be flawless; live playing and recording are low priority.
 18. Core aims for warm analogue hardware sound; CPU cost is not a primary concern.
+19. No effect runs away: at any setting, an input at or below full scale never grows into unbounded or extreme level. Hard pushing and clipping a few dB over are fine.
 
 ## Text
 
-19. Preset descriptions: twelve words at most, what the sound is.
+20. Preset descriptions: twelve words at most, what the sound is.
 
 ## Map
 
-20. `fx` and `coresynth` reach only `sdk`; `bp` re-exports all three.
-21. Nothing outside this tree is this repo's job: never check, read, edit or plan for it unless asked. [index.md](index.md) lists those folders.
+21. `fx` and `coresynth` reach only `sdk`; `bp` re-exports all three.
+22. Nothing outside this tree is this repo's job: never check, read, edit or plan for it unless asked. [index.md](index.md) lists those folders.
 
 ## Songs
 
-22. A saved song holds every sound it uses, so it opens on any platform without a sample library; disk files never change it.
+23. A saved song holds every sound it uses, so it opens on any platform without a sample library; disk files never change it.
 
 ## Behaviour
 
-23. No sometimes behaviour: an action always works or is never offered; never refuse it in some cases and allow it in others.
+24. No sometimes behaviour: an action always works or is never offered; never refuse it in some cases and allow it in others.
 
 ## Repos
 
-24. A new repo the owner asks you to push is always created private.
+25. A new repo the owner asks you to push is always created private.

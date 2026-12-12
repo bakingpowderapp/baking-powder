@@ -33,9 +33,25 @@ fn percent(load: f32) -> u32 {
     (load * 100.0).round() as u32
 }
 
-fn watched(meters: &Meters, host: Host, rack: &[Row], gauges: &mut [f32; RACK_ROWS], signals: &mut [f32; RACK_ROWS], strips: &mut [Strips; RACK_ROWS]) -> bool {
+fn heard_bands(row: Option<&Row>) -> [bool; FREAK_BANDS] {
+    match row {
+        Some(Row::Effect(effect)) => effect.heard_bands(),
+        _ => [false; FREAK_BANDS],
+    }
+}
+
+fn fallen(was: Strips, taken: Strips, heard: [bool; FREAK_BANDS], fall_db: f32) -> Strips {
+    std::array::from_fn(|band| {
+        let [reduction, level] = taken[band];
+        let rising = if heard[band] { level } else { -BAND_METER_DB };
+        [reduction, rising.max(was[band][1] - fall_db)]
+    })
+}
+
+fn watched(meters: &Meters, host: Host, rack: &[Row], fall_db: f32, gauges: &mut [f32; RACK_ROWS], signals: &mut [f32; RACK_ROWS], strips: &mut [Strips; RACK_ROWS]) -> bool {
     let (read, signalled) = split_gauges(meters.read(host, rack));
-    let banded = meters.read_strips(host);
+    let taken = meters.take_strips(host);
+    let banded = std::array::from_fn(|slot| fallen(strips[slot], taken[slot], heard_bands(rack.get(slot)), fall_db));
     let changed = read != *gauges || signalled != *signals || banded != *strips;
     (*gauges, *signals, *strips) = (read, signalled, banded);
     changed
@@ -63,7 +79,7 @@ impl Watched<'_> {
 
     fn strips(&self, row: usize) -> Strips {
         let slots = copies(self.places, row);
-        let read = |slot: usize| self.strips.get(slot).copied().unwrap_or([[0.0; 2]; FREAK_BANDS]);
+        let read = |slot: usize| self.strips.get(slot).copied().unwrap_or(fx::QUIET_STRIPS);
         let last = read(slots.end.saturating_sub(1));
         std::array::from_fn(|band| [slots.clone().map(|slot| read(slot)[band][0]).sum(), last[band][1]])
     }
@@ -83,22 +99,23 @@ impl Audio {
         let twins = self.twin_seer.poll();
         self.deliver_twins(twins);
         let progress = self.seer.progress().or(self.twin_seer.progress());
-        let fall = (-seconds * METER_FALL_DB_PER_SECOND * 10f32.ln() / 20.0).exp();
+        let fall_db = seconds * METER_FALL_DB_PER_SECOND;
+        let fall = (-fall_db * 10f32.ln() / 20.0).exp();
         let mut changed = progress != self.progress;
         self.progress = progress;
         for (index, (mirror, meter)) in self.tracks.iter_mut().zip(self.meters.tracks.iter()).enumerate() {
             let level = settled(mirror.level, meter.take(), fall);
             changed |= level != mirror.level;
             mirror.level = level;
-            changed |= watched(&self.meters, Host::Track(index), &mirror.rack, &mut mirror.gauges, &mut mirror.signals, &mut mirror.strips);
+            changed |= watched(&self.meters, Host::Track(index), &mirror.rack, fall_db, &mut mirror.gauges, &mut mirror.signals, &mut mirror.strips);
         }
         for (index, (mirror, meter)) in self.sends.iter_mut().zip(self.meters.sends.iter()).enumerate() {
             let level = settled(mirror.level, meter.take(), fall);
             changed |= level != mirror.level;
             mirror.level = level;
-            changed |= watched(&self.meters, Host::Send(index), &mirror.rack, &mut mirror.gauges, &mut mirror.signals, &mut mirror.strips);
+            changed |= watched(&self.meters, Host::Send(index), &mirror.rack, fall_db, &mut mirror.gauges, &mut mirror.signals, &mut mirror.strips);
         }
-        changed |= watched(&self.meters, Host::Master, &self.master.rack, &mut self.master.gauges, &mut self.master.signals, &mut self.master.strips);
+        changed |= watched(&self.meters, Host::Master, &self.master.rack, fall_db, &mut self.master.gauges, &mut self.master.signals, &mut self.master.strips);
         let peak = self.meters.master.take();
         let clip_hold = held(self.clip_hold, peak, seconds);
         let level = settled(self.master.level, peak, fall);
@@ -232,7 +249,7 @@ impl Audio {
     }
 
     pub fn strips(&self, host: Host, index: usize) -> [[f32; 2]; FREAK_BANDS] {
-        self.watched(host).map_or([[0.0; 2]; FREAK_BANDS], |watched| watched.strips(index))
+        self.watched(host).map_or(fx::QUIET_STRIPS, |watched| watched.strips(index))
     }
 
     pub fn send_level(&self, send: usize) -> (f32, f32) {

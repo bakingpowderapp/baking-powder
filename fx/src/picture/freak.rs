@@ -9,6 +9,7 @@ use crate::params::{FREAK_BANDS, Freak, Slot};
 use sdk::param::Param;
 use sdk::spectrum::{self, Spectrum};
 use super::eq::{hz_of_x, x_of_hz};
+use super::meter::{METER_W, draw_meter};
 use super::{Drag, FINE, GAP, GRAB, LABEL_PAD, Picture, plot};
 
 const BAND_FULL_DB: f32 = 24.0;
@@ -322,15 +323,19 @@ pub(crate) fn draw_banded<P: Banded>(list: &mut DrawList, inner: Rect, p: &P, st
     let middle = area.y + area.h / 2;
     let text_h = font::GLYPH_H * LABEL_SCALE;
     let full = area.h / 2 - LABEL_PAD - text_h;
+    let top = area.y + area.h - LABEL_PAD - BUTTON;
+    let (rise, sink) = (area.y + LABEL_PAD + text_h + LABEL_PAD, top - GAP - text_h - LABEL_PAD);
     let collapsed = marks.collapse.map_or([false; FREAK_BANDS], |(_, collapsed)| collapsed);
     list.fill(Rect::new(area.x, middle, area.w, 1), Tone::Ink50);
-    for (band, [reduction, _]) in strips.into_iter().enumerate().take(count).filter(|(band, _)| !collapsed[*band]) {
+    for (band, [reduction, level]) in strips.into_iter().enumerate().take(count).filter(|(band, _)| !collapsed[*band]) {
         let (start, end) = (edges[band], edges[band + 1]);
         let state = p.state(band);
         let on = state != BandState::Off;
+        draw_meter(list, Rect::new(start + LABEL_PAD, rise, METER_W.min(end - start - 2 * LABEL_PAD), sink - rise), level);
         let reach = (f64::from(full) * f64::from((reduction / BAND_FULL_DB).clamp(0.0, 1.0))).round() as i32;
         if on && p.reducing(band) && reach > 0 {
-            let bar = Rect::new(start + GAP, middle, (end - start - 2 * GAP).max(0), reach);
+            let left = start + LABEL_PAD + METER_W + GAP;
+            let bar = Rect::new(left, middle, (end - GAP - left).max(0), reach);
             list.fill(bar, Tone::Ink75);
             list.fill(Rect::new(bar.x, bar.y + bar.h - 1, bar.w, 1), Tone::Ink100);
         }
@@ -347,7 +352,6 @@ pub(crate) fn draw_banded<P: Banded>(list: &mut DrawList, inner: Rect, p: &P, st
         let (spelled, room) = (p.spelled(band), font::glyphs_in(end - start - 2 * LABEL_PAD, LABEL_SCALE));
         let value = font::shortened(spelled.strip_suffix(" dB").filter(|_| spelled.chars().count() > room).unwrap_or(&spelled), room);
         let (minus, plus) = buttons(p, band, start, end);
-        let top = area.y + area.h - LABEL_PAD - BUTTON;
         let beside = end - start >= font::width(&value, LABEL_SCALE) + if minus || plus { 2 * CORNER } else { 0 };
         let foot = if beside { top + (BUTTON - text_h) / 2 } else { top - GAP - text_h };
         list.text(start + (end - start - font::width(&value, LABEL_SCALE)) / 2, foot, &value, ink, LABEL_SCALE);

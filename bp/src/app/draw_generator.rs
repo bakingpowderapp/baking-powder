@@ -17,7 +17,7 @@ pub(super) fn readings(audio: Option<&Audio>, host: Host, row: usize, deepest: f
         gauge: audio.map_or(0.0, |audio| audio.gauge(host, row)),
         deepest,
         signal: audio.map_or(f32::NEG_INFINITY, |audio| audio.signal(host, row)),
-        strips: audio.map_or([[0.0; 2]; fx::params::FREAK_BANDS], |audio| audio.strips(host, row)),
+        strips: audio.map_or(fx::QUIET_STRIPS, |audio| audio.strips(host, row)),
         spectrum: audio.map(|audio| audio.spectrum(scope)),
         cuts: audio.map_or([0.0; sdk::spectrum::CURVE], |audio| *audio.cuts(scope)),
     }

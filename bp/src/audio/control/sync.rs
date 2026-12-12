@@ -161,6 +161,10 @@ fn carried(was: &[Row], held: &[usize], now: &[Row]) -> Vec<usize> {
     lingering(now, &wanted)
 }
 
+fn followed(strips: &[Strips; RACK_ROWS], kept: &[Option<usize>]) -> [Strips; RACK_ROWS] {
+    std::array::from_fn(|slot| kept.get(slot).copied().flatten().and_then(|from| strips.get(from)).copied().unwrap_or(fx::QUIET_STRIPS))
+}
+
 fn row_moves(was: &RowTiming, now: &RowTiming) -> bool {
     (was.before, was.signal, was.upstream, was.latency) != (now.before, now.signal, now.upstream, now.latency) || !was.folds.iter().map(|fold| (fold.lane, fold.sum)).eq(now.folds.iter().map(|fold| (fold.lane, fold.sum)))
 }
@@ -386,6 +390,7 @@ impl Audio {
             }
             let (changed, rows) = self.link.sync_rack(Host::Track(index), &mut mirror.rack, &track.rack, mirror.twinned);
             reshaped |= changed;
+            mirror.strips = followed(&mirror.strips, &rows);
             kept.rows.push(rows);
             if mirror.twinned != wanted(index) {
                 twins_changed = true;
@@ -414,6 +419,7 @@ impl Audio {
         }
         self.master.places = places(&written.master.rack);
         kept.master = self.link.sync_rack(Host::Master, &mut self.master.rack, &project.master.rack, false).1;
+        self.master.strips = followed(&self.master.strips, &kept.master);
         for (index, (send, mirror)) in project.sends.iter().zip(self.sends.iter_mut()).enumerate() {
             if mirror.gain != send.gain {
                 mirror.gain = send.gain;
@@ -421,6 +427,7 @@ impl Audio {
             }
             mirror.places = places(&written.sends[index].rack);
             kept.returns[index] = self.link.sync_rack(Host::Send(index), &mut mirror.rack, &send.rack, false).1;
+            mirror.strips = followed(&mirror.strips, &kept.returns[index]);
         }
         if self.solo != solo {
             self.solo = solo;

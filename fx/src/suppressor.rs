@@ -51,6 +51,7 @@ const RELEASE_SECONDS: f64 = 0.012;
 const RELEASE_PER_STEP: f64 = 1.42;
 const IDLE_DB: f64 = 0.05;
 const HEARD_SECONDS: f64 = 0.030;
+const LEVEL_FLOOR_DB: f32 = -96.0;
 
 fn law(prominence: f64, flat: f64, depth: f64, detail: f64) -> f64 {
     let most = CUT_PER_DEPTH_DB * depth * 2f64.powf(CUT_PER_DETAIL_OCTAVES * (detail - DETAIL_MIDDLE));
@@ -68,6 +69,10 @@ fn floor_db(levels: &[f64; CELLS], i: usize) -> f64 {
     let loudest = window.clone().fold(f64::NEG_INFINITY, |most, level| most.max(*level));
     let count = (below.len() + above.len()).max(1) as f64;
     window.map(|level| level.max(loudest - FLOOR_RANGE_DB)).sum::<f64>() / count
+}
+
+fn level_of(peak: f32) -> f32 {
+    (20.0 * peak.log10()).clamp(LEVEL_FLOOR_DB, 0.0)
 }
 
 fn decibels(power: f64) -> f64 {
@@ -267,6 +272,7 @@ pub struct Suppressor {
     heard: [f32; BANDS],
     heard_smooth: f32,
     fresh: bool,
+    strips: [[f32; 2]; BANDS],
     split: Split,
     wet_l: Vec<f32>,
     wet_r: Vec<f32>,
@@ -367,18 +373,22 @@ impl Suppressor {
         let smooth = self.heard_smooth;
         self.split.run(&self.wet_l[..n], &self.wet_r[..n], Voicing::new(params.crossovers_hz, params.slope, count, params::Suppressor::CROSSOVER_RATIO));
         let bands = self.split.bands();
+        let mut peaks = [0.0f32; BANDS];
         for (i, (out_l, out_r)) in l.iter_mut().zip(r.iter_mut()).enumerate() {
             let mut sum = [0.0f32; 2];
             for (b, heard) in self.heard.iter_mut().enumerate() {
                 *heard = settle(*heard, targets[b], smooth);
                 if b < count {
-                    sum[0] += bands[b][0][i] * *heard;
-                    sum[1] += bands[b][1][i] * *heard;
+                    let band = [bands[b][0][i] * *heard, bands[b][1][i] * *heard];
+                    sum[0] += band[0];
+                    sum[1] += band[1];
+                    peaks[b] = peaks[b].max(band[0].abs()).max(band[1].abs());
                 }
             }
             *out_l = sum[0];
             *out_r = sum[1];
         }
+        self.strips = peaks.map(|peak| [0.0, level_of(peak)]);
     }
 }
 
@@ -422,6 +432,7 @@ impl Unit for Suppressor {
             heard: [1.0; BANDS],
             heard_smooth: smoothing(HEARD_SECONDS, sample_rate) as f32,
             fresh: true,
+            strips: [[0.0, LEVEL_FLOOR_DB]; BANDS],
             split: Split::new(sample_rate, room),
             wet_l: vec![0.0; room],
             wet_r: vec![0.0; room],
@@ -447,6 +458,10 @@ impl Unit for Suppressor {
 
     fn gauge(&self) -> f32 {
         self.gauge
+    }
+
+    fn strips(&self) -> [[f32; 2]; params::FREAK_BANDS] {
+        self.strips
     }
 
     fn curve(&self) -> Option<&[f32; CELLS]> {

@@ -82,7 +82,7 @@ struct Gauges {
 const BATCHES: u64 = u64::MAX >> RACK_ROWS;
 const QUIET: f32 = 1e-6;
 
-const BAND_METER_DB: f32 = 48.0;
+const BAND_METER_DB: f32 = -fx::STRIP_FLOOR_DB;
 
 pub(crate) struct Meter {
     left: AtomicU32,
@@ -123,6 +123,12 @@ impl Gauges {
         f32::from_bits(self.held[slot].swap(0, Ordering::Relaxed))
     }
 
+    fn raise_strips(&self, slot: usize, bits: u64) {
+        let byte = |word: u64, shift: u32| word >> shift & u64::from(u8::MAX);
+        let louder = |held: u64| (0..u64::BITS).step_by(8).fold(0, |most, shift| most | (byte(held, shift).max(byte(bits, shift)) << shift));
+        let _ = self.strips[slot].fetch_update(Ordering::Relaxed, Ordering::Relaxed, |held| Some(louder(held)));
+    }
+
     fn linger(&self, sounding: u64, batches: u64) {
         self.leaving.store(((batches & BATCHES) << RACK_ROWS) | sounding, Ordering::Relaxed);
     }
@@ -139,7 +145,7 @@ fn unpack_gauge(bits: u64) -> (f32, f32) {
 
 type Strips = [[f32; 2]; FREAK_BANDS];
 
-const NO_STRIPS: [Strips; RACK_ROWS] = [[[0.0; 2]; FREAK_BANDS]; RACK_ROWS];
+const NO_STRIPS: [Strips; RACK_ROWS] = [fx::QUIET_STRIPS; RACK_ROWS];
 
 fn unpack_strips(bits: u64) -> Strips {
     let db = |word: u64| f32::from(word as u8) / f32::from(u8::MAX) * BAND_METER_DB;
@@ -230,9 +236,9 @@ impl Meters {
         })
     }
 
-    fn read_strips(&self, host: Host) -> [Strips; RACK_ROWS] {
+    fn take_strips(&self, host: Host) -> [Strips; RACK_ROWS] {
         let gauges = self.gauges(host);
-        std::array::from_fn(|slot| unpack_strips(gauges.strips[slot].load(Ordering::Relaxed)))
+        std::array::from_fn(|slot| unpack_strips(gauges.strips[slot].swap(0, Ordering::Relaxed)))
     }
 }
 

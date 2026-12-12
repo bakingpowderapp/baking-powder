@@ -33,7 +33,7 @@ use sdk::division::Division;
 use sdk::json::Json;
 use sdk::param::{self, Knob, Patch};
 pub use params::Slot;
-pub use picture::{Picture, Rebanded};
+pub use picture::{Picture, QUIET_STRIPS, Rebanded, STRIP_FLOOR_DB};
 pub use face::Readings;
 pub use net::Net;
 pub use parallel::Chain;

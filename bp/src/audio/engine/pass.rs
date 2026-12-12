@@ -76,7 +76,6 @@ fn run_band(rows: &Rows, band: Range<usize>, sample_rate: f64, l: &mut [f32], r:
 fn rest(pass: &Pass, rows: &Rows, position: usize, n: usize) {
     let gauges = pass.meters.gauges(pass.host);
     gauges.rows[position].store(pack_gauge(0.0, f32::NEG_INFINITY), Ordering::Relaxed);
-    gauges.strips[position].store(0, Ordering::Relaxed);
     let Some(tap) = tap_for(pass.meters, &pass.d.targets, pass.host.insert(position)) else {
         return;
     };
@@ -168,7 +167,9 @@ fn apply(pass: &Pass, insert: &mut Insert, position: usize, l: &mut [f32], r: &m
             if matches!(slot.kind(), fx::Kind::Utility) && pass.measured.is_some_and(|(from, to)| landing(to) > landing(from)) {
                 gauges.hold(position, level);
             }
-            gauges.strips[position].store(if heard { pack_strips(unit.strips()) } else { 0 }, Ordering::Relaxed);
+            if heard {
+                gauges.raise_strips(position, pack_strips(unit.strips()));
+            }
         }
     }
 }

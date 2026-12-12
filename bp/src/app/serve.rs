@@ -1319,15 +1319,15 @@ impl Host for App {
     }
 
     fn step_back(&mut self) -> Option<String> {
-        let step = self.history.undo()?;
+        let (step, song) = (self.history.undo()?, self.disk.song);
         self.restore(step);
-        Some(String::from("Undone"))
+        Some(self.stepped("Undone", song))
     }
 
     fn step_forward(&mut self) -> Option<String> {
-        let step = self.history.redo()?;
+        let (step, song) = (self.history.redo()?, self.disk.song);
         self.restore(step);
-        Some(String::from("Redone"))
+        Some(self.stepped("Redone", song))
     }
 
     fn shelves(&self) -> Vec<Shelf> {
@@ -1609,6 +1609,14 @@ impl Host for App {
 }
 
 impl App {
+    fn stepped(&self, did: &str, song: u64) -> String {
+        if self.disk.song == song {
+            return String::from(did);
+        }
+        let name = self.disk.path.as_deref().map_or_else(|| String::from("one never saved"), |file| format!("{} at {file}", stem_of(file)));
+        format!("{did}: that step lay in another song, so the app now holds that song, {name}, in place of the one written to; read it again before writing")
+    }
+
     pub(super) fn duck_landed(&mut self, host: crate::project::Host, row: usize) {
         if let Some(before) = self.agent.unducked.take() {
             let story = mcp::duck_story(&before, &self.project, host, row);

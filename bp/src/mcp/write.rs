@@ -22,6 +22,7 @@ const RACK: &str = "rack";
 const CLIPS: &str = "clips";
 const CURVES: &str = "curves";
 const NODES: &str = "nodes";
+const NOTES: &str = "notes";
 const LANES: [&str; 2] = [CURVES, "lfos"];
 const IMPORTING: &str = "importing ";
 const UPLOADED: &str = "importing upload ";
@@ -411,8 +412,8 @@ pub(super) fn written(host: &mut dyn Host, args: &Json) -> Result<String, String
     let laid = clips.relaid(racks.relaid(&next)?)?;
     host.adopt(stopped.as_ref().unwrap_or(&next))?;
     let kept = host.document();
-    let nodes = Lists::nodes(&laid, &kept);
-    let asked = nodes.relaid(laid)?;
+    let inner = Lists::inner(&laid, &kept);
+    let asked = inner.relaid(laid)?;
     let displaced = aim::displaced(stopped.as_ref().unwrap_or(&next), &kept);
     let explaining: Vec<String> = displaced.iter().filter_map(|(at, _)| racks.landed(&path::steps(at))).map(|steps| path::joined(&steps)).collect();
     let explained = |line: &String| explaining.iter().any(|at| line.strip_prefix(at.as_str()).is_some_and(|rest| rest.starts_with([' ', ':', '/'])));
@@ -422,11 +423,11 @@ pub(super) fn written(host: &mut dyn Host, args: &Json) -> Result<String, String
     let sent = |at: &[String]| edits.iter().any(|edit| edit.did.is_none() && edit.sent != Json::Null && at.starts_with(&edit.steps));
     let (mut lines, mut arps, mut seen) = (Vec::new(), Vec::new(), Vec::new());
     let own = |at: &str| {
-        let steps = racks.written(&clips.written(&nodes.written(&path::steps(at))?)?)?;
+        let steps = racks.written(&clips.written(&inner.written(&path::steps(at))?)?)?;
         if sounds.as_sent.iter().any(|kept| steps.starts_with(kept)) { path::locate(&next, &steps) } else { said(&edits, &typed, &path::joined(&steps)) }
     };
     for (edit, typed) in edits.iter().zip(&typed) {
-        let Some(steps) = racks.landed(&edit.steps).and_then(|steps| clips.landed(&steps)).and_then(|steps| nodes.landed(&steps)) else {
+        let Some(steps) = racks.landed(&edit.steps).and_then(|steps| clips.landed(&steps)).and_then(|steps| inner.landed(&steps)) else {
             continue;
         };
         if seen.contains(&steps) {
@@ -458,7 +459,7 @@ pub(super) fn written(host: &mut dyn Host, args: &Json) -> Result<String, String
             }
         }
     }
-    for at in sounds.as_sent.iter().filter_map(|at| racks.landed(at).and_then(|at| clips.landed(&at)).and_then(|at| nodes.landed(&at))) {
+    for at in sounds.as_sent.iter().filter_map(|at| racks.landed(at).and_then(|at| clips.landed(&at)).and_then(|at| inner.landed(&at))) {
         if seen.iter().any(|steps| at.starts_with(steps) || steps.starts_with(&at)) {
             continue;
         }
@@ -468,7 +469,7 @@ pub(super) fn written(host: &mut dyn Host, args: &Json) -> Result<String, String
         }
     }
     let differing = lines.iter().enumerate().filter(|(index, line)| !lines[..*index].contains(line) && !explained(line)).map(|(_, line)| line.clone());
-    let lines: Vec<String> = racks.dropped(&next, sent, &displaced).into_iter().chain(clips.dropped(&next, sent, &racks)).chain(nodes.dropped(&next, sent, &racks)).chain(differing).collect();
+    let lines: Vec<String> = racks.dropped(&next, sent, &displaced).into_iter().chain(clips.dropped(&next, sent, &racks)).chain(inner.dropped(&next, sent, &racks)).chain(differing).collect();
     let mut unheard: Vec<String> = arps.iter().filter(|(_, at)| path::reached(&changes, at)).filter_map(|(chose, at)| unheard(&kept, at, *chose)).collect();
     unheard.extend(silent(&kept, &changes, &clips));
     unheard.extend(unplayed(&kept, &changes));
@@ -503,7 +504,7 @@ pub(super) fn written(host: &mut dyn Host, args: &Json) -> Result<String, String
     listed(&mut out, "Named as the app names a new track:", &named);
     listed(&mut out, "Rack rows landed elsewhere, so read and write them there:", &relanded);
     listed(&mut out, "Clips landed elsewhere, so read and write them there:", &clips.relanded());
-    listed(&mut out, "Curve nodes landed elsewhere, so read and write them there:", &nodes.relanded());
+    listed(&mut out, "Curve nodes landed elsewhere, so read and write them there:", &inner.relanded());
     listed(&mut out, "Notes:", &played);
     listed(&mut out, "Preset pitch:", &sounds.pitch);
     listed(&mut out, DISPLACED, &displaced.into_iter().map(|(at, why)| format!("{at}: {why}")).collect::<Vec<_>>());
@@ -703,9 +704,10 @@ impl Lists {
         lists
     }
 
-    fn nodes(laid: &Json, kept: &Json) -> Lists {
+    fn inner(laid: &Json, kept: &Json) -> Lists {
         let owned = |list: &str, index: usize| vec![String::from(list), index.to_string()];
-        let tracks = (0..kept.get("tracks").and_then(Json::as_array).map_or(0, <[Json]>::len)).map(|track| owned("tracks", track));
+        let count = kept.get("tracks").and_then(Json::as_array).map_or(0, <[Json]>::len);
+        let tracks = (0..count).map(|track| owned("tracks", track));
         let owners = tracks.chain((0..SEND_COUNT).map(|send| owned("returns", send))).chain(std::iter::once(vec![String::from("master")]));
         let mut lists = Lists::default();
         for owner in owners {
@@ -735,6 +737,26 @@ impl Lists {
                 lists.extend([(list, landed)]);
             }
         }
+        for track in 0..count {
+            let at = vec![String::from("tracks"), track.to_string(), String::from(CLIPS)];
+            let held = path::locate(kept, &at).and_then(Json::as_array).unwrap_or(&[]);
+            for (index, clip) in path::locate(laid, &at).and_then(Json::as_array).unwrap_or(&[]).iter().enumerate().take(held.len()) {
+                let Some(notes) = held[index].get(NOTES).and_then(Json::as_array) else {
+                    continue;
+                };
+                let length = held[index].get("lengthBeats").and_then(Json::as_f64).unwrap_or(0.0) as f32;
+                let mut found = 0..;
+                let landed: Vec<Option<usize>> = clip.get(NOTES).and_then(Json::as_array).unwrap_or(&[]).iter().map(|note| sounding_note(note, length).then(|| found.next()).flatten()).collect();
+                if landed.iter().flatten().count() != notes.len() {
+                    continue;
+                }
+                let list = [&at[..], &[index.to_string(), String::from(NOTES)]].concat();
+                for note in (0..landed.len()).filter(|note| landed[*note].is_none()) {
+                    lists.gone.push(([&list[..], &[note.to_string()]].concat(), String::from("a note takes a whole pitch 0 to 127, startBeat 0 or more and lengthBeats above 0; the notes after it moved up one")));
+                }
+                lists.extend([(list, landed)]);
+            }
+        }
         lists
     }
 
@@ -758,7 +780,7 @@ impl Lists {
 
     fn relanded(&self) -> Vec<String> {
         let mut out = Vec::new();
-        for (list, landed) in &self.moved {
+        for (list, landed) in self.moved.iter().filter(|(list, _)| list.last().is_none_or(|key| key != NOTES)) {
             let (written, now): (Vec<String>, Vec<String>) = landed.iter().enumerate().filter_map(|(written, at)| at.filter(|at| *at != written).map(|at| (written.to_string(), at.to_string()))).unzip();
             if !written.is_empty() {
                 let clips = list.last().is_some_and(|key| key == CLIPS);
@@ -804,6 +826,12 @@ impl Lists {
         }
         Some(steps)
     }
+}
+
+fn sounding_note(note: &Json, length: f32) -> bool {
+    let float = |key: &str| note.get(key).and_then(Json::as_f64).map(|value| value as f32).filter(|value| value.is_finite());
+    let start = float("startBeat").unwrap_or(0.0);
+    note.get("pitch").and_then(Json::as_i64).is_some_and(|pitch| (0..=127).contains(&pitch)) && start >= 0.0 && float("lengthBeats").unwrap_or(length - start) > 0.0
 }
 
 fn node_tick(node: &Json, gain: bool) -> Option<i32> {

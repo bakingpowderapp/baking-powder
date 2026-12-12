@@ -4,6 +4,7 @@ use sdk::dsp::svf::{Biquad, BiquadCoeffs, StereoBiquad, bell, high_pass, high_pa
 use sdk::dsp::{self, DcCanonical, Greatest, Halfband, Ring, algebraic, algebraic_integral, db_to_gain, finite, follow, lp_coeff, one_pole_lp, settle, sine, smoothing, tanh_integral, triangle, wrap};
 use crate::params::freak::{Order, Squeeze, SubSlope};
 use crate::params::{self, BandStereo, Curve, DetectMode, DetectSlope, DetectStereo, FREAK_BANDS, FreakSlope, RippleShape};
+use crate::bound::{Pace, Peak, Rider};
 use crate::compressor::slope_of;
 use crate::lfo_shape::{begun, seconds};
 use crate::silence::Silence;
@@ -43,8 +44,6 @@ const HARD_CLIP_BIAS: f64 = 0.3;
 const RECT_BIAS: f64 = 0.3;
 const RECT_HALF_MAKEUP: f32 = 1.83;
 const RECT_FULL_MAKEUP: f32 = 2.30;
-const RECT_HALF_TOP: f64 = 1.0 / RECT_HALF_MAKEUP as f64;
-const RECT_FULL_TOP: f64 = 1.0 / RECT_FULL_MAKEUP as f64;
 const ADAA_EPS: f64 = 1e-5;
 const LAW_FLOOR: f32 = 1e-6;
 const FLAT_TAPS: [f32; 3] = [1.413_43, -0.520_85, 0.107_42];
@@ -67,6 +66,7 @@ const PEAK_EPS: f64 = 1e-10;
 const SILENCE_DB: f64 = -120.0;
 const EXPAND_FLOOR: f64 = 1e-10;
 const LEVEL_FLOOR_DB: f64 = -96.0;
+const REACH_MARGIN_SECONDS: f64 = 0.020;
 
 fn allpass_chain(x: f32, coefficients: &[f32; SHIFT_SECTIONS], states: &mut [(f32, f32); SHIFT_SECTIONS]) -> f32 {
     coefficients.iter().zip(states).fold(x, |u, (c, (u1, v1))| {
@@ -228,22 +228,21 @@ fn hard_clip_integral(x: f64, b: f64) -> f64 {
 }
 
 fn half_rect(x: f64, b: f64) -> f64 {
-    (x + b).clamp(0.0, RECT_HALF_TOP) - b.clamp(0.0, RECT_HALF_TOP)
+    (x + b).max(0.0) - b.max(0.0)
 }
 
 fn half_rect_integral(x: f64, b: f64) -> f64 {
     let u = (x + b).max(0.0);
-    (if u <= RECT_HALF_TOP { 0.5 * u * u } else { RECT_HALF_TOP * u - 0.5 * RECT_HALF_TOP * RECT_HALF_TOP }) - b.clamp(0.0, RECT_HALF_TOP) * x
+    0.5 * u * u - b.max(0.0) * x
 }
 
 fn full_rect(x: f64, b: f64) -> f64 {
-    (x + b).abs().min(RECT_FULL_TOP) - b.abs().min(RECT_FULL_TOP)
+    (x + b).abs() - b.abs()
 }
 
 fn full_rect_integral(x: f64, b: f64) -> f64 {
     let u = x + b;
-    let a = u.abs();
-    (if a <= RECT_FULL_TOP { 0.5 * u * a } else { (RECT_FULL_TOP * a - 0.5 * RECT_FULL_TOP * RECT_FULL_TOP).copysign(u) }) - b.abs().min(RECT_FULL_TOP) * x
+    0.5 * u * u.abs() - b.abs() * x
 }
 
 fn crush(x: f32, drive: f32) -> f32 {
@@ -431,7 +430,7 @@ impl Band {
             Curve::FullRect => f64::from(RECT_FULL_MAKEUP) * full_rect(x, bias * RECT_BIAS),
             Curve::Crush => f64::from(crush(u, drive)),
             Curve::Decimate => x.clamp(-1.0, 1.0),
-            Curve::Limit => (x / f64::from((self.env[c] * drive).max(1.0))).clamp(-1.0, 1.0),
+            Curve::Limit => x / f64::from((self.env[c] * drive).max(1.0)),
             Curve::Phase => {
                 let (i, j) = self.shift[c].rest(s.pre[c], s);
                 f64::from(self.shift[c].turn(i, j, drive, s.lean(c), s))
@@ -573,7 +572,7 @@ impl Band {
             Curve::Crush | Curve::Decimate | Curve::Limit => {
                 let raw = match curve {
                     Curve::Crush => std::array::from_fn(|c| crush(fed[c] * drive[c], drive[c])),
-                    Curve::Limit => std::array::from_fn(|c| (fed[c] * drive[c] / (self.env[c] * drive[c]).max(1.0)).clamp(-1.0, 1.0)),
+                    Curve::Limit => std::array::from_fn(|c| fed[c] * drive[c] / (self.env[c] * drive[c]).max(1.0)),
                     _ => {
                         if self.decimate(s.decimate_inc) {
                             self.held = std::array::from_fn(|c| (fed[c] * drive[c]).clamp(-1.0, 1.0));
@@ -1351,6 +1350,9 @@ pub struct Freak {
     ceiling_env: f64,
     strips: [[f32; 2]; BANDS],
     silence: Silence,
+    pace: Pace,
+    peak: Peak,
+    guard: Rider,
 }
 
 impl Freak {
@@ -1369,6 +1371,12 @@ impl Freak {
             line.clear();
         }
         (self.tickle, self.ceiling_follow, self.ceiling_env) = (DENORMAL, 0.0, 0.0);
+        self.peak.clear();
+        self.guard = Rider::OPEN;
+    }
+
+    fn margin(sample_rate: f64) -> usize {
+        (REACH_MARGIN_SECONDS * sample_rate).ceil() as usize
     }
 }
 
@@ -1410,6 +1418,9 @@ impl Unit for Freak {
             ceiling_env: 0.0,
             strips: [[0.0; 2]; BANDS],
             silence: Silence::default(),
+            pace: Pace::at(sample_rate),
+            peak: Peak::new(room + Freak::margin(sample_rate)),
+            guard: Rider::OPEN,
         }
     }
 
@@ -1432,6 +1443,9 @@ impl Unit for Freak {
         let sr = self.sample_rate;
         let count = params.count();
         let delay = params.latency(sr) + 1;
+        let reach = delay + Freak::margin(sr);
+        let pace = self.pace;
+        let mut guard = self.guard;
         let engaged = params.engaged();
         let oversample = params.oversample;
         let stereo = params.bands.each_ref().map(|band| band.stereo);
@@ -1532,6 +1546,7 @@ impl Unit for Freak {
             bias_phase = wrap(bias_phase + f64::from(level.bias_lfo_rate) / sr);
             tickle = -tickle;
             let x = [l[i], r[i]];
+            let cap = pace.ceiling(self.peak.hear(x[0].abs().max(x[1].abs()), reach, &pace));
             let mut plain = [0.0f32; 2];
             for (line, (slot, x)) in self.line.iter_mut().zip(plain.iter_mut().zip(x)) {
                 line.push(x);
@@ -1617,8 +1632,7 @@ impl Unit for Freak {
                 let m = plain_fade as f32 / plain_len as f32;
                 [plain[0] + m * (out[0] - plain[0]), plain[1] + m * (out[1] - plain[1])]
             };
-            l[i] = out[0];
-            r[i] = out[1];
+            [l[i], r[i]] = guard.held_pair(out, cap, &pace);
         }
         if sub_flat && n > 0 {
             self.crossover.replay_sub();
@@ -1631,6 +1645,7 @@ impl Unit for Freak {
         self.cuts = Some(cuts);
         self.plain_fade = Some(plain_fade);
         self.tickle = tickle;
+        self.guard = guard;
         self.bias_phase = Some(bias_phase);
         self.ceiling_follow = if params.ceiling && following { envelopes.follow } else { 0.0 };
         self.ceiling_env = if params.ceiling && !following && releasing { envelopes.held } else { 0.0 };

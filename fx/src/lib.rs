@@ -1,4 +1,5 @@
 mod band_pass;
+mod bound;
 mod chorus;
 mod compressor;
 mod delay;

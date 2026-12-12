@@ -1,30 +1,26 @@
 use super::*;
 use crate::project::held;
 
-const JOIN_EPSILON: f64 = 1e-3;
 const LEAD_STEPS: f64 = 256.0;
 const LEAD_BLOCKS: usize = 4;
 
-fn joining<'a>(notes: &'a [SongNote], note: &SongNote) -> Option<&'a SongNote> {
-    let from = notes.partition_point(|other| other.start < note.end - JOIN_EPSILON);
-    notes[from..].iter().take_while(|other| other.start <= note.end + JOIN_EPSILON).find(|other| other.articulation.join != Join::Play)
+fn tied_at(notes: &[SongNote], beat: f64) -> bool {
+    let from = notes.partition_point(|note| note.start < beat);
+    notes[from..].iter().take_while(|note| note.start == beat).any(|note| note.articulation.join != Join::Play)
 }
 
-fn ends_at(notes: &[SongNote], note: &SongNote) -> f64 {
-    joining(notes, note).map_or(note.end, |other| other.start)
-}
-
-fn under(notes: &[SongNote], cursor: usize, beat: f64) -> impl Iterator<Item = (SongNote, f64)> + '_ {
-    notes[..cursor].iter().map(|note| (note, ends_at(notes, note))).filter(move |&(note, end)| end > beat || joining(notes, note).is_some_and(|next| next.start >= beat)).map(|(note, end)| (SongNote { articulation: Articulation { join: Join::Play, ..note.articulation }, ..*note }, end))
+fn under(notes: &[SongNote], cursor: usize, beat: f64) -> impl Iterator<Item = SongNote> + '_ {
+    let tied = tied_at(notes, beat);
+    notes[..cursor].iter().filter(move |note| note.end > beat || (tied && note.end == beat)).map(|note| SongNote { articulation: Articulation { join: Join::Play, ..note.articulation }, ..*note })
 }
 
 fn chords(notes: &[SongNote], before: f64) -> impl Iterator<Item = (f64, f64)> + '_ {
     let mut held = notes.iter().take_while(move |note| note.start < before).peekable();
     std::iter::from_fn(move || {
         let first = held.next()?;
-        let mut reach = ends_at(notes, first);
+        let mut reach = first.end;
         while let Some(note) = held.next_if(|note| note.start < reach) {
-            reach = reach.max(ends_at(notes, note));
+            reach = reach.max(note.end);
         }
         Some((first.start, reach))
     })
@@ -86,12 +82,12 @@ impl Renderer {
         for (track, notes) in self.song.iter().enumerate() {
             let cursor = self.cursors.get(track).copied().unwrap_or(0);
             let began = line.frame_of(held(&notes[..cursor]).start);
-            for (note, end) in under(notes, cursor, position) {
+            for note in under(notes, cursor, position) {
                 if self.active.len() == self.active.capacity() || self.active.iter().any(|active| active.track == track && active.pitch == note.pitch) {
                     continue;
                 }
                 each_struck(&self.table, self.count, track, now, note.velocity, |runner, stream, velocity| runner.note_on(note.pitch, velocity, note.articulation, stream, began));
-                self.active.push(Active { track, pitch: note.pitch, end });
+                self.active.push(Active { track, pitch: note.pitch, end: note.end });
             }
         }
     }
@@ -124,7 +120,7 @@ impl Renderer {
             *slot = cursor;
         }
         let began = line.frame_of(held(&notes[..cursor]).start);
-        for (note, end) in under(notes, cursor, beat) {
+        for note in under(notes, cursor, beat) {
             if self.active.len() == self.active.capacity() || self.active.iter().any(|active| active.track == track && active.pitch == note.pitch) {
                 continue;
             }
@@ -133,7 +129,7 @@ impl Renderer {
             } else {
                 each_struck(&self.table, self.count, track, now, note.velocity, |runner, stream, velocity| runner.cue_on(note.pitch, velocity, note.articulation, from, stream));
             }
-            self.active.push(Active { track, pitch: note.pitch, end });
+            self.active.push(Active { track, pitch: note.pitch, end: note.end });
         }
     }
 
@@ -157,10 +153,10 @@ impl Renderer {
         let mut index = 0;
         while index < self.active.len() {
             let active = self.active[index];
-            let kept = self.song.get(active.track).and_then(|notes| notes.iter().map(|note| (note, ends_at(notes, note))).find(|(note, end)| note.pitch == active.pitch && note.start < position && *end > position));
+            let kept = self.song.get(active.track).and_then(|notes| notes.iter().find(|note| note.pitch == active.pitch && note.start < position && note.end > position));
             match kept {
-                Some((_, end)) => {
-                    self.active[index].end = end;
+                Some(note) => {
+                    self.active[index].end = note.end;
                     index += 1;
                 }
                 None => {
@@ -233,12 +229,12 @@ impl Renderer {
         if let Some(last) = cursor.checked_sub(1) {
             let restart = if lead.each_note { notes[last].start } else { chords(notes, from).last().map_or(from, |(start, _)| start) };
             let began = line.frame_of(restart);
-            for (note, end) in notes[..cursor].iter().map(|note| (note, ends_at(notes, note))).filter(|(_, end)| *end > from) {
+            for note in notes[..cursor].iter().filter(|note| note.end > from) {
                 if active.len() == active.capacity() || active.iter().any(|active| active.track == track && active.pitch == note.pitch) {
                     continue;
                 }
                 each_struck(table, count, track, start, note.velocity, |runner, stream, velocity| runner.note_on(note.pitch, velocity, note.articulation, stream, began));
-                active.push(Active { track, pitch: note.pitch, end });
+                active.push(Active { track, pitch: note.pitch, end: note.end });
             }
         }
         let mut at = start;
@@ -257,17 +253,16 @@ impl Renderer {
             }
             while let Some(note) = notes.get(cursor).filter(|note| inside(note.start)) {
                 cursor += 1;
-                let end = ends_at(notes, note);
-                let lasts = !inside(end);
+                let lasts = !inside(note.end);
                 if lasts && active.len() == active.capacity() {
                     continue;
                 }
                 let on = frame_of(note.start);
                 each_struck(table, count, track, at, note.velocity, |runner, stream, velocity| runner.cue_on(note.pitch, velocity, note.articulation, on, stream));
                 if lasts {
-                    active.push(Active { track, pitch: note.pitch, end });
+                    active.push(Active { track, pitch: note.pitch, end: note.end });
                 } else {
-                    let off = frame_of(end);
+                    let off = frame_of(note.end);
                     each_midi(table, count, track, at, |runner, stream| runner.cue_off(note.pitch, off, stream));
                 }
             }
@@ -388,17 +383,16 @@ impl Renderer {
             };
             while let Some(note) = notes.get(*cursor).filter(|note| inside(track, note.start)) {
                 *cursor += 1;
-                let end = ends_at(notes, note);
-                let held = !inside(track, end);
+                let held = !inside(track, note.end);
                 if held && self.active.len() == self.active.capacity() {
                     continue;
                 }
                 let on = frame_of(note.start);
                 each_struck(&self.table, self.count, track, now, note.velocity, |runner, stream, velocity| runner.cue_on(note.pitch, velocity, note.articulation, on, stream));
                 if held {
-                    self.active.push(Active { track, pitch: note.pitch, end });
+                    self.active.push(Active { track, pitch: note.pitch, end: note.end });
                 } else {
-                    let off = frame_of(end);
+                    let off = frame_of(note.end);
                     each_midi(&self.table, self.count, track, now, |runner, stream| runner.cue_off(note.pitch, off, stream));
                 }
             }

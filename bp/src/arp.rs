@@ -981,7 +981,8 @@ impl Runner {
                 self.play(*cue, sink);
             }
         } else {
-            let mut taken = [false; CUES];
+            let brief = self.brief(due);
+            let mut taken = brief;
             let (pairs, paired) = self.pair_due(due, &mut taken);
             for (cue, _) in due.iter().zip(taken).filter(|(cue, taken)| !taken && matches!(cue, Cue::Off { .. })) {
                 sink.at(cue.at());
@@ -1004,9 +1005,33 @@ impl Runner {
                 sink.at(cue.at());
                 self.play(*cue, sink);
             }
+            for (index, cue) in due.iter().enumerate().filter(|(index, _)| brief[*index]) {
+                if !due[index + 1..].iter().any(|later| matches!(later, Cue::On { .. }) && later.midi() == cue.midi()) {
+                    sink.at(cue.at());
+                    self.play(*cue, sink);
+                }
+            }
         }
         self.expect(None);
         sink.at(now);
+    }
+
+    fn brief(&self, due: &[Cue]) -> [bool; CUES] {
+        let mut brief = [false; CUES];
+        let (mut ended, mut struck) = (0u128, 0u128);
+        for (cue, brief) in due.iter().zip(&mut brief) {
+            let midi = cue.midi();
+            let sounding = self.passes(midi) || self.entered[usize::from(midi)] != UNENTERED;
+            match cue {
+                Cue::On { .. } => struck |= key(midi),
+                Cue::Off { .. } if sounding && ended & key(midi) == 0 => ended |= key(midi),
+                Cue::Off { .. } => {
+                    *brief = struck & key(midi) != 0;
+                    struck &= !key(midi);
+                }
+            }
+        }
+        brief
     }
 
     fn pair_due(&self, due: &[Cue], taken: &mut [bool; CUES]) -> ([(usize, usize); CUES], usize) {
@@ -1014,7 +1039,7 @@ impl Runner {
         let (mut offs_len, mut ons_len) = (0, 0);
         for (index, cue) in due.iter().enumerate() {
             match cue {
-                Cue::Off { midi, .. } if self.passes(*midi) != self.leaving => {}
+                Cue::Off { midi, .. } if taken[index] || self.passes(*midi) != self.leaving => {}
                 Cue::Off { .. } => {
                     offs[offs_len] = index;
                     offs_len += 1;

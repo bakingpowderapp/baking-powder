@@ -1,5 +1,5 @@
 use super::*;
-use crate::project::{Automation, Curve, Return, beats};
+use crate::project::{Automation, Curve, Return, beats, settle_chains};
 use std::collections::BTreeMap;
 use std::sync::mpsc::{Sender, TryRecvError, channel};
 
@@ -266,6 +266,7 @@ fn settle_last(rack: &mut [Row]) -> Option<&'static str> {
 
 fn cut(ret: &mut Return, keep: usize) {
     ret.rack.truncate(keep);
+    settle_chains(&mut ret.rack);
     if let Some(band) = settle_last(&mut ret.rack) {
         let last = keep - 1;
         remove_levels(&mut ret.automation, |aim| reversing(aim, last, band));
@@ -280,6 +281,7 @@ fn unvolumed(ret: &Return) -> Return {
 
 fn trim(track: &mut Track, keep: usize) {
     track.rack.truncate(keep);
+    settle_chains(&mut track.rack);
     if let Some(band) = settle_last(&mut track.rack) {
         let last = keep - 1;
         remove_levels(&mut track.automation, |aim| reversing(aim, last, band));

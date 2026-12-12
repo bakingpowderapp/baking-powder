@@ -6,7 +6,7 @@ use crate::wav::Wav;
 use std::sync::atomic::AtomicUsize;
 use fx::Params;
 use crate::mcp::{self, Host, Shelf};
-use crate::project::{BEATS_PER_BAR, LEAST_BPM, MOST_BPM, Row, SEND_COUNT};
+use crate::project::{BEATS_PER_BAR, CHAINS, LEAST_BPM, MOST_BPM, Row, SEND_COUNT};
 use std::cmp::Reverse;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
@@ -1579,7 +1579,9 @@ impl Host for App {
     }
 
     fn fresh_row(&self, kind: &str) -> Option<Row> {
-        fx::Kind::from_name(kind).map(|kind| self.fresh_effect(kind))
+        let mut row = fx::Kind::from_name(kind).and_then(|kind| self.fresh_effect(kind).first().copied())?;
+        row.set_chains([0; CHAINS]);
+        Some(row)
     }
 
     fn bounce_join(&self, parts: &[Clip], span: (i32, i32), bpm: f64, bounces: &mut mcp::Bounces) -> Result<File, String> {

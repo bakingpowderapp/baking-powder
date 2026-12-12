@@ -75,6 +75,7 @@ impl Row {
     }
 }
 
+const CHAIN: &str = "chain";
 const MOTION: &str = "motion";
 const MOTION_MODES: [&str; 3] = ["chorus", "flanger", "phaser"];
 const MOTION_BANDS: usize = 4;
@@ -286,13 +287,17 @@ fn columns_from_json(json: Option<&Json>) -> [PaletteColumn; 7] {
 impl Preset {
     pub fn to_json(&self) -> Json {
         match self {
-            Preset::Row(row, lfos) => {
+            Preset::Row(row, chain, lfos) => {
+                let rows: Vec<Row> = std::iter::once(row).chain(chain).copied().collect();
                 let mut json = row.renumbered(|_| None).to_json();
-                let spelled: Vec<Json> = lfos.iter().filter_map(|lfo| lfo_to_json(lfo, &|at| (at == 0).then_some(*row))).collect();
-                if let Json::Object(fields) = &mut json
-                    && !spelled.is_empty()
-                {
-                    fields.push((String::from("lfos"), Json::Array(spelled)));
+                let spelled: Vec<Json> = lfos.iter().filter_map(|lfo| lfo_to_json(lfo, &|at| rows.get(at).copied())).collect();
+                if let Json::Object(fields) = &mut json {
+                    if !chain.is_empty() {
+                        fields.push((String::from(CHAIN), rows_to_json(&chain.iter().map(|row| row.renumbered(|_| None)).collect::<Vec<Row>>())));
+                    }
+                    if !spelled.is_empty() {
+                        fields.push((String::from("lfos"), Json::Array(spelled)));
+                    }
                 }
                 json
             }
@@ -321,7 +326,18 @@ impl Preset {
                 Some(Preset::Rack(Sound { rack, lfos }))
             }
             "chords" => Some(Preset::Chords(columns_from_json(json.get("palette")))),
-            _ => Row::from_json(json).map(|row| Preset::Row(row, rowed_lfos(json.get("lfos"), &|at| (at == 0).then_some((0, row))))),
+            _ => Row::from_json(json).map(|row| {
+                let (chain, landed) = if row.parallel().is_some() { rows_from_json(json.get(CHAIN)) } else { (Vec::new(), Vec::new()) };
+                let mut rows: Vec<Row> = std::iter::once(row).chain(chain).collect();
+                settle_chains(&mut rows);
+                rows.truncate(group(&rows, 0).end);
+                let at = |at: usize| match at.checked_sub(1) {
+                    None => Some((0, rows[0])),
+                    Some(entry) => landing(&landed, &rows[1..], entry).map(|(row, kept)| (row + 1, kept)),
+                };
+                let lfos = rowed_lfos(json.get("lfos"), &at);
+                Preset::Row(rows[0], rows[1..].to_vec(), lfos)
+            }),
         }
     }
 }

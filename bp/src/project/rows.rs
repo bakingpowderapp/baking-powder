@@ -1,4 +1,4 @@
-use super::{Aim, Automation, LaneLfo, PaletteColumn, Project, RACK_ROWS, Track, moved_lfos, room, taken};
+use super::{Aim, Automation, LaneLfo, PaletteColumn, Project, RACK_ROWS, Track, group, moved_lfos, room, settle_chains, taken, tops};
 use crate::arp::{Arp, MidiRow, Ties};
 use coresynth::Params;
 use fx::Slot;
@@ -350,7 +350,11 @@ fn held(cores: Cores, rows: &[Row]) -> impl Iterator<Item = Row> + '_ {
 }
 
 fn settled(cores: Cores, rows: &[Row]) -> Vec<Row> {
-    held(cores, rows).take(RACK_ROWS).collect()
+    let mut rows = rows.to_vec();
+    settle_chains(&mut rows);
+    let mut rack: Vec<Row> = held(cores, &rows).take(RACK_ROWS).collect();
+    settle_chains(&mut rack);
+    rack
 }
 
 pub fn wanted(cores: Cores, rows: &[Row]) -> usize {
@@ -423,6 +427,7 @@ pub fn settled_rack(cores: Cores, rows: Vec<Row>) -> Vec<Row> {
             rack.truncate(RACK_ROWS - 1);
             rack.insert(1, Row::Core(Layer::DEFAULT));
         }
+        settle_chains(&mut rack);
     }
     rack
 }
@@ -452,16 +457,20 @@ pub fn settled_index(cores: Cores, rows: &[Row], index: usize) -> Option<usize> 
     Some(at + usize::from(coreless && at >= 1))
 }
 
-pub fn pour(rack: &mut Vec<Row>, strip_cores: bool, rows: Vec<Row>) -> Vec<Option<usize>> {
-    rows.into_iter()
-        .map(|row| {
-            if (strip_cores && row.takes_notes()) || row.times() > room(rack) || (row.is_bus() && split(rack).is_some()) {
-                return None;
-            }
-            rack.push(row);
-            Some(rack.len() - 1)
-        })
-        .collect()
+pub fn pour(rack: &mut Vec<Row>, strip_cores: bool, mut rows: Vec<Row>) -> Vec<Option<usize>> {
+    settle_chains(&mut rows);
+    let mut landed = vec![None; rows.len()];
+    for top in tops(&rows) {
+        let (row, held) = (rows[top], group(&rows, top));
+        if (strip_cores && row.takes_notes()) || taken(&rows[held.clone()]) > room(rack) || (row.is_bus() && split(rack).is_some()) {
+            continue;
+        }
+        for at in held {
+            landed[at] = Some(rack.len());
+            rack.push(rows[at]);
+        }
+    }
+    landed
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -482,7 +491,7 @@ impl Sound {
 
 #[derive(Clone, PartialEq, Debug)]
 pub enum Preset {
-    Row(Row, Vec<LaneLfo>),
+    Row(Row, Vec<Row>, Vec<LaneLfo>),
     Rack(Sound),
     Chords([PaletteColumn; 7]),
 }
@@ -572,18 +581,6 @@ impl Project {
             Host::Send(send) => &mut self.sends[send].rack,
             Host::Master => &mut self.master.rack,
         }
-    }
-
-    pub fn move_row(&mut self, host: Host, from: usize, to: usize) {
-        let rack = self.rack_mut(host);
-        let row = rack.remove(from);
-        rack.insert(to, row);
-        self.automation_mut(host).move_rows(|row| Some(moved_index(row, from, to)));
-    }
-
-    pub fn remove_row(&mut self, host: Host, index: usize) {
-        self.rack_mut(host).remove(index);
-        self.automation_mut(host).move_rows(|row| removed_index(row, index));
     }
 
     pub fn tidy_rack(&mut self, host: Host) {

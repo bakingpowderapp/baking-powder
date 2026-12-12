@@ -410,7 +410,8 @@ impl App {
 
     pub(super) fn send_short(&self, send: usize, row: usize) -> usize {
         let host = self.host();
-        let landing = if Host::Send(send) == host { 0 } else { self.project.rack(host).get(row).map_or(1, Row::times) };
+        let rack = self.project.rack(host);
+        let landing = if Host::Send(send) == host { 0 } else if row < rack.len() { taken(&rack[group(rack, row)]) } else { 1 };
         landing.saturating_sub(room(&self.project.sends[send].rack))
     }
 

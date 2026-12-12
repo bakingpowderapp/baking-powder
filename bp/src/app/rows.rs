@@ -57,10 +57,10 @@ impl App {
         let host = self.host();
         let allowed = self.project.cores(host);
         let inserted = match action {
-            Action::Insert(Pick::Midi) if allowed != Cores::Refused => Some(Row::Midi(arp::MidiRow::DEFAULT)),
-            Action::Insert(Pick::Core) if allowed != Cores::Refused => Some(Row::Core(Layer::DEFAULT)),
-            Action::Insert(Pick::Effect(kind)) => Some(self.fresh_effect(kind)),
-            _ => None,
+            Action::Insert(Pick::Midi) if allowed != Cores::Refused => vec![Row::Midi(arp::MidiRow::DEFAULT)],
+            Action::Insert(Pick::Core) if allowed != Cores::Refused => vec![Row::Core(Layer::DEFAULT)],
+            Action::Insert(Pick::Effect(kind)) => self.fresh_effect(kind),
+            _ => Vec::new(),
         };
         let rack = self.project.rack_mut(host);
         let cores = rack.iter().filter(|row| row.is_core()).count();
@@ -73,10 +73,10 @@ impl App {
                 self.regain_strip(held);
             }
             Action::Insert(pick) => {
-                let Some(row) = inserted else {
+                if inserted.is_empty() {
                     return;
-                };
-                let Some(at) = self.land_rows(vec![row]).first().copied() else {
+                }
+                let Some(at) = self.land_rows(inserted).first().copied() else {
                     return;
                 };
                 let at = if pick == Pick::Midi { self.lead_bus(at) } else { at };
@@ -87,38 +87,27 @@ impl App {
                 if from.min(to) == 0 && rack[0].is_midi() {
                     return;
                 }
-                self.project.move_row(host, from, to);
-                self.open = self.open.map(|open| moved_index(open, from, to));
-                self.rack.moved_row(from, to);
-                self.lfo_face.close();
-                self.lfo_strip = None;
-                if let Some(armed) = &mut self.armed {
-                    armed.aim.remap(&|row| Some(moved_index(row, from, to)));
-                }
-                if let Some(track) = host.track() {
-                    let generator = self.generator_mut(track);
-                    if let Some(solo) = &mut generator.core {
-                        solo.row = moved_index(solo.row, from, to);
-                    }
-                }
+                let moved = self.project.move_row(host, from, to);
+                self.rows_moved(host, &moved);
             }
             Action::Remove(index) => {
                 if (rack[index].is_core() && cores <= 1 && allowed == Cores::Required) || (index == 0 && rack[index].is_midi()) {
                     return;
                 }
                 let removed_core = rack[index].is_core();
-                self.project.remove_row(host, index);
+                let moved = self.project.remove_row(host, index);
                 self.project.tidy_rack(host);
                 if removed_core && let Some(track) = host.track() {
                     self.project.tracks[track].forget_sound();
                 }
-                self.row_removed(host, index);
+                self.rows_removed(host, &moved);
             }
             Action::RemovePicked => {
                 self.delete_picked_rows();
             }
             Action::Land(slot) => {
-                let (row, last) = (rack[slot], rack.len() - 1);
+                let held = group(rack, slot);
+                let (rows, last) = (rack[held.clone()].to_vec(), tops(rack).last().copied().unwrap_or(slot));
                 let Hover::Button(Button::Send(target)) = self.hover else {
                     return;
                 };
@@ -132,14 +121,14 @@ impl App {
                     }
                     return;
                 }
-                let copied = self.copied_row(host, slot).filter(|_| !self.project.lock);
+                let copied: Vec<Copied> = if self.project.lock { Vec::new() } else { held.filter_map(|row| self.copied_row(host, row)).collect() };
                 self.rack_action(Action::Remove(slot));
                 let landed = Host::Send(send);
                 let at = self.project.rack(landed).len();
                 self.project.automation_mut(landed).keep_rows(at);
-                self.project.rack_mut(landed).push(row);
-                if let Some(copied) = copied {
-                    self.carry_lanes(landed, at, &copied);
+                self.project.rack_mut(landed).extend(rows);
+                for (offset, copied) in copied.iter().enumerate() {
+                    self.carry_lanes(landed, at + offset, copied);
                 }
             }
             Action::Mix(row) => {
@@ -179,33 +168,45 @@ impl App {
     }
 
     fn row_removed(&mut self, host: Host, index: usize) {
-        self.open = match self.open {
-            Some(open) if open > index => Some(open - 1),
-            Some(open) if open == index => None,
-            open => open,
-        };
-        self.rack.removed_row(index);
+        let moved: Vec<Option<usize>> = (0..RACK_ROWS).map(|row| removed_index(row, index)).collect();
+        self.rows_removed(host, &moved);
+    }
+
+    fn rows_removed(&mut self, host: Host, moved: &[Option<usize>]) {
+        self.rows_moved(host, moved);
         self.face.close();
+        self.picture.reset();
+    }
+
+    pub(super) fn shed(&mut self, host: Host, row: usize, was: Option<[usize; CHAINS]>) {
+        let (Some(gone), Some(was)) = (self.picture.take_gone(), was) else {
+            return;
+        };
+        let moved = self.project.shed_bands(host, row, was, gone);
+        if moved.iter().enumerate().any(|(row, to)| *to != Some(row)) {
+            self.rows_moved(host, &moved);
+        }
+    }
+
+    pub(super) fn rows_moved(&mut self, host: Host, moved: &[Option<usize>]) {
+        let to = |row: usize| moved.get(row).copied().flatten();
+        self.open = self.open.and_then(to);
+        self.rack.remap(to);
         self.lfo_face.close();
         self.lfo_strip = None;
-        self.picture.reset();
         if let Some(armed) = &mut self.armed
-            && !armed.aim.remap(&|row| removed_index(row, index))
+            && !armed.aim.remap(&to)
         {
             self.armed = None;
         }
         if let Some(track) = host.track() {
             let generator = self.generator_mut(track);
-            generator.core = match generator.core {
-                Some(solo) if solo.row == index => None,
-                Some(solo) if solo.row > index => Some(CoreSolo { row: solo.row - 1, ..solo }),
-                core => core,
-            };
+            generator.core = generator.core.and_then(|solo| to(solo.row).map(|row| CoreSolo { row, ..solo }));
         }
     }
 
     pub(super) fn offer(&self) -> Offer {
-        Offer { cores: self.project.cores(self.host()), paste: matches!(self.clipboard, Clipboard::Rows { .. }) }
+        Offer { cores: self.project.cores(self.host()), paste: matches!(self.clipboard, Clipboard::Rows { .. }), chained: false }
     }
 
     pub(super) fn picked_rows(&self) -> Vec<Copied> {
@@ -213,7 +214,11 @@ impl App {
             return Vec::new();
         }
         let host = self.host();
-        self.rack.picked().into_iter().filter_map(|index| self.copied_row(host, index)).collect()
+        let rack = self.project.rack(host);
+        let mut rows: Vec<usize> = self.rack.picked().into_iter().filter(|&row| row < rack.len()).flat_map(|row| group(rack, row)).collect();
+        rows.sort_unstable();
+        rows.dedup();
+        rows.into_iter().filter_map(|index| self.copied_row(host, index)).collect()
     }
 
     fn copied_row(&self, host: Host, index: usize) -> Option<Copied> {
@@ -247,19 +252,16 @@ impl App {
         }
         let rows_before = self.project.rack(host).len();
         self.project.automation_mut(host).keep_rows(rows_before);
-        let rack = self.project.rack_mut(host);
         if lone {
-            rack.push(Row::Bus(Bus::DEFAULT));
+            self.project.rack_mut(host).push(Row::Bus(Bus::DEFAULT));
         }
-        let first = rack.len();
-        rack.extend(rows.into_iter().map(Row::unseeded));
-        let (count, at) = (rack.len() - first, split(rack).filter(|_| bus == 0).unwrap_or(first));
-        for moved in 0..count {
-            if at != first {
-                self.rack_action(Action::Move(first + moved, at + moved));
-            }
+        let rack = self.project.rack(host);
+        let at = split(rack).filter(|_| bus == 0).unwrap_or(rack.len());
+        let (moved, landed) = self.project.insert_rows(host, at, rows.into_iter().map(Row::unseeded).collect());
+        if moved.iter().enumerate().any(|(row, to)| *to != Some(row)) {
+            self.rows_moved(host, &moved);
         }
-        (at..at + count).collect()
+        landed.collect()
     }
 
     fn lone(&self) -> bool {
@@ -308,7 +310,7 @@ impl App {
             pasted.iter_mut().for_each(|row| *row = moved_index(*row, from, to));
         }
         let picked: Vec<usize> = master.into_iter().chain(pasted).collect();
-        let Some(&last) = picked.last() else {
+        let Some(last) = picked.last().map(|&last| top_of(self.project.rack(host), last)) else {
             return false;
         };
         self.pick_rows(picked);

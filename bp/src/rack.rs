@@ -1,11 +1,10 @@
 use crate::arp::MidiRow;
-use crate::project::moved_index;
 use sdk::draw::{DrawList, Rect, Tone};
 use sdk::face::{self, CELL, FRAME, PITCH};
 use fx::Kind;
 use crate::grid;
 use sdk::keyboard::Key;
-use crate::project::{BUSES, Cores, RACK_ROWS, Row, level, set_level, shown as window, split, taken};
+use crate::project::{BUSES, Cores, RACK_ROWS, Row, band_rows, level, set_level, shown as window, split, taken, top_of, tops};
 
 pub const H: i32 = face::H;
 pub const SHOWN: usize = face::ROWS as usize;
@@ -54,6 +53,7 @@ pub enum Pick {
 pub struct Offer {
     pub cores: Cores,
     pub paste: bool,
+    pub chained: bool,
 }
 
 impl Offer {
@@ -64,8 +64,8 @@ impl Offer {
     fn lists(self, pick: Pick) -> bool {
         match pick {
             Pick::Paste => self.paste,
-            Pick::Midi | Pick::Core => self.cores != Cores::Refused,
-            Pick::Effect(_) => true,
+            Pick::Midi | Pick::Core => self.cores != Cores::Refused && !self.chained,
+            Pick::Effect(kind) => !self.chained || kind != Kind::Parallel,
         }
     }
 
@@ -127,6 +127,12 @@ struct Marquee {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Listing {
+    Rack,
+    Band(usize, usize),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Action {
     Open(usize),
     Mix(usize),
@@ -172,8 +178,8 @@ pub struct Rack {
     wheel: i32,
     bus: usize,
     lead: usize,
-    base: usize,
-    count: usize,
+    listing: Listing,
+    listed: Vec<usize>,
     room: bool,
     cores: usize,
 }
@@ -197,11 +203,23 @@ fn touching(a: Rect, b: Rect) -> bool {
 
 impl Rack {
     pub fn new(w: i32) -> Rack {
-        Rack { w, hover: Hit::Nothing, mix: None, level: None, grip: None, marquee: None, panel: None, picked: Vec::new(), scroll: 0, wheel: 0, bus: 0, lead: 0, base: 0, count: 0, room: true, cores: 0 }
+        Rack { w, hover: Hit::Nothing, mix: None, level: None, grip: None, marquee: None, panel: None, picked: Vec::new(), scroll: 0, wheel: 0, bus: 0, lead: 0, listing: Listing::Rack, listed: Vec::new(), room: true, cores: 0 }
     }
 
     pub fn close(&mut self) {
-        *self = Rack { scroll: self.scroll, bus: self.bus, ..Rack::new(self.w) };
+        *self = Rack { scroll: self.scroll, bus: self.bus, listing: self.listing, ..Rack::new(self.w) };
+    }
+
+    pub fn list(&mut self, listing: Listing) {
+        self.listing = listing;
+    }
+
+    fn racked(&self) -> bool {
+        self.listing == Listing::Rack
+    }
+
+    fn lists(&self, rows: &[Row], row: usize) -> usize {
+        if self.racked() { top_of(rows, row) } else { row }
     }
 
     pub fn rewind(&mut self) {
@@ -215,10 +233,15 @@ impl Rack {
     }
 
     fn frame(&mut self, rows: &[Row]) {
-        let tabbed = fixed(rows, MASTER);
-        let listed = if tabbed { window(rows, self.bus) } else { 0..rows.len() };
+        let tabbed = self.racked() && fixed(rows, MASTER);
+        self.listed = match self.listing {
+            Listing::Rack => {
+                let window = if tabbed { window(rows, self.bus) } else { 0..rows.len() };
+                tops(rows).into_iter().filter(|row| window.contains(row)).collect()
+            }
+            Listing::Band(head, band) => band_rows(rows, head).get(band).cloned().map_or_else(Vec::new, |band| band.collect()),
+        };
         self.lead = if tabbed { HEAD } else { 0 };
-        (self.base, self.count) = (listed.start, listed.len());
         self.room = taken(rows) < RACK_ROWS;
         self.cores = rows.iter().filter(|row| row.is_core()).count();
     }
@@ -244,8 +267,12 @@ impl Rack {
         (slot + self.lead) as i32 * PITCH
     }
 
+    fn place(&self, row: usize) -> Option<usize> {
+        self.listed.iter().position(|listed| *listed == row)
+    }
+
     fn row_y(&self, row: usize) -> i32 {
-        self.slot_y(row - self.base - self.top())
+        self.slot_y(self.place(row).unwrap_or(0).saturating_sub(self.top()))
     }
 
     fn tabs(&self) -> impl Iterator<Item = (usize, Rect)> {
@@ -277,29 +304,25 @@ impl Rack {
         (self.lead > 0).then_some((MASTER, MASTER_Y))
     }
 
-    fn listed(&self) -> std::ops::Range<usize> {
-        self.base..self.base + self.count
-    }
-
     fn max_scroll(&self) -> usize {
-        (self.count + usize::from(self.room)).saturating_sub(self.slots())
+        (self.listed.len() + usize::from(self.room)).saturating_sub(self.slots())
     }
 
     fn top(&self) -> usize {
         self.scroll.min(self.max_scroll())
     }
 
-    fn shown(&self) -> std::ops::Range<usize> {
-        let top = self.base + self.top();
-        top..(top + self.slots()).min(self.base + self.count)
+    fn shown(&self) -> &[usize] {
+        let top = self.top().min(self.listed.len());
+        &self.listed[top..(top + self.slots()).min(self.listed.len())]
     }
 
     fn placed(&self) -> impl Iterator<Item = (usize, i32)> {
-        self.master().into_iter().chain(self.shown().map(|row| (row, self.row_y(row))))
+        self.master().into_iter().chain(self.shown().iter().enumerate().map(|(slot, &row)| (row, self.slot_y(slot))))
     }
 
     fn add_slot(&self) -> Option<usize> {
-        self.room.then(|| self.count.checked_sub(self.top())).flatten().filter(|&slot| slot < self.slots())
+        self.room.then(|| self.listed.len().checked_sub(self.top())).flatten().filter(|&slot| slot < self.slots())
     }
 
     fn add_cell(&self) -> Option<Rect> {
@@ -309,7 +332,7 @@ impl Rack {
     fn drop_row(&self, grip: Grip) -> usize {
         let top = grip.at.1 - grip.grab - self.slot_y(0);
         let slot = (top + PITCH / 2).div_euclid(PITCH).clamp(0, self.slots() as i32 - 1) as usize;
-        self.base + (slot + self.top()).min(self.count.saturating_sub(1))
+        self.listed.get((slot + self.top()).min(self.listed.len().saturating_sub(1))).copied().unwrap_or(grip.row)
     }
 
     fn inside(&self, x: i32, y: i32) -> bool {
@@ -358,7 +381,7 @@ impl Rack {
         if !self.room {
             return false;
         }
-        self.scroll_to(self.count);
+        self.scroll_to(self.listed.len());
         self.panel = Some(Panel::new());
         true
     }
@@ -438,19 +461,26 @@ impl Rack {
     }
 
     pub fn pick(&mut self, rows: &[Row], picked: Vec<usize>) {
-        if let Some(&first) = picked.iter().filter(|&&row| !fixed(rows, row)).min() {
+        let mut listed: Vec<usize> = Vec::new();
+        for row in picked.into_iter().map(|row| self.lists(rows, row)) {
+            if !listed.contains(&row) {
+                listed.push(row);
+            }
+        }
+        if let Some(&first) = listed.iter().filter(|&&row| !fixed(rows, row)).min() {
             self.reveal(rows, first);
         }
-        self.picked = picked;
+        self.picked = listed;
     }
 
     pub fn reveal(&mut self, rows: &[Row], row: usize) {
-        if fixed(rows, MASTER) && row != MASTER && split(rows) != Some(row) {
+        let row = self.lists(rows, row);
+        if self.racked() && fixed(rows, MASTER) && row != MASTER && split(rows) != Some(row) {
             self.turn(usize::from(split(rows).is_some_and(|at| row > at)));
         }
         self.frame(rows);
-        if self.listed().contains(&row) {
-            self.scroll_to(row - self.base);
+        if let Some(place) = self.place(row) {
+            self.scroll_to(place);
         }
     }
 
@@ -487,7 +517,7 @@ impl Rack {
 
     pub fn pick_all(&mut self, rows: &[Row]) -> bool {
         self.frame(rows);
-        self.picked = self.master().map(|(row, _)| row).into_iter().chain(self.listed()).collect();
+        self.picked = self.master().map(|(row, _)| row).into_iter().chain(self.listed.iter().copied()).collect();
         !self.picked.is_empty()
     }
 
@@ -497,19 +527,8 @@ impl Rack {
         had
     }
 
-    pub fn moved_row(&mut self, from: usize, to: usize) {
-        for picked in &mut self.picked {
-            *picked = moved_index(*picked, from, to);
-        }
-    }
-
-    pub fn removed_row(&mut self, index: usize) {
-        self.picked.retain(|picked| *picked != index);
-        for picked in &mut self.picked {
-            if *picked > index {
-                *picked -= 1;
-            }
-        }
+    pub fn remap(&mut self, map: impl Fn(usize) -> Option<usize>) {
+        self.picked = self.picked.iter().filter_map(|&picked| map(picked)).collect();
     }
 
     fn hit(&self, x: i32, y: i32, rows: &[Row], offer: Offer) -> Hit {
@@ -746,19 +765,21 @@ impl Rack {
 
     pub fn draw(&mut self, list: &mut DrawList, rows: &[Row], open: Option<usize>, offer: Offer, solo: Option<(usize, bool)>, curved: &[bool]) {
         self.frame(rows);
+        let open = open.map(|open| self.lists(rows, open));
         let tracked = offer.tracked();
         let lifted = self.lifting().filter(|grip| grip.armed);
         let landing = lifted.is_some_and(|grip| grip.landing);
         let discarding = !landing && lifted.is_some_and(|grip| grip.removable && self.discards(grip.at.0, grip.at.1));
         let leaving = landing || discarding;
-        let mut order: Vec<usize> = self.listed().collect();
+        let mut order: Vec<usize> = self.listed.clone();
         if let Some(grip) = lifted {
             if discarding && self.grouped(grip.row) {
                 order.retain(|&row| !(self.grouped(row) && removable(rows, row, offer, self.cores)));
             } else {
-                order.remove(grip.row - self.base);
-                if !leaving {
-                    order.insert(self.drop_row(grip) - self.base, grip.row);
+                let to = self.place(self.drop_row(grip));
+                order.retain(|&row| row != grip.row);
+                if let Some(to) = to.filter(|_| !leaving) {
+                    order.insert(to.min(order.len()), grip.row);
                 }
             }
         }

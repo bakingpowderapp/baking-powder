@@ -158,10 +158,13 @@ impl App {
             }
             return true;
         }
+        let was = entry.chains();
         let Row::Effect(slot) = entry else {
             return false;
         };
-        picture.contains(x, y) && slot.press_picture(&mut self.picture, &mut self.face, x, y, picture, shift, clicks)
+        let pressed = picture.contains(x, y) && slot.press_picture(&mut self.picture, &mut self.face, x, y, picture, shift, clicks);
+        self.shed(host, row, was);
+        pressed
     }
 
     fn picture_pressed(&mut self, host: Host, row: usize, x: i32, y: i32, clicks: i32) -> bool {
@@ -170,10 +173,13 @@ impl App {
             return false;
         }
         let shift = self.shift;
-        match &mut self.project.rack_mut(host)[row] {
+        let was = self.project.rack(host)[row].chains();
+        let pressed = match &mut self.project.rack_mut(host)[row] {
             Row::Effect(slot) => slot.press_picture(&mut self.picture, &mut self.face, x, y, inner, shift, clicks),
             Row::Midi(_) | Row::Core(_) | Row::Bus(_) => false,
-        }
+        };
+        self.shed(host, row, was);
+        pressed
     }
 
     pub(super) fn picture_right(&mut self, x: i32, y: i32) -> bool {
@@ -293,10 +299,16 @@ impl App {
     }
 
     pub(super) fn picture_up(&mut self) -> bool {
-        match self.shown().map(|(host, row)| &mut self.project.rack_mut(host)[row]) {
-            Some(Row::Effect(slot)) => slot.release_picture(&mut self.picture, &mut self.face),
-            _ => self.picture.up(None),
-        }
+        let Some((host, row)) = self.shown() else {
+            return self.picture.up(None);
+        };
+        let was = self.project.rack(host)[row].chains();
+        let released = match &mut self.project.rack_mut(host)[row] {
+            Row::Effect(slot) => slot.release_picture(&mut self.picture, &mut self.face),
+            Row::Midi(_) | Row::Core(_) | Row::Bus(_) => self.picture.up(None),
+        };
+        self.shed(host, row, was);
+        released
     }
 
     pub(super) fn face_up(&mut self, x: i32, y: i32) -> bool {

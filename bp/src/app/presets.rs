@@ -90,8 +90,9 @@ impl App {
     }
 
     fn swapped(&self, host: Host, preset: &Preset, pressed: bool) -> Option<usize> {
-        let rows = preset.rows();
-        self.shown().filter(|&(shown_host, row)| pressed && shown_host == host && rows.len() == 1 && self.project.rack(host)[row].same_kind(rows[0])).map(|(_, row)| row)
+        let mut rows: Vec<Row> = preset.rows().into_iter().copied().collect();
+        settle_chains(&mut rows);
+        self.shown().filter(|&(shown_host, row)| pressed && shown_host == host && tops(&rows).len() == 1 && self.project.rack(host)[row].same_kind(&rows[0])).map(|(_, row)| row)
     }
 
     pub(super) fn plan(&self, site: Site, preset: &Preset, pressed: bool) -> Result<Plan, Denial> {
@@ -102,7 +103,10 @@ impl App {
     fn show_landed(&mut self, landed: Landed) {
         match landed {
             Landed::Sound(_) => self.show(None),
-            Landed::Swapped { row, same } => {
+            Landed::Swapped { row, same, moved } => {
+                if moved.iter().enumerate().any(|(row, to)| *to != Some(row)) {
+                    self.rows_moved(self.host(), &moved);
+                }
                 if !same {
                     self.face.close();
                 }
@@ -123,7 +127,7 @@ impl App {
             }
             Landed::Joined(landed) => {
                 let picked: Vec<usize> = landed.into_iter().flatten().collect();
-                if let Some(&last) = picked.last() {
+                if let Some(last) = picked.last().map(|&last| top_of(self.project.rack(self.host()), last)) {
                     self.pick_rows(picked);
                     self.rack_action(Action::Open(last));
                 }
@@ -211,7 +215,7 @@ impl App {
             Some(Saving::Rack) => (Preset::RACK, Keeping::Rack),
             Some(Saving::Effects) => (EFFECTS_OPTION, Keeping::Effects),
             Some(Saving::Default) => {
-                self.keep_default(row);
+                self.keep_default(host, index);
                 return;
             }
             None => return,
@@ -221,20 +225,26 @@ impl App {
         }
     }
 
-    fn keep_default(&mut self, row: Row) {
-        let Row::Effect(slot) = row else {
+    fn keep_default(&mut self, host: Host, index: usize) {
+        let rack = self.project.rack(host);
+        if !rack.get(index).is_some_and(Row::is_effect) {
             return;
-        };
-        let kept = Row::Effect(slot);
-        match self.defaults.iter_mut().find(|known| known.same_kind(&kept)) {
-            Some(known) => *known = kept,
-            None => self.defaults.push(kept),
         }
-        self.disk.saved_note = Some((files::Saved::Effect(kept.label()), files::SAVED_SECONDS));
+        let kept = rack[group(rack, index)].to_vec();
+        let label = kept[0].label();
+        match tops(&self.defaults).into_iter().find(|&top| self.defaults[top].same_kind(&kept[0])) {
+            Some(top) => {
+                let held = group(&self.defaults, top);
+                self.defaults.splice(held, kept);
+            }
+            None => self.defaults.extend(kept),
+        }
+        self.disk.saved_note = Some((files::Saved::Effect(label), files::SAVED_SECONDS));
     }
 
-    pub(super) fn fresh_effect(&self, kind: Kind) -> Row {
-        self.defaults.iter().copied().find(|row| matches!(row, Row::Effect(slot) if slot.kind() == kind)).map_or(Row::Effect(Slot::new(kind)), |row| row.renumbered(|_| None))
+    pub(super) fn fresh_effect(&self, kind: Kind) -> Vec<Row> {
+        let known = tops(&self.defaults).into_iter().find(|&top| matches!(self.defaults[top], Row::Effect(slot) if slot.kind() == kind));
+        known.map_or_else(|| vec![Row::Effect(Slot::new(kind))], |top| self.defaults[group(&self.defaults, top)].iter().map(|row| row.renumbered(|_| None)).collect())
     }
 
     pub(super) fn save_chords(&mut self, deck: usize) {

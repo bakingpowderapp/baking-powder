@@ -1,0 +1,287 @@
+use super::{Host, Project, Row};
+use fx::Slot;
+use fx::params::Parallel;
+use std::ops::Range;
+
+pub const CHAINS: usize = fx::params::SPLIT_BANDS;
+
+impl Row {
+    pub fn parallel(&self) -> Option<&Parallel> {
+        match self {
+            Row::Effect(Slot { params: fx::Params::Parallel(p), .. }) => Some(p),
+            _ => None,
+        }
+    }
+
+    pub fn chains(&self) -> Option<[usize; CHAINS]> {
+        self.parallel().map(Parallel::chains)
+    }
+
+    pub fn set_chains(&mut self, rows: [usize; CHAINS]) {
+        if let Row::Effect(Slot { params: fx::Params::Parallel(p), times, .. }) = self {
+            p.set_chains(rows);
+            *times = 1;
+        }
+    }
+
+    pub fn chainable(&self) -> bool {
+        self.is_effect() && self.parallel().is_none()
+    }
+}
+
+pub fn group(rack: &[Row], row: usize) -> Range<usize> {
+    let chained: usize = rack.get(row).and_then(Row::chains).map_or(0, |rows| rows.iter().sum());
+    row..(row + 1 + chained).min(rack.len())
+}
+
+pub fn band_rows(rack: &[Row], head: usize) -> [Range<usize>; CHAINS] {
+    let (mut start, end) = (head + 1, group(rack, head).end);
+    rack.get(head).and_then(Row::chains).unwrap_or([0; CHAINS]).map(|rows| {
+        let band = start.min(end)..(start + rows).min(end);
+        start += rows;
+        band
+    })
+}
+
+pub fn tops(rack: &[Row]) -> Vec<usize> {
+    let mut tops = Vec::new();
+    let mut row = 0;
+    while row < rack.len() {
+        tops.push(row);
+        row = group(rack, row).end;
+    }
+    tops
+}
+
+pub fn chained(rack: &[Row], row: usize) -> Option<(usize, usize)> {
+    tops(rack).into_iter().find_map(|head| band_rows(rack, head).iter().position(|band| band.contains(&row)).map(|band| (head, band)))
+}
+
+pub fn top_of(rack: &[Row], row: usize) -> usize {
+    chained(rack, row).map_or(row, |(head, _)| head)
+}
+
+pub fn settle_chains(rack: &mut [Row]) {
+    let mut row = 0;
+    while row < rack.len() {
+        let next = row + 1;
+        let Some(wanted) = rack[row].chains() else {
+            row = next;
+            continue;
+        };
+        let mut free = rack[next..].iter().take_while(|entry| entry.chainable()).count();
+        let rows = wanted.map(|wanted| {
+            let kept = wanted.min(free);
+            free -= kept;
+            kept
+        });
+        rack[row].set_chains(rows);
+        row = next + rows.iter().sum::<usize>();
+    }
+}
+
+#[derive(Clone)]
+enum Item {
+    Row(usize),
+    Group(usize, [Vec<usize>; CHAINS]),
+}
+
+impl Item {
+    fn first(&self) -> usize {
+        match self {
+            Item::Row(row) | Item::Group(row, _) => *row,
+        }
+    }
+
+    fn len(&self) -> usize {
+        match self {
+            Item::Row(_) => 1,
+            Item::Group(_, bands) => 1 + bands.iter().map(Vec::len).sum::<usize>(),
+        }
+    }
+
+    fn holds(&self, row: usize) -> bool {
+        match self {
+            Item::Row(at) => *at == row,
+            Item::Group(head, bands) => *head == row || bands.iter().any(|band| band.contains(&row)),
+        }
+    }
+}
+
+fn layout(rack: &[Row], offset: usize) -> Vec<Item> {
+    let item = |top: usize| match rack[top].chains() {
+        Some(_) => Item::Group(offset + top, band_rows(rack, top).map(|band| band.map(|row| offset + row).collect())),
+        None => Item::Row(offset + top),
+    };
+    tops(rack).into_iter().map(item).collect()
+}
+
+fn pull(items: &mut Vec<Item>, row: usize) -> Option<Item> {
+    let at = items.iter().position(|item| item.holds(row))?;
+    if let Item::Group(head, bands) = &mut items[at]
+        && *head != row
+    {
+        for band in bands.iter_mut() {
+            band.retain(|held| *held != row);
+        }
+        return Some(Item::Row(row));
+    }
+    Some(items.remove(at))
+}
+
+fn place(items: &mut Vec<Item>, moving: Item, to: usize, after: bool, joins: bool) {
+    let at = items.iter().position(|item| item.holds(to)).unwrap_or(items.len());
+    if joins
+        && let Some(Item::Group(head, bands)) = items.get_mut(at)
+        && *head != to
+        && let Some((band, spot)) = bands.iter().enumerate().find_map(|(band, rows)| rows.iter().position(|held| *held == to).map(|spot| (band, spot)))
+    {
+        bands[band].insert(spot + usize::from(after), moving.first());
+        return;
+    }
+    items.insert((at + usize::from(after)).min(items.len()), moving);
+}
+
+fn laid(rows: &[Row], items: &[Item]) -> (Vec<Row>, Vec<Option<usize>>) {
+    let mut rack: Vec<Row> = Vec::with_capacity(rows.len());
+    let mut landed = vec![None; rows.len()];
+    for item in items {
+        let (first, bands) = match item {
+            Item::Row(row) => (*row, None),
+            Item::Group(head, bands) => (*head, Some(bands)),
+        };
+        let mut entry = rows[first];
+        if let Some(bands) = bands {
+            entry.set_chains(bands.each_ref().map(Vec::len));
+        }
+        landed[first] = Some(rack.len());
+        rack.push(entry);
+        for &row in bands.into_iter().flatten().flatten() {
+            landed[row] = Some(rack.len());
+            rack.push(rows[row]);
+        }
+    }
+    (rack, landed)
+}
+
+impl Project {
+    fn relay(&mut self, host: Host, rows: Vec<Row>, items: &[Item]) -> Vec<Option<usize>> {
+        let before = self.rack(host).len();
+        let (rack, mut landed) = laid(&rows, items);
+        *self.rack_mut(host) = rack;
+        self.automation_mut(host).move_rows(|row| landed.get(row).copied().flatten().filter(|_| row < before));
+        landed.truncate(before);
+        landed
+    }
+
+    pub fn remove_row(&mut self, host: Host, index: usize) -> Vec<Option<usize>> {
+        let rows = self.rack(host).clone();
+        let mut items = layout(&rows, 0);
+        pull(&mut items, index);
+        self.relay(host, rows, &items)
+    }
+
+    pub fn move_row(&mut self, host: Host, from: usize, to: usize) -> Vec<Option<usize>> {
+        let rows = self.rack(host).clone();
+        let mut items = layout(&rows, 0);
+        if !group(&rows, from).contains(&to)
+            && let Some(moving) = pull(&mut items, from)
+        {
+            let joins = matches!(moving, Item::Row(row) if rows[row].chainable());
+            place(&mut items, moving, to, from < to, joins);
+        }
+        self.relay(host, rows, &items)
+    }
+
+    pub fn insert_rows(&mut self, host: Host, at: usize, mut new: Vec<Row>) -> (Vec<Option<usize>>, Range<usize>) {
+        settle_chains(&mut new);
+        let mut rows = self.rack(host).clone();
+        let before = rows.len();
+        let mut items = layout(&rows, 0);
+        let spot = items.iter().position(|item| item.first() >= at).unwrap_or(items.len());
+        let start: usize = items[..spot].iter().map(Item::len).sum();
+        items.splice(spot..spot, layout(&new, before));
+        let count = new.len();
+        rows.extend(new);
+        (self.relay(host, rows, &items), start..start + count)
+    }
+
+    pub fn insert_in_band(&mut self, host: Host, head: usize, band: usize, position: usize, new: Vec<Row>) -> (Vec<Option<usize>>, Range<usize>) {
+        let new: Vec<Row> = new.into_iter().filter(Row::chainable).collect();
+        let mut rows = self.rack(host).clone();
+        let before = rows.len();
+        let mut items = layout(&rows, 0);
+        let bands = rows.get(head).and_then(Row::parallel).map_or(0, Parallel::count);
+        let mut landed = before..before;
+        if band < bands
+            && let Some(Item::Group(_, chains)) = items.iter_mut().find(|item| item.first() == head)
+        {
+            let spot = position.min(chains[band].len());
+            let start = head + 1 + chains[..band].iter().map(Vec::len).sum::<usize>() + spot;
+            chains[band].splice(spot..spot, before..before + new.len());
+            landed = start..start + new.len();
+            rows.extend(new);
+        }
+        (self.relay(host, rows, &items), landed)
+    }
+
+    pub fn move_into_band(&mut self, host: Host, from: usize, head: usize, band: usize, position: usize) -> Vec<Option<usize>> {
+        let rows = self.rack(host).clone();
+        let mut items = layout(&rows, 0);
+        let bands = rows.get(head).and_then(Row::parallel).map_or(0, Parallel::count);
+        if band < bands
+            && rows.get(from).is_some_and(Row::chainable)
+            && pull(&mut items, from).is_some()
+            && let Some(Item::Group(_, chains)) = items.iter_mut().find(|item| item.first() == head)
+        {
+            chains[band].insert(position.min(chains[band].len()), from);
+        }
+        self.relay(host, rows, &items)
+    }
+
+    pub fn shed_bands(&mut self, host: Host, head: usize, was: [usize; CHAINS], gone: [bool; CHAINS]) -> Vec<Option<usize>> {
+        let mut start = head + 1;
+        let mut doomed: Vec<usize> = Vec::new();
+        for (rows, gone) in was.into_iter().zip(gone) {
+            if gone {
+                doomed.extend(start..start + rows);
+            }
+            start += rows;
+        }
+        let mut kept: Vec<Row> = Vec::new();
+        let moved: Vec<Option<usize>> = self.rack(host).iter().enumerate().map(|(row, entry)| {
+            (!doomed.contains(&row)).then(|| {
+                kept.push(*entry);
+                kept.len() - 1
+            })
+        }).collect();
+        settle_chains(&mut kept);
+        *self.rack_mut(host) = kept;
+        self.automation_mut(host).move_rows(|row| moved.get(row).copied().flatten());
+        moved
+    }
+
+    pub fn replace_group(&mut self, host: Host, index: usize, mut new: Vec<Row>) -> Vec<Option<usize>> {
+        settle_chains(&mut new);
+        let mut rows = self.rack(host).clone();
+        let before = rows.len();
+        let mut items = layout(&rows, 0);
+        if let Some(&first) = new.first()
+            && index < before
+        {
+            match items.iter().position(|item| item.first() == index) {
+                Some(at) => {
+                    items[at] = match first.chains() {
+                        Some(_) => Item::Group(index, band_rows(&new, 0).map(|band| band.map(|row| before + row - 1).collect())),
+                        None => Item::Row(index),
+                    };
+                    rows.extend_from_slice(&new[1..group(&new, 0).end]);
+                    rows[index] = first;
+                }
+                None if first.chainable() => rows[index] = first,
+                None => {}
+            }
+        }
+        self.relay(host, rows, &items)
+    }
+}

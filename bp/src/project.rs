@@ -2,6 +2,7 @@ use crate::arp::MidiRow;
 use crate::theory::{self, Root, ScaleName};
 
 mod automation;
+mod chains;
 mod clips;
 pub mod codec;
 mod harmony;
@@ -13,6 +14,7 @@ mod timing;
 pub mod warp;
 
 pub use automation::*;
+pub use chains::*;
 pub use clips::*;
 pub use harmony::*;
 pub use landing::*;

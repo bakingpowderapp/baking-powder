@@ -1,4 +1,4 @@
-use super::{Aim, Automation, Curve, LaneLfo, Layer, Project, RACK_ROWS, Row, TRACKS};
+use super::{Aim, Automation, Curve, LaneLfo, Layer, Project, RACK_ROWS, Row, TRACKS, band_rows};
 use std::borrow::Cow;
 use std::ops::Range;
 
@@ -11,6 +11,7 @@ impl Row {
         let times = match self {
             Row::Midi(midi) => midi.times,
             Row::Core(layer) => layer.times,
+            Row::Effect(_) if self.parallel().is_some() => 1,
             Row::Effect(slot) => slot.times,
             Row::Bus(_) => 1,
         };
@@ -19,11 +20,12 @@ impl Row {
 
     pub fn set_times(&mut self, times: usize) {
         let times = times.clamp(1, Row::MAX_TIMES);
+        let fixed = self.parallel().is_some();
         match self {
             Row::Midi(midi) => midi.times = times,
             Row::Core(layer) => layer.times = times,
-            Row::Effect(slot) => slot.times = times,
-            Row::Bus(_) => {}
+            Row::Effect(slot) if !fixed => slot.times = times,
+            Row::Effect(_) | Row::Bus(_) => {}
         }
     }
 
@@ -87,7 +89,7 @@ fn fit(rack: &mut [Row]) {
 }
 
 pub fn next_times(rack: &[Row], row: usize) -> (usize, bool) {
-    let held = rack.get(row).filter(|entry| !entry.is_bus()).map_or(Row::MAX_TIMES, Row::times);
+    let held = rack.get(row).filter(|entry| !entry.is_bus() && entry.parallel().is_none()).map_or(Row::MAX_TIMES, Row::times);
     let stopped = held < Row::MAX_TIMES && room(rack) == 0;
     (if held == Row::MAX_TIMES || stopped { 1 } else { held + 1 }, stopped)
 }
@@ -135,8 +137,13 @@ pub fn played_with(rack: &[Row], track: usize, lingering: &[usize]) -> Vec<Row> 
     if plain(rack, lingering) {
         return rack.to_vec();
     }
+    let spread = spread(rack, lingering);
     let mut played = Vec::new();
-    for (row, (entry, (kept, leaving))) in rack.iter().zip(spread(rack, lingering)).enumerate() {
+    for (row, (entry, &(kept, leaving))) in rack.iter().zip(&spread).enumerate() {
+        let mut entry = *entry;
+        if entry.parallel().is_some() {
+            entry.set_chains(band_rows(rack, row).map(|band| band.map(|at| spread[at].0 + spread[at].1).sum()));
+        }
         played.extend((0..kept + leaving).map(|copy| entry.copy((track * RACK_ROWS + row) as u64, copy, copy >= kept)));
     }
     let master = copies(&places_with(rack, lingering), 0).end.saturating_sub(1);

@@ -1,4 +1,4 @@
-use super::{Cores, Host, LaneLfo, Preset, Project, RACK_ROWS, Row, Sound, forced_ties, locked_arp, moved_lfos, pour, room, struck_at, transposed_at};
+use super::{Cores, Host, LaneLfo, Preset, Project, RACK_ROWS, Row, Sound, forced_ties, group, locked_arp, moved_lfos, pour, room, settle_chains, struck_at, taken, tops, transposed_at};
 use crate::arp::{Arp, Ties};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -40,7 +40,7 @@ impl Denial {
 
 pub enum Landed {
     Sound(Vec<Option<usize>>),
-    Swapped { row: usize, same: bool },
+    Swapped { row: usize, same: bool, moved: Vec<Option<usize>> },
     Cores { first: usize, count: usize },
     Joined(Vec<Option<usize>>),
 }
@@ -68,7 +68,7 @@ fn cores_of(rows: Vec<Row>, lfos: Vec<LaneLfo>) -> (Vec<Row>, Vec<LaneLfo>) {
 impl Preset {
     pub fn rows(&self) -> Vec<&Row> {
         match self {
-            Preset::Row(row, ..) => vec![row],
+            Preset::Row(row, chain, _) => std::iter::once(row).chain(chain).collect(),
             Preset::Rack(sound) => sound.rack.iter().collect(),
             Preset::Chords(_) => Vec::new(),
         }
@@ -83,9 +83,11 @@ impl Project {
         };
         match keeping {
             Keeping::Row(index) => {
-                let row = *self.rack(host).get(index)?;
-                let lfos = moved_lfos(self.automation(host).lfos.clone(), |row| (row == index).then_some(0)).into_iter().filter(|lfo| lfo.aim.row().is_some()).collect();
-                Some(Preset::Row(row, lfos))
+                let rack = self.rack(host);
+                let row = *rack.get(index)?;
+                let held = group(rack, index);
+                let lfos = moved_lfos(self.automation(host).lfos.clone(), |row| held.contains(&row).then(|| row - index)).into_iter().filter(|lfo| lfo.aim.row().is_some()).collect();
+                Some(Preset::Row(row, rack[held.start + 1..held.end].to_vec(), lfos))
             }
             Keeping::Rack => Some(Preset::Rack(sound())),
             Keeping::Effects => Some(Preset::Rack(sound().without_cores())),
@@ -109,7 +111,7 @@ impl Project {
         }
         let rack = self.rack(host);
         let landing: usize = rows.iter().filter(lands).map(|row| row.times()).sum();
-        let freed = swapped.filter(|_| rows.len() == 1).and_then(|row| rack.get(row)).map_or(0, Row::times);
+        let freed = swapped.filter(|&row| row < rack.len()).map_or(0, |row| taken(&rack[group(rack, row)]));
         Denial::over(landing.max(usize::from(swapped.is_none())).saturating_sub(room(rack) + freed))?;
         Ok(Plan::Joins)
     }
@@ -134,10 +136,11 @@ impl Project {
         let names_sound = matches!(preset, Preset::Rack(_) | Preset::Row(Row::Core(_), ..));
         let (mut rows, lfos) = match preset {
             Preset::Chords(_) => return Landed::Joined(Vec::new()),
-            Preset::Row(row, lfos) => (vec![row], lfos),
+            Preset::Row(row, chain, lfos) => (std::iter::once(row).chain(chain).collect(), lfos),
             Preset::Rack(Sound { rack, lfos }) => (rack, lfos),
         };
         rows.iter_mut().for_each(|row| *row = row.renumbered(|_| None));
+        settle_chains(&mut rows);
         let rack = self.rack(host);
         let transposed = match (plan, swapped) {
             (Plan::Replaces | Plan::Cores, _) => transposed_at(rack),
@@ -152,10 +155,10 @@ impl Project {
                 let (first, count) = self.replace_cores(host, cores, lfos);
                 Landed::Cores { first, count }
             }
-            (_, _, Some(row)) if rows.len() == 1 => {
+            (_, _, Some(row)) if tops(&rows).len() == 1 => {
                 let same = self.rack(host)[row].same_kind(&rows[0]);
-                self.replace_row(host, row, rows.remove(0), lfos);
-                Landed::Swapped { row, same }
+                let moved = self.replace_row(host, row, rows, lfos);
+                Landed::Swapped { row, same, moved }
             }
             _ => {
                 let strip_cores = self.cores(host) == Cores::Refused;
@@ -180,17 +183,17 @@ impl Project {
         lanes.settle();
     }
 
-    fn replace_row(&mut self, host: Host, index: usize, mut row: Row, lfos: Vec<LaneLfo>) {
-        let rack = self.rack_mut(host);
-        if let (Row::Effect(old), Row::Effect(new)) = (&rack[index], &mut row)
+    fn replace_row(&mut self, host: Host, index: usize, mut rows: Vec<Row>, lfos: Vec<LaneLfo>) -> Vec<Option<usize>> {
+        if let (Some(Row::Effect(old)), Some(Row::Effect(new))) = (self.rack(host).get(index), rows.first_mut())
             && let Some((source, pre)) = old.wiring()
         {
             new.wire(source, pre);
         }
-        rack[index] = row;
-        let lanes = self.automation_mut(host);
-        lanes.lfos.retain(|lfo| lfo.aim.row() != Some(index));
-        lanes.lfos.extend(moved_lfos(lfos, |at| (at == 0).then_some(index)));
+        self.automation_mut(host).lfos.retain(|lfo| lfo.aim.row() != Some(index));
+        let moved = self.replace_group(host, index, rows);
+        let held = group(self.rack(host), index);
+        self.automation_mut(host).lfos.extend(moved_lfos(lfos, |at| Some(index + at).filter(|row| held.contains(row))));
+        moved
     }
 
     fn replace_cores(&mut self, host: Host, cores: Vec<Row>, lfos: Vec<LaneLfo>) -> (usize, usize) {

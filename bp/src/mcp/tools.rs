@@ -470,7 +470,7 @@ fn kind_named<'a>(json: &'a Json, wanted: &str) -> Option<&'a Json> {
 }
 
 fn added(host: &mut dyn Host, args: &Json) -> Result<String, String> {
-    let folder = shelved(host, args, "path")?;
+    let folder = shelved(host, args, "path")?.map(|path| if std::path::Path::new(&path).is_file() { library::parent(&path) } else { path });
     Ok(host.ask_folder(folder))
 }
 

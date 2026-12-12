@@ -13,6 +13,7 @@ const MOST_BARS: usize = 6;
 const MOST_MATCHED: usize = 12;
 const STACKS: &str = "join takes beats, or a list of two or more MIDI clip paths like tracks/0/clips/2, one a track";
 const CLIP_TAG: char = '\u{1}';
+const LOCKED: &str = "automation left where it was, as automationLock is on";
 
 #[derive(Clone, Copy)]
 pub(super) enum Verb {
@@ -316,7 +317,7 @@ fn copied(project: &mut Project, scope: Scope, from: Beat, length: Beat, to: Bea
         (carried, 0) => Some(format!("{} carried", counted(carried, "node"))),
         (carried, cleared) => Some(format!("{} carried, {cleared} there cleared", counted(carried, "node"))),
     };
-    let automation = if locked { Some(String::from("automation locked")) } else { nodes.map(|nodes| format!("automation repeats with each copy: {nodes}")) };
+    let automation = if locked { Some(String::from(LOCKED)) } else { nodes.map(|nodes| format!("automation repeats with each copy: {nodes}")) };
     let total = format!("1 original + {} = {} total, {}", copies_said(copies), copies + 1, bars(&spans));
     Ok(format!("Copied beats {} to {} to beat {}: {total}; {clips}{}", from.said, tidy(from.said + length.said), to.said, automation.map(|said| format!("; {said}")).unwrap_or_default()))
 }
@@ -872,10 +873,25 @@ fn duplicated_clip(document: &Json, track: &str, at: &str) -> Result<Vec<Edit>, 
         return Err(format!("A copy would run past beat {}, the song's limit", beats(LONGEST_TICKS)));
     }
     let (bpm, carry) = (project.bpm, !project.lock);
-    let piece = project.tracks[index].piece(clip, carry).shifted(length);
+    let owner = &project.tracks[index];
+    let covered = |other: &Clip| start <= other.start && other.end() <= end;
+    let replaced = owner.clips.iter().filter(|other| covered(other)).count();
+    let trimmed = owner.clips.iter().filter(|other| other.start < end && start < other.end() && !covered(other)).count();
+    let cleared = if carry { node_ticks(&owner.automation).filter(|tick| (start..owner.reach(end)).contains(tick)).count() } else { 0 };
+    let locked = !carry && !owner.automation.curves.is_empty();
+    let piece = owner.piece(clip, carry).shifted(length);
+    let carried: usize = piece.curves.iter().map(|curve| curve.nodes.len()).sum();
     project.tracks[index].lay(piece, carry, bpm);
+    let clips = listed([tally(replaced, "clip", " there replaced"), tally(trimmed, "clip", " there trimmed")], "no clip lay there");
+    let automation = match (carried, cleared) {
+        _ if locked => Some(String::from(LOCKED)),
+        (0, 0) => None,
+        (0, cleared) => Some(format!("{} there cleared", counted(cleared, "node"))),
+        (carried, 0) => Some(format!("automation carried, {}", counted(carried, "node"))),
+        (carried, cleared) => Some(format!("automation carried, {}, {cleared} there cleared", counted(carried, "node"))),
+    };
     let marks = marks_of(document);
-    let did = format!("Duplicated tracks/{index}/clips/{at} at beat {}, {}", tidy(beats(start)), bars(&[(start, end)]));
+    let did = format!("Duplicated tracks/{index}/clips/{at} at beat {}, {}: {clips}{}", tidy(beats(start)), bars(&[(start, end)]), automation.map(|said| format!("; {said}")).unwrap_or_default());
     edits(&project, document, Scope::Track(index), marks, marks, &did)
 }
 

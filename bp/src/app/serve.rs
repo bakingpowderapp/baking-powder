@@ -596,8 +596,9 @@ impl App {
             Err(text) => return call.answer(mcp::Reply::refused(text)),
         };
         if kept.is_none()
-            && let Some(remembered) = self.agent.heard_before.iter().find(|remembered| remembered.asked.key == asked.key && (!preview || remembered.listened.preview.is_some()))
+            && let Some(remembered) = self.agent.heard_before.iter_mut().find(|remembered| remembered.asked.key == asked.key && (!preview || remembered.listened.preview.is_some()))
         {
+            remembered.asked.revision = asked.revision;
             return call.answer(remembered.reply(&spans, details, preview));
         }
         if let Some(hearing) = &self.agent.hearing {

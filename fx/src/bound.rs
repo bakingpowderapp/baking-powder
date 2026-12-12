@@ -61,6 +61,10 @@ pub(crate) struct Rider {
 impl Rider {
     pub(crate) const OPEN: Rider = Rider { env: 0.0, gain: 1.0 };
 
+    pub(crate) fn gain(&self) -> f32 {
+        self.gain
+    }
+
     pub(crate) fn ride(&mut self, level: f32, cap: f32, pace: &Pace) -> f32 {
         self.env = follow(self.env, level, pace.attack, pace.release);
         let aim = cap / self.env.max(cap);

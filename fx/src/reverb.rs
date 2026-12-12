@@ -2,6 +2,7 @@ use sdk::dsp::filter::Filter;
 use sdk::dsp::noise::{white, xorshift32_after};
 use sdk::dsp::svf::{Biquad, BiquadCoeffs, high_pass, low_pass};
 use sdk::dsp::{self, DcBlock, Halfband, PitchShifter, Ring, db_to_gain, lp_coeff, one_pole_lp, widen, wrap};
+use crate::bound::{Pace, Peak, Rider, shouldered};
 use crate::lfo_shape::seconds;
 use crate::params::Tank;
 use crate::silence::Silence;
@@ -554,17 +555,23 @@ impl Arm {
 struct Plate {
     a: Arm,
     b: Arm,
+    rider: Rider,
     prepared: Option<[u64; 4]>,
 }
 
 impl Plate {
     fn new(scale: f64, sample_rate: f64) -> Plate {
-        Plate { a: Arm::new(&ARM_A, scale, sample_rate), b: Arm::new(&ARM_B, scale, sample_rate), prepared: None }
+        Plate { a: Arm::new(&ARM_A, scale, sample_rate), b: Arm::new(&ARM_B, scale, sample_rate), rider: Rider::OPEN, prepared: None }
     }
 
     fn clear(&mut self) {
         self.a.clear();
         self.b.clear();
+        self.rider = Rider::OPEN;
+    }
+
+    fn round(&self) -> f32 {
+        self.a.len.total() + self.b.len.total()
     }
 
     fn place(&mut self, frames: i64) {
@@ -588,20 +595,23 @@ impl Plate {
         }
     }
 
-    fn tick(&mut self, mid: f32, side: f32, shimmer: Option<(f32, f32)>, band: &[BiquadCoeffs; 2], lfo: (f32, f32), wandering: Option<f32>, t: &Loop) -> (f32, f32) {
+    fn tick(&mut self, mid: f32, side: f32, shimmer: Option<(f32, f32)>, band: &[BiquadCoeffs; 2], lfo: (f32, f32), wandering: Option<f32>, t: &Loop, cap: f32, pace: &Pace) -> (f32, f32) {
+        let hold = self.rider.gain();
         let (inject_a, inject_b) = match shimmer {
             Some((amount, ratio)) => {
-                let pitched_a = self.a.shimmer.tick(self.a.out, ratio, band);
-                let pitched_b = self.b.shimmer.tick(self.b.out, ratio, band);
+                let pitched_a = self.a.shimmer.tick(hold * self.a.out, ratio, band);
+                let pitched_b = self.b.shimmer.tick(hold * self.b.out, ratio, band);
                 ((amount * pitched_b).tanh(), (amount * pitched_a).tanh())
             }
             None => (0.0, 0.0),
         };
-        let in_a = t.gate * (mid - side + inject_a) + self.b.feed(t);
-        let in_b = t.gate * (mid + side + inject_b) + self.a.feed(t);
+        let in_a = t.gate * (mid - side + inject_a) + hold * self.b.feed(t);
+        let in_b = t.gate * (mid + side + inject_b) + hold * self.a.feed(t);
         let (same_a, cross_a) = self.a.tick(in_a, lfo.0, wandering, t);
         let (same_b, cross_b) = self.b.tick(in_b, lfo.1, wandering, t);
-        (PLATE_OUT * (same_b - cross_a), PLATE_OUT * (same_a - cross_b))
+        let (l, r) = (PLATE_OUT * (same_b - cross_a), PLATE_OUT * (same_a - cross_b));
+        let hold = self.rider.ride(l.abs().max(r.abs()), cap, pace);
+        (shouldered(hold * l, cap), shouldered(hold * r, cap))
     }
 }
 
@@ -638,6 +648,7 @@ struct Hall {
     wander: [Wander; 2],
     shimmers: [Shimmer; 2],
     out: (f32, f32),
+    rider: Rider,
     prepared: Option<[u64; 4]>,
 }
 
@@ -648,6 +659,7 @@ impl Hall {
             wander: wanders(LINE_WANDER, sample_rate),
             shimmers: [ARM_A.shimmer_seed, ARM_B.shimmer_seed].map(|seed| Shimmer::new(sample_rate, seed)),
             out: (0.0, 0.0),
+            rider: Rider::OPEN,
             prepared: None,
         }
     }
@@ -658,6 +670,11 @@ impl Hall {
         }
         self.quiet();
         self.out = (0.0, 0.0);
+        self.rider = Rider::OPEN;
+    }
+
+    fn round(&self) -> f32 {
+        self.lines.iter().map(|line| line.length).fold(0.0, f32::max)
     }
 
     fn place(&mut self, frames: i64) {
@@ -687,7 +704,7 @@ impl Hall {
         }
     }
 
-    fn tick(&mut self, mid: f32, side: f32, shimmer: Option<(f32, f32)>, band: &[BiquadCoeffs; 2], lfo: (f32, f32), wandering: Option<f32>, t: &Loop) -> (f32, f32) {
+    fn tick(&mut self, mid: f32, side: f32, shimmer: Option<(f32, f32)>, band: &[BiquadCoeffs; 2], lfo: (f32, f32), wandering: Option<f32>, t: &Loop, cap: f32, pace: &Pace) -> (f32, f32) {
         let inject = match shimmer {
             Some((amount, ratio)) => {
                 let pitched_l = self.shimmers[0].tick(self.out.0, ratio, band);
@@ -717,6 +734,11 @@ impl Hall {
                 right += LINE_SIGNS[index] * passed;
             }
         }
+        let (raw_l, raw_r) = (LATTICE_OUT * left, LATTICE_OUT * right);
+        let hold = self.rider.ride(raw_l.abs().max(raw_r.abs()), cap, pace);
+        for x in &mut read {
+            *x *= hold;
+        }
         hadamard(&mut read);
         for (index, line) in self.lines.iter_mut().enumerate() {
             let injected = if LINE_SIDES[index] > 0.0 { inject.0 } else { inject.1 };
@@ -725,7 +747,7 @@ impl Hall {
             let diffused = lossy_allpass(&mut line.diffuser, line.diffuser_delay, t.diffusion, fed, line.diffuser_loss);
             line.ring.push(diffused);
         }
-        self.out = (LATTICE_OUT * left, LATTICE_OUT * right);
+        self.out = (shouldered(hold * raw_l, cap), shouldered(hold * raw_r, cap));
         self.out
     }
 }
@@ -959,6 +981,8 @@ pub struct Reverb {
     until_hop: usize,
     frames: i64,
     adrift: bool,
+    pace: Pace,
+    peak: Peak,
     silence: Silence,
 }
 
@@ -975,6 +999,7 @@ impl Reverb {
         self.side.clear();
         self.plate.clear();
         self.hall.clear();
+        self.peak.clear();
         (self.levels, self.live) = alone(self.tank);
         self.quiet_taps();
     }
@@ -993,6 +1018,17 @@ impl Reverb {
         }
     }
 
+    fn longest_reach(sample_rate: f64, plate: &Plate) -> usize {
+        (params::Reverb::MAX_PRE_DELAY_MS * 0.001 * sample_rate + f64::from(plate.round()) * params::Reverb::MAX_SIZE).ceil() as usize
+    }
+
+    fn round(&self) -> f32 {
+        match self.tank {
+            Tank::Plate => self.plate.round(),
+            Tank::Hall => self.hall.round(),
+        }
+    }
+
     fn empty(&mut self, tank: Tank) {
         match tank {
             Tank::Plate => self.plate.clear(),
@@ -1008,6 +1044,8 @@ impl Unit for Reverb {
         let scale = sample_rate / FS0;
         let defaults = params::Reverb::DEFAULT;
         let (levels, live) = alone(defaults.tank);
+        let plate = Plate::new(scale, sample_rate);
+        let longest = Reverb::longest_reach(sample_rate, &plate);
         Reverb {
             sample_rate,
             smoothing: dsp::smoothing(SMOOTH_S, sample_rate) as f32,
@@ -1016,7 +1054,7 @@ impl Unit for Reverb {
             mid: Input::new(sample_rate, scale),
             side: Input::new(sample_rate, scale),
             tank: defaults.tank,
-            plate: Plate::new(scale, sample_rate),
+            plate,
             hall: Hall::new(sample_rate),
             levels,
             live,
@@ -1036,6 +1074,8 @@ impl Unit for Reverb {
             until_hop: 0,
             frames: 0,
             adrift: true,
+            pace: Pace::at(sample_rate),
+            peak: Peak::new(longest),
             silence: Silence::default(),
         }
     }
@@ -1125,6 +1165,7 @@ impl Reverb {
         let (ins, outs) = ([cuts[IN_LOW], cuts[IN_HIGH]], [cuts[TAP_LOW], cuts[TAP_HIGH]]);
         let current = self.tank.index();
         let wander_reach = (SHIMMER_WANDER_MS * sample_rate / 1000.0) as f32;
+        let round = self.round();
         let mut phase = self.phase;
         let mut tickle = self.tickle;
         let mut shimmered = self.shimmered;
@@ -1158,6 +1199,8 @@ impl Reverb {
             shimmered = shimmering;
 
             let (dry_l, dry_r) = (l[i], r[i]);
+            let reach = (z.pre_delay + round * t.size).ceil() as usize;
+            let cap = self.pace.loop_ceiling(self.peak.hear(dry_l.abs().max(dry_r.abs()), reach, &self.pace));
             self.mid.pre.push(0.5 * (dry_l + dry_r));
             self.side.pre.push(0.5 * (dry_l - dry_r));
             let base = f64::from(z.pre_delay) + 1.0;
@@ -1182,8 +1225,8 @@ impl Reverb {
                     continue;
                 }
                 let (x, y) = match tank {
-                    Tank::Plate => self.plate.tick(level * mid, level * side, shimmer, &band, lfo, wandering, t),
-                    Tank::Hall => self.hall.tick(level * mid, level * side, shimmer, &band, lfo, wandering, t),
+                    Tank::Plate => self.plate.tick(level * mid, level * side, shimmer, &band, lfo, wandering, t, cap, &self.pace),
+                    Tank::Hall => self.hall.tick(level * mid, level * side, shimmer, &band, lfo, wandering, t, cap, &self.pace),
                 };
                 tank_l += level * x;
                 tank_r += level * y;

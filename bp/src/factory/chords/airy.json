@@ -38,7 +38,7 @@
       "wet": 0.67,
       "bands": [
         {
-          "chorus": {"mode": "ensemble", "sync": false, "division": "1/4", "rateHz": 0.4, "depth": 0.77, "filter2": {"cutoffHz": 14000}}
+          "chorus": {"mode": "ensemble", "sync": false, "division": "1/4", "rateHz": 0.4, "depth": 0.77, "filter2": {"cutoffHz": 14000}, "level": 1.2}
         },
         {},
         {},

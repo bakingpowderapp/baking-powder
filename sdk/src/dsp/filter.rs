@@ -1,13 +1,11 @@
 use crate::dsp::svf::{Biquad, BiquadCoeffs, band_pass, high_pass, low_pass};
 use crate::dsp::{OnePoleHp, lp_coeff, one_pole_lp, settle};
 use std::f64::consts::{FRAC_1_SQRT_2, TAU};
-use std::iter;
 
 const NYQUIST_GUARD: f64 = 0.45;
 const POLES: usize = 4;
 const TWOS: usize = 2;
 const FLOOR: f64 = 1e-24;
-const LEAD_Q: f64 = 0.75;
 
 crate::choice!(pub Pass { Low = "LP" / "low-pass", High = "HP" / "high-pass", Band = "BP" / "band-pass" });
 
@@ -57,36 +55,8 @@ impl Filter {
         }
     }
 
-    fn held(&self) -> bool {
-        self.rings() && self.slope == Slope::TwentyFour && self.q > LEAD_Q
-    }
-
-    pub fn held_peak(&self) -> f64 {
-        match self.path() {
-            Path::Twos(_) if self.held() => resonance(LEAD_Q) * resonance(self.q),
-            Path::Twos(count) if self.rings() => resonance(self.q).powi(count as i32),
-            _ => 1.0,
-        }
-    }
-
-    pub fn q_at(&self, db: f64, held: bool) -> f64 {
-        let lead_db = 20.0 * LEAD_Q.log10();
-        match self.path() {
-            Path::Twos(2) if held && self.rings() && db > 2.0 * lead_db => 10f64.powf((db - lead_db) / 20.0),
-            Path::Twos(count) => 10f64.powf(db / count as f64 / 20.0),
-            _ => 10f64.powf(db / 20.0),
-        }
-    }
-
     pub fn magnitude_db(&self, hz: f64, sample_rate: f64) -> f64 {
-        self.response_db(&Coeffs::of(self, sample_rate), hz, sample_rate)
-    }
-
-    pub fn held_magnitude_db(&self, hz: f64, sample_rate: f64) -> f64 {
-        self.response_db(&Coeffs::held(self, sample_rate), hz, sample_rate)
-    }
-
-    pub fn response_db(&self, coeffs: &Coeffs, hz: f64, sample_rate: f64) -> f64 {
+        let coeffs = Coeffs::of(self, sample_rate);
         let cos = (TAU * hz / sample_rate).cos();
         let pole = f64::from(coeffs.pole);
         let under = 1.0 - 2.0 * pole * cos + pole * pole;
@@ -94,20 +64,15 @@ impl Filter {
             Path::Off => 0.0,
             Path::Poles(Pass::High, count) => count as f64 * 10.0 * (pole * pole * (2.0 - 2.0 * cos) / under).max(FLOOR).log10(),
             Path::Poles(_, count) => count as f64 * 10.0 * ((1.0 - pole) * (1.0 - pole) / under).max(FLOOR).log10(),
-            Path::Twos(count) => (count - 1) as f64 * coeffs.two.magnitude_db(hz, sample_rate) + coeffs.last.magnitude_db(hz, sample_rate),
+            Path::Twos(count) => count as f64 * coeffs.two.magnitude_db(hz, sample_rate),
         }
     }
-}
-
-fn resonance(q: f64) -> f64 {
-    if q <= FRAC_1_SQRT_2 { 1.0 } else { q / (1.0 - 0.25 / (q * q)).sqrt() }
 }
 
 #[derive(Clone, Copy, Debug)]
 pub struct Coeffs {
     pole: f32,
     two: BiquadCoeffs,
-    last: BiquadCoeffs,
 }
 
 impl Coeffs {
@@ -118,54 +83,37 @@ impl Coeffs {
             Pass::High => high_pass(hz, filter.q, sample_rate),
             Pass::Band => band_pass(hz, filter.q, sample_rate),
         };
-        Coeffs { pole: lp_coeff(filter.hz, sample_rate), two, last: two }
-    }
-
-    pub fn held(filter: &Filter, sample_rate: f64) -> Coeffs {
-        if !filter.held() {
-            return Coeffs::of(filter, sample_rate);
-        }
-        Coeffs { last: Coeffs::of(filter, sample_rate).two, ..Coeffs::of(&Filter { q: LEAD_Q, ..*filter }, sample_rate) }
+        Coeffs { pole: lp_coeff(filter.hz, sample_rate), two }
     }
 
     pub fn approach(&mut self, target: &Coeffs, a: f32) {
         self.pole = settle(self.pole, target.pole, a);
         self.two.toward(target.two, f64::from(a));
-        self.last.toward(target.last, f64::from(a));
-    }
-
-    fn sections(&self, count: usize) -> impl Iterator<Item = BiquadCoeffs> {
-        iter::repeat_n(self.two, count - 1).chain(iter::once(self.last))
     }
 }
 
 impl PartialEq for Coeffs {
     fn eq(&self, other: &Coeffs) -> bool {
-        let bits = |c: BiquadCoeffs| [c.b0, c.b1, c.b2, c.a1, c.a2];
-        self.pole == other.pole && bits(self.two) == bits(other.two) && bits(self.last) == bits(other.last)
+        let (mine, theirs) = (self.two, other.two);
+        self.pole == other.pole && [mine.b0, mine.b1, mine.b2, mine.a1, mine.a2] == [theirs.b0, theirs.b1, theirs.b2, theirs.a1, theirs.a2]
     }
 }
 
 #[derive(Clone, Copy, Debug)]
 pub struct Tuned {
     from: Filter,
-    held: bool,
     pub path: Path,
     pub coeffs: Coeffs,
 }
 
 impl Tuned {
     pub fn of(filter: &Filter, sample_rate: f64) -> Tuned {
-        Tuned { from: *filter, held: false, path: filter.path(), coeffs: Coeffs::of(filter, sample_rate) }
-    }
-
-    pub fn held(filter: &Filter, sample_rate: f64) -> Tuned {
-        Tuned { from: *filter, held: true, path: filter.path(), coeffs: Coeffs::held(filter, sample_rate) }
+        Tuned { from: *filter, path: filter.path(), coeffs: Coeffs::of(filter, sample_rate) }
     }
 
     pub fn tune(&mut self, filter: &Filter, sample_rate: f64) {
         if *filter != self.from {
-            *self = if self.held { Tuned::held(filter, sample_rate) } else { Tuned::of(filter, sample_rate) };
+            *self = Tuned::of(filter, sample_rate);
         }
     }
 }
@@ -196,7 +144,7 @@ impl State {
                 *held = one_pole_lp(y, coeffs.pole, *held);
                 *held
             }),
-            Path::Twos(count) => self.two[..count].iter_mut().zip(coeffs.sections(count)).fold(f64::from(x), |y, (stage, c)| stage.run(c, y)) as f32,
+            Path::Twos(count) => self.two[..count].iter_mut().fold(f64::from(x), |y, stage| stage.run(coeffs.two, y)) as f32,
         };
         if y.is_finite() {
             return y;

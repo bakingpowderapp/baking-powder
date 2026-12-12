@@ -145,12 +145,14 @@
         {
           "chorus": {
             "mode": "standard",
+            "shape": "sine",
             "sync": false,
             "division": "1/4",
             "rateHz": 0.608,
             "depth": 0.1203,
             "centerMs": 8.8,
             "startPhase": 0.5,
+            "level": 1,
             "crossfade": true,
             "dual": true
           }

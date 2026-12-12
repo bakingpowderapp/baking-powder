@@ -300,12 +300,16 @@ impl Filtered for Freak {
         &Freak::MASTER_VIEW_TRAYS
     }
 
-    fn filter(&self, unit: usize) -> &Filter {
-        if unit.is_multiple_of(Freak::FILTERS) { &self.filter1 } else { &self.filter2 }
+    fn filter(&self, unit: usize) -> Filter {
+        if unit.is_multiple_of(Freak::FILTERS) { self.filter1 } else { self.filter2 }
     }
 
-    fn filter_mut(&mut self, unit: usize) -> &mut Filter {
-        if unit.is_multiple_of(Freak::FILTERS) { &mut self.filter1 } else { &mut self.filter2 }
+    fn set_filter(&mut self, unit: usize, filter: Filter) {
+        if unit.is_multiple_of(Freak::FILTERS) {
+            self.filter1 = filter;
+        } else {
+            self.filter2 = filter;
+        }
     }
 }
 

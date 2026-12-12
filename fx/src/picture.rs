@@ -181,7 +181,7 @@ impl Picture {
         self.armed |= dx.abs() >= ARM || dy.abs() >= ARM;
         let armed = self.armed;
         if let Some(Drag::Cut { unit }) = self.drag {
-            return armed && slot.params.filtered_mut().is_some_and(|filtered| filter::drag(x, y, inner, filtered.holds(), filtered.filter_mut(unit)));
+            return armed && slot.params.filtered_mut().is_some_and(|filtered| filter::drag(x, y, inner, unit, filtered));
         }
         match (self.drag, &mut slot.params) {
             (Some(Drag::Handle { .. }), Params::Eq(eq)) => self.moved_handle(x, y, dy, inner, command, eq),

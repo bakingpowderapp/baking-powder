@@ -109,6 +109,7 @@
             "spread": 0.5,
             "startPhase": 0.19,
             "width": 0.7,
+            "level": 1,
             "crossfade": true
           }
         },

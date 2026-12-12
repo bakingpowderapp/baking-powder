@@ -5,6 +5,7 @@ use sdk::division::Division;
 use super::warp::{ENVELOPE_MAX, Loop};
 use sdk::face::Drawn;
 use fx::Slot;
+use fx::params::{ChorusMode, ChorusShape, ChorusStage};
 use sdk::json::{Json, single, tidy};
 use sdk::param::Knob;
 use sdk::schema::{Fields, bounded, index, items, name, one_of, params};
@@ -119,13 +120,38 @@ fn unmotioned(json: &Json, silent: Option<&str>) -> Option<Vec<Json>> {
             let Json::Object(keys) = band else {
                 return band.clone();
             };
-            let kept = keys.iter().filter(|(key, _)| key != "mode" && (own || key != "on")).map(|(key, value)| (key.clone(), if key == MOTION_MODES[2] { unclamped_phaser(value) } else { value.clone() }));
+            let kept = keys.iter().filter(|(key, _)| key != "mode" && (own || key != "on")).map(|(key, value)| (key.clone(), restaged(key, value)));
             Json::Object(kept.chain((!own).then(|| (String::from("on"), Json::Bool(false)))).collect())
         });
         Json::Array(each.collect())
     };
     let row = |kind: &str| Json::Object([(String::from("kind"), Json::from(kind)), (String::from("bandCount"), Json::Number(count as f64)), (String::from("bands"), banded(kind))].into_iter().chain(rest()).collect());
     Some(kinds.into_iter().map(row).collect())
+}
+
+fn restaged(key: &str, value: &Json) -> Json {
+    if key == MOTION_MODES[0] {
+        chorus_stage(value)
+    } else if key == MOTION_MODES[2] {
+        unclamped_phaser(value)
+    } else {
+        value.clone()
+    }
+}
+
+fn chorus_stage(json: &Json) -> Json {
+    let mut stage = ChorusStage::from_json(Some(json), ChorusStage::DEFAULT);
+    if stage.mode == ChorusMode::Classic || stage.dual_heard() {
+        stage.shape = ChorusShape::Sine;
+    }
+    if stage.crossfade {
+        stage.level = 1.0;
+    } else if stage.mode == ChorusMode::Ensemble {
+        stage.level = 1.2;
+    }
+    let mut fields = Fields::new();
+    stage.fields(&ChorusStage::DEFAULT, &mut fields);
+    fields.into_json()
 }
 
 params!(pub(super) impl Return (fields, read, document) {

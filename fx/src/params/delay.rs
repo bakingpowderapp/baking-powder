@@ -114,19 +114,19 @@ impl Filtered for Delay {
         &[&[0, 1], &[2]]
     }
 
-    fn filter(&self, unit: usize) -> &Filter {
+    fn filter(&self, unit: usize) -> Filter {
         match unit {
-            0 => &self.filter1,
-            1 => &self.filter2,
-            _ => &self.feedback_filter,
+            0 => self.filter1,
+            1 => self.filter2,
+            _ => self.feedback_filter,
         }
     }
 
-    fn filter_mut(&mut self, unit: usize) -> &mut Filter {
+    fn set_filter(&mut self, unit: usize, filter: Filter) {
         match unit {
-            0 => &mut self.filter1,
-            1 => &mut self.filter2,
-            _ => &mut self.feedback_filter,
+            0 => self.filter1 = filter,
+            1 => self.filter2 = filter,
+            _ => self.feedback_filter = filter,
         }
     }
 }

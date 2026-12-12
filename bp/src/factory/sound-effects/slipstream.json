@@ -44,6 +44,7 @@
         {
           "chorus": {
             "mode": "standard",
+            "shape": "sine",
             "sync": false,
             "division": "1/4",
             "rateHz": 0.874,
@@ -53,6 +54,7 @@
             "startPhase": 0.326,
             "feedback": 1,
             "filter2": {"cutoffHz": 18379.1737},
+            "level": 1,
             "trimDb": -1.04,
             "crossfade": true,
             "dual": true

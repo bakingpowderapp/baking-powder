@@ -43,6 +43,7 @@
             "depth": 1,
             "centerMs": 34,
             "filter2": {"cutoffHz": 4000},
+            "level": 1,
             "crossfade": true
           }
         },

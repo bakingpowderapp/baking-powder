@@ -104,6 +104,7 @@
         {
           "chorus": {
             "mode": "standard",
+            "shape": "sine",
             "sync": false,
             "division": "1/4",
             "rateHz": 0.22,
@@ -113,6 +114,7 @@
             "startPhase": 0.326,
             "feedback": 0.03,
             "width": 0.97,
+            "level": 1,
             "crossfade": true,
             "dual": true
           }

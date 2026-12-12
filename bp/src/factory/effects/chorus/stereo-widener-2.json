@@ -14,6 +14,7 @@
         "startPhase": 0.5,
         "filter1": {"on": true, "cutoffHz": 26.35},
         "filter2": {"cutoffHz": 4000},
+        "level": 1,
         "trimDb": 4.438,
         "crossfade": true
       }

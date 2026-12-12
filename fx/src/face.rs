@@ -199,7 +199,7 @@ fn draw_filtered<P: Filtered>(face: &Face, list: &mut DrawList, rows: i32, cells
     let site = patch.site(open);
     face.draw_pictured(list, rows, cells, patch, |list, inner| {
         if let Some((index, value)) = &shown {
-            draw_filter(list, inner, &site, patch.holds(), open, &cells[*index], value);
+            draw_filter(list, inner, &site, open, &cells[*index], value);
         }
     });
 }
@@ -258,7 +258,7 @@ impl Slot {
         let Some(filtered) = self.params.filtered() else {
             return false;
         };
-        if let Some(unit) = picture.down_filter(x, y, inner, &filtered.site(open), filtered.holds())
+        if let Some(unit) = picture.down_filter(x, y, inner, &filtered.site(open))
             && let Some(index) = each!(&self.params, |cells, _p| face::opener(cells, unit))
         {
             face.open(index, unit);

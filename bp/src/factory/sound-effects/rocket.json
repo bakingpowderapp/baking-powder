@@ -63,6 +63,7 @@
         {
           "chorus": {
             "mode": "classic",
+            "shape": "sine",
             "sync": false,
             "division": "1/4",
             "rateHz": 0.608,
@@ -71,6 +72,7 @@
             "spread": 0.5,
             "feedback": 0.167,
             "filter2": {"cutoffHz": 20000},
+            "level": 1,
             "crossfade": true
           }
         },

@@ -17,17 +17,13 @@ macro_rules! filter_params {
 pub trait Filtered {
     fn sites(&self) -> &'static [&'static [usize]];
 
-    fn filter(&self, unit: usize) -> &Filter;
+    fn filter(&self, unit: usize) -> Filter;
 
-    fn filter_mut(&mut self, unit: usize) -> &mut Filter;
-
-    fn holds(&self) -> bool {
-        false
-    }
+    fn set_filter(&mut self, unit: usize, filter: Filter);
 
     fn site(&self, unit: usize) -> Vec<(usize, Filter)> {
         let units = self.sites().iter().find(|site| site.contains(&unit)).copied().unwrap_or(&[]);
-        units.iter().map(|&unit| (unit, *self.filter(unit))).collect()
+        units.iter().map(|&unit| (unit, self.filter(unit))).collect()
     }
 }
 
@@ -50,7 +46,7 @@ pub mod transient;
 pub mod utility;
 pub mod volume_lfo;
 
-pub use chorus::{Chorus, ChorusMode, ChorusStage};
+pub use chorus::{Chorus, ChorusMode, ChorusShape, ChorusStage};
 pub use compressor::Compressor;
 pub use delay::{Delay, DelayMode};
 pub use eq::{BandPass, Channel, Eq, EqBand, PassBand, Shape};

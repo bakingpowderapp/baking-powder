@@ -1,7 +1,7 @@
 use sdk::draw::{DrawList, Rect, Tone};
 use sdk::face::{Cell, LABEL_SCALE, PITCH};
 use sdk::font;
-use crate::params::Filter;
+use crate::params::{Filter, Filtered};
 use super::eq::{CURVE_FS, GRID_HZ, HANDLE, db_of_y, handle_at, hz_of_x, x_of_hz, y_of_db};
 use super::{Drag, GRAB, LABEL_PAD, Picture, captioned, plot_over_caption};
 
@@ -11,21 +11,24 @@ fn screen(inner: Rect) -> Rect {
     Rect::new(inner.x, inner.y, inner.w, inner.h - PITCH)
 }
 
-fn level_db(filter: &Filter, hz: f64, held: bool) -> f64 {
-    if held { filter.held_magnitude_db(hz, CURVE_FS) } else { filter.magnitude_db(hz, CURVE_FS) }
+fn handle_db(filter: &Filter) -> f64 {
+    if filter.on { filter.magnitude_db(filter.hz, CURVE_FS) } else { 0.0 }
 }
 
-fn handle_db(filter: &Filter, held: bool) -> f64 {
-    if filter.on { level_db(filter, filter.hz, held) } else { 0.0 }
+fn handle_rect(plot: Rect, filter: &Filter) -> Rect {
+    handle_at(plot, filter.hz, handle_db(filter))
 }
 
-fn handle_rect(plot: Rect, filter: &Filter, held: bool) -> Rect {
-    handle_at(plot, filter.hz, handle_db(filter, held))
+fn sections(filter: &Filter) -> f64 {
+    match filter.path() {
+        sdk::dsp::filter::Path::Twos(count) => count as f64,
+        _ => 1.0,
+    }
 }
 
-pub(crate) fn draw_filter<P>(list: &mut DrawList, inner: Rect, site: &[(usize, Filter)], held: bool, open: usize, cell: &Cell<P>, value: &str) {
+pub(crate) fn draw_filter<P>(list: &mut DrawList, inner: Rect, site: &[(usize, Filter)], open: usize, cell: &Cell<P>, value: &str) {
     let plot = captioned(list, screen(inner), cell, value);
-    let levels: Vec<i32> = (0..plot.w).map(|column| plot.y + y_of_db(site.iter().map(|(_, filter)| level_db(filter, hz_of_x(column, plot.w), held)).sum(), plot.h)).collect();
+    let levels: Vec<i32> = (0..plot.w).map(|column| plot.y + y_of_db(site.iter().map(|(_, filter)| filter.magnitude_db(hz_of_x(column, plot.w), CURVE_FS)).sum(), plot.h)).collect();
     for (column, y) in (0..).zip(&levels) {
         list.fill(Rect::new(plot.x + column, *y, 1, plot.y + plot.h - y), Tone::Ink25);
     }
@@ -44,7 +47,7 @@ pub(crate) fn draw_filter<P>(list: &mut DrawList, inner: Rect, site: &[(usize, F
         before = *y;
     }
     for (number, (unit, filter)) in (1..).zip(site) {
-        let rect = handle_rect(plot, filter, held);
+        let rect = handle_rect(plot, filter);
         let lit = *unit == open;
         list.fill(rect, if lit { Tone::Ink100 } else { Tone::Ground });
         list.frame(rect, 1, if filter.on || lit { Tone::Ink100 } else { Tone::Ink50 });
@@ -52,20 +55,23 @@ pub(crate) fn draw_filter<P>(list: &mut DrawList, inner: Rect, site: &[(usize, F
     }
 }
 
-pub(super) fn drag(x: i32, y: i32, inner: Rect, held: bool, filter: &mut Filter) -> bool {
+pub(super) fn drag(x: i32, y: i32, inner: Rect, unit: usize, filtered: &mut dyn Filtered) -> bool {
     let plot = plot_over_caption(screen(inner));
+    let mut filter = filtered.filter(unit);
     filter.hz = sdk::json::tidy(hz_of_x(x - plot.x, plot.w).clamp(Filter::MIN_HZ, Filter::MAX_HZ));
     if filter.peaked() {
-        filter.q = sdk::json::tidy(filter.q_at(db_of_y(y - plot.y, plot.h), held).clamp(Filter::MIN_Q, Filter::MAX_Q));
+        let db = db_of_y(y - plot.y, plot.h) / sections(&filter);
+        filter.q = sdk::json::tidy(10f64.powf(db / 20.0).clamp(Filter::MIN_Q, Filter::MAX_Q));
     }
+    filtered.set_filter(unit, filter);
     true
 }
 
 impl Picture {
-    pub(crate) fn down_filter(&mut self, x: i32, y: i32, inner: Rect, site: &[(usize, Filter)], held: bool) -> Option<usize> {
+    pub(crate) fn down_filter(&mut self, x: i32, y: i32, inner: Rect, site: &[(usize, Filter)]) -> Option<usize> {
         let plot = plot_over_caption(screen(inner));
         let near = |rect: &Rect| (rect.x + HANDLE / 2 - x).abs() + (rect.y + HANDLE / 2 - y).abs();
-        let grabbed = site.iter().map(|(unit, filter)| (*unit, handle_rect(plot, filter, held))).filter(|(_, rect)| Rect::new(rect.x - GRAB / 2, rect.y - GRAB / 2, rect.w + GRAB, rect.h + GRAB).contains(x, y)).min_by_key(|(_, rect)| near(rect)).map(|(unit, _)| unit);
+        let grabbed = site.iter().map(|(unit, filter)| (*unit, handle_rect(plot, filter))).filter(|(_, rect)| Rect::new(rect.x - GRAB / 2, rect.y - GRAB / 2, rect.w + GRAB, rect.h + GRAB).contains(x, y)).min_by_key(|(_, rect)| near(rect)).map(|(unit, _)| unit);
         self.origin = (x, y);
         self.armed = false;
         self.drag = Some(grabbed.map_or(Drag::Idle, |unit| Drag::Cut { unit }));

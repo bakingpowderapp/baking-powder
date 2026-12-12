@@ -333,14 +333,12 @@ fn same_file(a: &Path, b: &Path) -> bool {
     }
 }
 
-pub(crate) fn rename(path: &str, name: &str) {
-    hold_access(path);
-    let from = Path::new(path);
-    let to = from.with_file_name(name);
-    if to.exists() && !same_file(from, &to) {
-        return;
-    }
-    let _ = std::fs::rename(from, to);
+pub(crate) fn relocate(from: &str, to: &str) {
+    hold_access(from);
+    hold_access(to);
+    let (source, target) = (Path::new(from), Path::new(to));
+    let landed = (!target.exists() || same_file(source, target)) && std::fs::rename(source, target).is_ok();
+    with_app(|app| app.relocated(from, landed));
 }
 
 pub(crate) fn trash(path: &str) {

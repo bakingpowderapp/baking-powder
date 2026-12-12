@@ -1341,6 +1341,11 @@ impl Host for App {
         self.requests.push(Request::List { path: folder });
     }
 
+    fn relocate(&mut self, from: String, to: String) {
+        self.agent.lands_at = Some((from.clone(), format!("{from} would not move to {to}")));
+        self.requests.push(Request::Move { from, to });
+    }
+
     fn trash(&mut self, path: String) {
         self.agent.lands_at = Some((path.clone(), format!("{path} would not go to the trash")));
         self.requests.push(Request::Delete { path });

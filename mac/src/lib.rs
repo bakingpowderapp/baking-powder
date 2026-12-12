@@ -11,7 +11,7 @@ use objc::{Bool, NO, NSPoint, NSRect, Sel, YES, alloc, class, id, msg, nil, nsst
 use std::cell::{Cell, RefCell};
 use std::ffi::{CString, c_void};
 use drag::{drag_out, dragging_entered, perform_drag_operation, source_operation_mask};
-use files::{Told, default_path, finish_writes, hold_folders, keep_access, list, listing, open, own_path, read_file, rename, reveal, scan, session_path, settle_lists, settle_scans, settle_writes, stow, sweep, trash, write_later, write_own};
+use files::{Told, default_path, finish_writes, hold_folders, keep_access, list, listing, open, own_path, read_file, relocate, reveal, scan, session_path, settle_lists, settle_scans, settle_writes, stow, sweep, trash, write_later, write_own};
 use panels::{ask_later, export_panel, folder_panel, panel, save_file, string_of};
 
 pub(crate) type CGContextRef = *mut c_void;
@@ -367,7 +367,7 @@ pub(crate) fn handle(request: Request) {
         }
         Request::List { path } => list(path),
         Request::Scan { path } => scan(path),
-        Request::Rename { path, name } => rename(&path, &name),
+        Request::Move { from, to } => relocate(&from, &to),
         Request::Delete { path } => trash(&path),
         Request::Reveal { path } => reveal(&path),
         Request::Keep { path, text } => write_later(path, text.into_bytes(), Told::Nobody),

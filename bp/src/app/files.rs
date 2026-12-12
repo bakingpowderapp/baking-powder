@@ -677,7 +677,7 @@ impl App {
             browser::Action::Load { name, description, preset, .. } => self.load_preset(name, description, preset, None),
             browser::Action::Open { path, name } => self.ask_open(path, name),
             browser::Action::Rename { path, name, parent } => {
-                self.requests.push(Request::Rename { path, name });
+                self.requests.push(Request::Move { to: format!("{parent}/{name}"), from: path });
                 self.requests.push(Request::List { path: parent });
             }
             browser::Action::Delete { path, parent } => {
@@ -1260,6 +1260,10 @@ impl App {
 
     pub fn trashed(&mut self, path: &str, gone: bool) {
         self.agent.landed(path, gone);
+    }
+
+    pub fn relocated(&mut self, from: &str, landed: bool) {
+        self.agent.landed(from, landed);
     }
 
     pub fn exported(&mut self, path: String, written: bool) {

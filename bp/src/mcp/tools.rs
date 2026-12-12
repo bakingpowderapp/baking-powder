@@ -26,6 +26,7 @@ pub trait Host {
     fn shelves(&self) -> Vec<Shelf>;
     fn relist(&mut self, folder: String);
     fn trash(&mut self, path: String);
+    fn relocate(&mut self, from: String, to: String);
     fn hearts(&self) -> Vec<String>;
     fn heart(&mut self, path: String, on: bool) -> bool;
     fn revisions(&mut self) -> &mut write::Revisions;
@@ -477,6 +478,7 @@ fn added(host: &mut dyn Host, args: &Json) -> Result<String, String> {
 fn renamed(host: &mut dyn Host, args: &Json) -> Result<String, String> {
     let (path, name) = (shelved(host, args, "path")?.ok_or("path is needed")?, text_arg(args, "name").ok_or("name is needed")?);
     let landed = library::renamed(&host.shelves(), &path, name)?;
+    host.relocate(path.clone(), landed.clone());
     host.relist(library::parent(&path));
     Ok(format!("Renamed to {landed}"))
 }
@@ -484,6 +486,7 @@ fn renamed(host: &mut dyn Host, args: &Json) -> Result<String, String> {
 fn relocated(host: &mut dyn Host, args: &Json) -> Result<String, String> {
     let (path, to) = (shelved(host, args, "path")?.ok_or("path is needed")?, shelved(host, args, "to")?.ok_or("to is needed")?);
     let landed = library::relocated(&host.shelves(), &path, &to)?;
+    host.relocate(path.clone(), landed.clone());
     host.relist(library::parent(&path));
     host.relist(to);
     Ok(format!("Moved to {landed}"))

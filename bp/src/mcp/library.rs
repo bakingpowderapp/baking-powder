@@ -675,8 +675,7 @@ pub(super) fn renamed(shelves: &[Shelf], path: &str, name: &str) -> Result<Strin
     {
         return Err(format!("name ends in the file's own .{own}, as renaming in the browser keeps it, so the file stays the kind it is"));
     }
-    let to = Path::new(path).with_file_name(name);
-    moved(path, &to)
+    clear(path, &Path::new(path).with_file_name(name))
 }
 
 pub(super) fn relocated(shelves: &[Shelf], path: &str, folder: &str) -> Result<String, String> {
@@ -686,10 +685,12 @@ pub(super) fn relocated(shelves: &[Shelf], path: &str, folder: &str) -> Result<S
         return Err(format!("{} is a Factory folder, which takes nothing", shelf.name));
     }
     let name = Path::new(path).file_name().ok_or_else(|| format!("{path} has no file name"))?;
-    let to = Path::new(folder).join(name);
-    clear(path, &to)?;
+    let landing = clear(path, &Path::new(folder).join(name))?;
+    if Path::new(folder).starts_with(path) {
+        return Err(format!("{path} is a folder and {folder} lies inside it, so it cannot move there"));
+    }
     std::fs::create_dir_all(folder).map_err(|error| format!("{folder} could not be made: {error}"))?;
-    moved(path, &to)
+    Ok(landing)
 }
 
 fn clear(from: &str, to: &Path) -> Result<String, String> {
@@ -700,12 +701,6 @@ fn clear(from: &str, to: &Path) -> Result<String, String> {
     if to.exists() && landing != from {
         return Err(format!("{landing} is already there"));
     }
-    Ok(landing)
-}
-
-fn moved(from: &str, to: &Path) -> Result<String, String> {
-    let landing = clear(from, to)?;
-    std::fs::rename(from, to).map_err(|error| format!("{from} would not move: {error}"))?;
     Ok(landing)
 }
 

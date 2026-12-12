@@ -163,7 +163,7 @@ pub enum Request {
     Folder { at: Option<String> },
     List { path: String },
     Scan { path: String },
-    Rename { path: String, name: String },
+    Move { from: String, to: String },
     Delete { path: String },
     Reveal { path: String },
     Keep { path: String, text: String },

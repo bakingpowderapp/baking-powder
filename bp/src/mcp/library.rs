@@ -669,6 +669,12 @@ pub(super) fn renamed(shelves: &[Shelf], path: &str, name: &str) -> Result<Strin
     if name.is_empty() || name.contains('/') || name.starts_with('.') {
         return Err(String::from("name is a file name alone, not hidden, no slash; move changes folder"));
     }
+    let extension = |file: &str| Path::new(file).extension().and_then(|extension| extension.to_str()).map(str::to_ascii_lowercase);
+    if let Some(own) = extension(path).filter(|_| !Path::new(path).is_dir())
+        && extension(name).as_ref() != Some(&own)
+    {
+        return Err(format!("name ends in the file's own .{own}, as renaming in the browser keeps it, so the file stays the kind it is"));
+    }
     let to = Path::new(path).with_file_name(name);
     moved(path, &to)
 }

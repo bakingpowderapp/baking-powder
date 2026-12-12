@@ -651,11 +651,11 @@ pub(super) fn rerowed(lane: &Json, later: &impl Fn(usize) -> usize) -> Json {
 
 fn aimed(lanes: &Automation, on: impl Fn(usize) -> bool) -> Option<String> {
     let held = |row: Option<usize>| row.is_some_and(&on);
-    let found = [
-        (lanes.curves.iter().filter(|curve| held(curve.aim.row())).count(), "curve"),
-        (lanes.lfos.iter().filter(|lfo| held(lfo.aim.row())).count(), "LFO lane"),
-    ];
-    let said: Vec<String> = found.into_iter().filter(|(count, _)| *count > 0).map(|(count, noun)| counted(count, noun)).collect();
+    lanes_said(lanes.curves.iter().filter(|curve| held(curve.aim.row())).count(), lanes.lfos.iter().filter(|lfo| held(lfo.aim.row())).count())
+}
+
+fn lanes_said(curves: usize, lfos: usize) -> Option<String> {
+    let said: Vec<String> = [(curves, "curve"), (lfos, "LFO lane")].into_iter().filter(|(count, _)| *count > 0).map(|(count, noun)| counted(count, noun)).collect();
     (!said.is_empty()).then(|| said.join(", "))
 }
 
@@ -1085,11 +1085,22 @@ pub(super) fn flattened(app: &dyn tools::Host, document: &Json, steps: &[String]
         return Err(format!("{at} can't be flattened: {reason}"));
     }
     let sent = app.sent(&project);
+    let was = project.tracks[index].clone();
     match flatten::row(&mut project, index, row, &sent) {
         Flattened::Nothing => Err(format!("{at} has nothing to flatten")),
         Flattened::Printed => {
-            let above = if row > 0 { ", and so are the midi rows feeding it, as no Core stays behind to play the notes as written" } else { "" };
-            edits(&project, document, Scope::Track(index), marks, marks, &format!("Flattened {at}: {}, its arp off, velocity 127 and transposeSemitones 0{above}", printed(&project, index)))
+            let now = &project.tracks[index];
+            let fed = (0..row).filter(|&above| was.rack[above] != now.rack[above]).count();
+            let above = tally(fed, "midi row", " feeding it").map_or_else(String::new, |rows| format!(", and so are the {rows}, their forceKey off too"));
+            let clips = if was.clips.len() == now.clips.len() { String::new() } else { format!(", {} before", was.clips.len()) };
+            let mut did = format!("Flattened {at}: {}{clips}, its arp off, velocity 127 and transposeSemitones 0{above}", printed(&project, index));
+            if let Some(lanes) = lanes_said(was.automation.curves.len() - now.automation.curves.len(), was.automation.lfos.len() - now.automation.lfos.len()) {
+                did.push_str(&format!("; {lanes} on {} dropped, the print holding what they did", if fed > 0 { "those rows" } else { "it" }));
+            }
+            if let Some(source) = was.follows {
+                did.push_str(&format!("; follows {source} dropped, the print holding the notes it gave"));
+            }
+            edits(&project, document, Scope::Track(index), marks, marks, &did)
         }
         Flattened::Split { removed, copied, muted } => {
             let landed = index + 1;
@@ -1099,6 +1110,13 @@ pub(super) fn flattened(app: &dyn tools::Host, document: &Json, steps: &[String]
             }
             if copied {
                 did.push_str("; the effects below it are copied there");
+            }
+            if let Some(lanes) = aimed(&was.automation, |aim| aim == row) {
+                did.push_str(&format!("; {lanes} on {at} dropped, the print holding what they did"));
+            }
+            let followers = project.tracks.iter().filter(|track| track.follows == Some(landed)).count();
+            if let Some(tracks) = tally(followers, "track", &format!(" following tracks/{index} now follow tracks/{landed}, which plays their notes")) {
+                did.push_str(&format!("; {tracks}"));
             }
             edits(&project, document, Scope::Whole, marks, marks, &did).map(|edits| shifting(edits, vec![Shift::Insert(landed)]))
         }

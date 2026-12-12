@@ -54,6 +54,7 @@ pub trait Host {
     fn sent(&self, project: &Project) -> Sent;
     fn fresh_row(&self, kind: &str) -> Option<Row>;
     fn bounce_join(&self, parts: &[Clip], span: (i32, i32), bpm: f64, bounces: &mut Bounces) -> Result<File, String>;
+    fn bounce_clip(&self, clip: &Clip, bpm: f64, bounces: &mut Bounces) -> Result<Option<File>, String>;
     fn keep_wave(&mut self, wave: Arc<Wave>);
     fn alike(&self, _clips: &[Clip], _like: usize) -> Vec<usize> {
         Vec::new()

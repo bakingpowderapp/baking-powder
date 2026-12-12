@@ -1450,7 +1450,7 @@ fn edit(host: &dyn Host, args: &Json, steps: Vec<String>, document: &Json, missi
     if operation == "join"
         && let Some(Json::Array(clips)) = args.get("join")
     {
-        return arrange::reclipped(document, |document| arrange::stacked_clips(clips, document, &steps));
+        return arrange::reclipped(document, |document| arrange::stacked_clips(clips, document, &steps, host, bounces));
     }
     if let Some(verb) = arrange::verb(operation) {
         return arrange::reclipped(document, |document| arrange::arranged(verb, args, document, &steps, host, bounces));

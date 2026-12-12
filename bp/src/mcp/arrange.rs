@@ -12,7 +12,7 @@ const MOST_COPIES: i32 = 1024;
 const MOST_LAID: usize = 4096;
 const MOST_BARS: usize = 6;
 const MOST_MATCHED: usize = 12;
-const STACKS: &str = "join takes beats, or a list of two or more MIDI clip paths like tracks/0/clips/2, one a track";
+const STACKS: &str = "join takes beats, or a list of clip paths like tracks/0/clips/2";
 const CLIP_TAG: char = '\u{1}';
 const LOCKED: &str = "automation left where it was, as automationLock is on";
 
@@ -357,7 +357,7 @@ fn consolidated(project: &mut Project, scope: Scope, from: Beat, length: Beat, h
     Ok(format!("Joined beats {} to {}, {}: {said}", from.said, tidy(from.said + length.said), bars(&[(start, end)])))
 }
 
-pub(super) fn stacked_clips(list: &[Json], document: &Json, steps: &[String]) -> Result<Vec<Edit>, String> {
+pub(super) fn stacked_clips(list: &[Json], document: &Json, steps: &[String], host: &dyn tools::Host, bounces: &mut tools::Bounces) -> Result<Vec<Edit>, String> {
     if !steps.is_empty() {
         return Err(format!("join with a list of clips takes no path; {} was given", path::joined(steps)));
     }
@@ -372,18 +372,94 @@ pub(super) fn stacked_clips(list: &[Json], document: &Json, steps: &[String]) ->
         let (track, index) = found.ok_or_else(|| format!("{at} is not a clip path like tracks/0/clips/2"))?;
         let owner = project.tracks.get(track).ok_or_else(|| format!("No track at tracks/{track}: the project has {}", counted(project.tracks.len(), "track")))?;
         let clip = sorted_slot(document, track, index).and_then(|slot| owner.clips.get(slot)).ok_or_else(|| format!("No clip at {at}: the track has {}", counted(owner.clips.len(), "clip")))?;
-        if owner.audio || clip.file.is_some() {
-            return Err(format!("{at} plays a wave; only MIDI clips stack"));
+        if !picked.iter().any(|(known, written, _)| (*known, *written) == (track, index)) {
+            picked.push((track, index, clip.clone()));
         }
-        if picked.iter().any(|(known, ..)| *known == track) {
-            return Err(format!("tracks/{track} holds two of the clips; along one track, join takes beats with fromBeat at tracks/{track}"));
-        }
-        picked.push((track, index, clip.clone()));
     }
-    if picked.len() < 2 {
+    if picked.is_empty() {
         return Err(String::from(STACKS));
     }
-    picked.sort_by_key(|(track, ..)| *track);
+    picked.sort_by_key(|(track, _, clip)| (*track, clip.start));
+    let bpm = project.bpm;
+    let named = |track: usize, index: usize| format!("tracks/{track}/clips/{index}");
+    let mut tracks: Vec<usize> = picked.iter().map(|(track, ..)| *track).collect();
+    tracks.dedup();
+    let (mut lines, mut along, mut singles) = (Vec::new(), false, Vec::new());
+    for track in tracks {
+        let mine: Vec<&(usize, usize, Clip)> = picked.iter().filter(|(owner, ..)| *owner == track).collect();
+        if let [(_, index, clip)] = mine.as_slice() {
+            let at = named(track, *index);
+            if clip.file.is_none() {
+                if project.tracks[track].audio {
+                    lines.push(format!("{at} holds no wave, so it stays as it was"));
+                } else {
+                    singles.push((track, *index, clip.clone()));
+                }
+                continue;
+            }
+            match host.bounce_clip(clip, bpm, bounces).map_err(|why| format!("{at}: {why}"))? {
+                Some(file) => {
+                    lines.push(format!("{at} {}", bounced_into(&file.name, bounces.render)));
+                    if let Some(held) = project.tracks[track].clips.iter_mut().find(|held| held.start == clip.start) {
+                        held.file = Some(file);
+                    }
+                }
+                None => lines.push(format!("{at} already plays its whole wave, so it stays as it was")),
+            }
+            continue;
+        }
+        let starts: Vec<i32> = mine.iter().map(|(.., clip)| clip.start).collect();
+        let owner = &mut project.tracks[track];
+        let mut parts = Vec::new();
+        owner.clips.retain(|clip| {
+            let taken = starts.contains(&clip.start);
+            if taken {
+                parts.push(clip.clone());
+            }
+            !taken
+        });
+        let start = parts[0].start;
+        let end = parts.iter().map(Clip::end).max().unwrap_or(start);
+        let whole = parts.last().is_some_and(|part| part.end() == end);
+        let (file, wave) = match parts.iter().find_map(|part| part.file.clone()) {
+            None => (None, None),
+            Some(first) if whole && parts.windows(2).all(|pair| continues(&pair[0], &pair[1], bpm)) => (Some(first), Some(String::from("its audio playing on from one wave, so nothing bounced"))),
+            Some(_) => {
+                let file = host.bounce_join(&parts, (start, end), bpm, bounces).map_err(|why| format!("tracks/{track}: {why}"))?;
+                let wave = format!("its audio {}", bounced_into(&file.name, bounces.render));
+                (Some(file), Some(wave))
+            }
+        };
+        let replaced = owner.clips.iter().filter(|other| other.start >= start && other.end() <= end).count();
+        let trimmed = owner.clips.iter().filter(|other| other.start < end && other.end() > start).count().saturating_sub(replaced);
+        let silent = parts.iter().map(|part| part.notes.iter().filter(|note| note.start >= part.beats()).count()).sum::<usize>();
+        let merged = joined(&parts, start, end, file);
+        let notes = merged.notes.len();
+        owner.place(merged, bpm);
+        let landed = owner.clips.iter().position(|clip| clip.start == start).unwrap_or_default();
+        let from: Vec<String> = mine.iter().map(|(_, index, _)| named(track, *index)).collect();
+        let said = listed([tally(notes, "note", " kept"), tally(silent, "silent note", " lying beyond a clip's end dropped rather than sounded"), tally(replaced, "other clip", " there replaced"), tally(trimmed, "other clip", " there trimmed"), wave], "no notes");
+        lines.push(format!("{} joined into tracks/{track}/clips/{landed}, beats {} to {}: {said}", from.join(", "), tidy(beats(start)), tidy(beats(end))));
+        along = true;
+    }
+    let left: Vec<String> = singles.iter().map(|(track, index, _)| named(*track, *index)).collect();
+    let stays = |why: &str| format!("{} stayed as {}, {why}", left.join(", "), if left.len() == 1 { "it was" } else { "they were" });
+    match (along, singles.len()) {
+        (_, 0) => {}
+        (true, _) => lines.push(stays("as ⌘J stacks clips only when no track holds two of them")),
+        (false, 1) => lines.push(stays("as a stack takes MIDI clips on two tracks or more")),
+        (false, _) => lines.push(stacked_singles(&mut project, &singles, &left)),
+    }
+    let did = format!("Joined clips as ⌘J does: {}", lines.join("; "));
+    let marks = marks_of(document);
+    edits(&project, document, Scope::Whole, marks, marks, &did)
+}
+
+fn bounced_into(name: &str, render: bool) -> String {
+    if render { format!("bounced into the new wave {name}") } else { format!("would bounce into the new wave {name}, which a preview does not render") }
+}
+
+fn stacked_singles(project: &mut Project, picked: &[(usize, usize, Clip)], from: &[String]) -> String {
     let (top, first) = (picked[0].0, picked[0].2.start);
     let start = picked.iter().map(|(.., clip)| clip.start).min().unwrap_or(first);
     let end = picked.iter().map(|(.., clip)| clip.end()).max().unwrap_or(start);
@@ -397,11 +473,8 @@ pub(super) fn stacked_clips(list: &[Json], document: &Json, steps: &[String]) ->
     let kept = merged.notes.len();
     project.tracks[top].place(merged, bpm);
     let landed = project.tracks[top].clips.iter().position(|clip| clip.start == start).unwrap_or_default();
-    let from: Vec<String> = picked.iter().map(|(track, index, _)| format!("tracks/{track}/clips/{index}")).collect();
     let said = listed([tally(kept, "note", " kept"), tally(sounding.saturating_sub(kept), "double", " dropped"), tally(beside, "other clip", &format!(" of tracks/{top} there taken in"))], "no notes");
-    let did = format!("Stacked {} into tracks/{top}/clips/{landed}, beats {} to {}, {}: {said}; the lower clips stay", from.join(", "), tidy(beats(start)), tidy(beats(end)), bars(&[(start, end)]));
-    let marks = marks_of(document);
-    edits(&project, document, Scope::Track(top), marks, marks, &did)
+    format!("{} stacked into tracks/{top}/clips/{landed}, beats {} to {}, {}: {said}; the lower clips stay", from.join(", "), tidy(beats(start)), tidy(beats(end)), bars(&[(start, end)]))
 }
 
 pub(super) fn regrouped(given: &Json, document: &Json, steps: &[String]) -> Result<Option<Vec<Edit>>, String> {

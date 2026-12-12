@@ -87,7 +87,7 @@ pub(super) const EXPORT_ITEMS: [(Export, &str); 4] = [
 
 const VERSIONS_MANUAL: &str = "a save file's snapshots of the document, each with savedAt; an export may drop them";
 const WAVES_MANUAL: &str = "wave pool: name, sampleRateHz, channels, sourcePath, pcm16Base64. Unloaded waves keep name/sourcePath; reads and audio-free exports give seconds in place of samples. Missing samples load from sourcePath or a matching WAV in browser folders; resaving embeds them.";
-const FOLDERS_MANUAL: &str = "absolute paths of the browser's folders, in order; left out for none";
+const FOLDERS_MANUAL: &str = "read only: absolute paths of the browser's folders, in order; left out for none; library with add true asks the user to add one";
 const FOLDER_PROMPT_MANUAL: &str = "read only: the app's folder prompts, asked by library with add true or the user's own add, oldest first: the last 8, and every unanswered one. Each holds asked, the folder it named, left out when it named none; state, waiting behind an earlier prompt, open while it waits for the user, picked once they chose a folder or cancelled once they closed it; and folder, the one picked, which joins folders and may differ from asked. Left out until one is asked";
 pub(super) type Fresh = fn() -> Track;
 pub(super) const ADD_ITEMS: [(Fresh, &str); 2] = [(Track::blank, MIDI), (Track::audio, AUDIO)];

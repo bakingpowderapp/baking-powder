@@ -4,7 +4,7 @@ use sdk::face::{self, CELL, FRAME, PITCH};
 use fx::Kind;
 use crate::grid;
 use sdk::keyboard::Key;
-use crate::project::{BUSES, Cores, RACK_ROWS, Row, band_rows, level, set_level, shown as window, split, taken, top_of, tops};
+use crate::project::{BUSES, Cores, RACK_ROWS, Row, band_rows, group, idle_rows, level, set_level, shown as window, split, taken, top_of, tops};
 
 pub const H: i32 = face::H;
 pub const SHOWN: usize = face::ROWS as usize;
@@ -105,6 +105,13 @@ struct Level {
     moved: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Bound {
+    Here,
+    Send,
+    Column,
+}
+
 #[derive(Clone, Copy)]
 struct Grip {
     row: usize,
@@ -113,7 +120,7 @@ struct Grip {
     at: (i32, i32),
     armed: bool,
     removable: bool,
-    landing: bool,
+    bound: Bound,
     pinned: bool,
 }
 
@@ -167,6 +174,7 @@ impl Panel {
 
 pub struct Rack {
     w: i32,
+    rows: usize,
     hover: Hit,
     mix: Option<Mix>,
     level: Option<Level>,
@@ -174,6 +182,7 @@ pub struct Rack {
     marquee: Option<Marquee>,
     panel: Option<Panel>,
     picked: Vec<usize>,
+    guest: Option<(usize, i32)>,
     scroll: usize,
     wheel: i32,
     bus: usize,
@@ -202,16 +211,20 @@ fn touching(a: Rect, b: Rect) -> bool {
 }
 
 impl Rack {
-    pub fn new(w: i32) -> Rack {
-        Rack { w, hover: Hit::Nothing, mix: None, level: None, grip: None, marquee: None, panel: None, picked: Vec::new(), scroll: 0, wheel: 0, bus: 0, lead: 0, listing: Listing::Rack, listed: Vec::new(), room: true, cores: 0 }
+    pub fn new(w: i32, rows: usize) -> Rack {
+        Rack { w, rows, hover: Hit::Nothing, mix: None, level: None, grip: None, marquee: None, panel: None, picked: Vec::new(), guest: None, scroll: 0, wheel: 0, bus: 0, lead: 0, listing: Listing::Rack, listed: Vec::new(), room: true, cores: 0 }
     }
 
     pub fn close(&mut self) {
-        *self = Rack { scroll: self.scroll, bus: self.bus, listing: self.listing, ..Rack::new(self.w) };
+        *self = Rack { scroll: self.scroll, bus: self.bus, listing: self.listing, ..Rack::new(self.w, self.rows) };
     }
 
     pub fn list(&mut self, listing: Listing) {
         self.listing = listing;
+    }
+
+    pub fn fit(&mut self, w: i32) {
+        self.w = w;
     }
 
     fn racked(&self) -> bool {
@@ -256,11 +269,11 @@ impl Rack {
     }
 
     fn bounds(&self) -> Rect {
-        Rect::new(0, 0, self.w, H)
+        Rect::new(0, 0, self.w, self.rows as i32 * PITCH + FRAME)
     }
 
     fn slots(&self) -> usize {
-        SHOWN - self.lead
+        self.rows - self.lead
     }
 
     fn slot_y(&self, slot: usize) -> i32 {
@@ -329,10 +342,25 @@ impl Rack {
         self.add_slot().map(|slot| self.name_cell(self.slot_y(slot)))
     }
 
+    fn slot_at(&self, top: i32) -> usize {
+        (top - self.slot_y(0) + PITCH / 2).div_euclid(PITCH).clamp(0, self.slots() as i32 - 1) as usize
+    }
+
     fn drop_row(&self, grip: Grip) -> usize {
-        let top = grip.at.1 - grip.grab - self.slot_y(0);
-        let slot = (top + PITCH / 2).div_euclid(PITCH).clamp(0, self.slots() as i32 - 1) as usize;
+        let slot = self.slot_at(grip.at.1 - grip.grab);
         self.listed.get((slot + self.top()).min(self.listed.len().saturating_sub(1))).copied().unwrap_or(grip.row)
+    }
+
+    fn guest_place(&self, top: i32) -> usize {
+        (self.slot_at(top) + self.top()).min(self.listed.len())
+    }
+
+    fn start(&self, rows: &[Row]) -> usize {
+        match self.listing {
+            Listing::Rack if self.lead > 0 => window(rows, self.bus).start,
+            Listing::Rack => 0,
+            Listing::Band(head, band) => band_rows(rows, head).get(band).map_or(head + 1, |rows| rows.start),
+        }
     }
 
     fn inside(&self, x: i32, y: i32) -> bool {
@@ -352,7 +380,7 @@ impl Rack {
     }
 
     fn search_row(&self) -> usize {
-        (self.add_slot().unwrap_or(0) + self.lead + 1).min(SHOWN - 1 - LEAST)
+        (self.add_slot().unwrap_or(0) + self.lead + 1).min(self.rows.saturating_sub(1 + LEAST))
     }
 
     fn search_cell(&self) -> Rect {
@@ -361,11 +389,11 @@ impl Rack {
 
     fn menu_rect(&self) -> Rect {
         let top = self.search_row() as i32 * PITCH;
-        Rect::new(0, top, self.w, H - top)
+        Rect::new(0, top, self.w, self.bounds().h - top)
     }
 
     fn sight(&self) -> usize {
-        SHOWN - 1 - self.search_row()
+        self.rows - 1 - self.search_row()
     }
 
     fn option_cell(&self, place: usize) -> Rect {
@@ -435,8 +463,8 @@ impl Rack {
         self.panel.is_some()
     }
 
-    pub fn held(&self) -> Option<usize> {
-        self.lifting().map(|grip| grip.row)
+    pub fn held(&self) -> Option<(usize, i32)> {
+        self.lifting().map(|grip| (grip.row, grip.grab))
     }
 
     fn lifting(&self) -> Option<Grip> {
@@ -451,7 +479,24 @@ impl Rack {
     }
 
     pub fn landing(&self) -> Option<usize> {
-        self.grip.filter(|grip| grip.armed && grip.landing).map(|grip| grip.row)
+        self.grip.filter(|grip| grip.armed && grip.bound == Bound::Send).map(|grip| grip.row)
+    }
+
+    pub fn expect(&mut self, guest: Option<(usize, i32)>) -> bool {
+        let changed = guest != self.guest;
+        self.guest = guest;
+        changed
+    }
+
+    pub fn arrival(&mut self, rows: &[Row]) -> Option<(usize, usize)> {
+        self.frame(rows);
+        let (_, top) = self.guest?;
+        let place = self.guest_place(top);
+        let at = match self.listed.get(place) {
+            Some(&row) => row,
+            None => self.listed.last().map_or_else(|| self.start(rows), |&last| group(rows, last).end),
+        };
+        Some((place, at))
     }
 
     pub fn picked(&self) -> Vec<usize> {
@@ -609,13 +654,13 @@ impl Rack {
         match hit {
             Hit::Grip(row) if fixed(rows, row) => {
                 self.picked = vec![row];
-                self.grip = Some(Grip { row, grab: y - MASTER_Y, origin_y: y, at: (x, y), armed: false, removable: false, landing: false, pinned: true });
+                self.grip = Some(Grip { row, grab: y - MASTER_Y, origin_y: y, at: (x, y), armed: false, removable: false, bound: Bound::Here, pinned: true });
                 (true, None)
             }
             Hit::Grip(row) => {
                 let lifts = |picked: usize| picked < rows.len() && removable(rows, picked, offer, self.cores);
                 let removable = if self.grouped(row) { self.picked.iter().any(|&picked| lifts(picked)) } else { removable(rows, row, offer, self.cores) };
-                self.grip = Some(Grip { row, grab: y - self.row_y(row), origin_y: y, at: (x, y), armed: false, removable, landing: false, pinned: false });
+                self.grip = Some(Grip { row, grab: y - self.row_y(row), origin_y: y, at: (x, y), armed: false, removable, bound: Bound::Here, pinned: false });
                 (false, None)
             }
             Hit::Name(row) if !rows[row].mixes() => {
@@ -646,7 +691,7 @@ impl Rack {
         }
     }
 
-    pub fn moved(&mut self, x: i32, y: i32, offer: Offer, rows: &mut Vec<Row>, landing: bool) -> bool {
+    pub fn moved(&mut self, x: i32, y: i32, offer: Offer, rows: &mut Vec<Row>, bound: Bound) -> bool {
         if let Some(level) = &mut self.level {
             let dy = level.origin_y - y;
             if !level.moved && dy.abs() < ARM {
@@ -671,7 +716,7 @@ impl Rack {
         if let Some(grip) = &mut self.grip {
             grip.at = (x, y);
             grip.armed |= (y - grip.origin_y).abs() >= ARM || outside;
-            grip.landing = landing;
+            grip.bound = bound;
             return grip.armed;
         }
         if let Some(mut marquee) = self.marquee.take() {
@@ -721,7 +766,7 @@ impl Rack {
             if grip.pinned {
                 return (true, None);
             }
-            if grip.landing {
+            if grip.bound != Bound::Here {
                 return (true, Some(Action::Land(grip.row)));
             }
             if grip.removable && self.discards(x, y) {
@@ -767,8 +812,10 @@ impl Rack {
         self.frame(rows);
         let open = open.map(|open| self.lists(rows, open));
         let tracked = offer.tracked();
+        let idle = idle_rows(rows);
         let lifted = self.lifting().filter(|grip| grip.armed);
-        let landing = lifted.is_some_and(|grip| grip.landing);
+        let bound = lifted.map_or(Bound::Here, |grip| grip.bound);
+        let landing = bound != Bound::Here;
         let discarding = !landing && lifted.is_some_and(|grip| grip.removable && self.discards(grip.at.0, grip.at.1));
         let leaving = landing || discarding;
         let mut order: Vec<usize> = self.listed.clone();
@@ -783,19 +830,22 @@ impl Rack {
                 }
             }
         }
+        if let Some((row, top)) = self.guest {
+            order.insert(self.guest_place(top).min(order.len()), row);
+        }
         let top = self.top();
         let last = (top + self.slots()).min(order.len());
         let resting = &order[top.min(last)..last];
         let mut lit: Vec<Rect> = Vec::new();
         for (row, y) in self.master().into_iter().chain(resting.iter().enumerate().map(|(slot, &row)| (row, self.slot_y(slot)))) {
             let cells = self.row_cells(y);
-            if lifted.is_some_and(|grip| grip.row == row) {
+            if lifted.is_some_and(|grip| grip.row == row) || self.guest.is_some_and(|(guest, _)| guest == row) {
                 for cell in cells {
                     list.frame(cell, FRAME, Tone::Ink100);
                 }
                 continue;
             }
-            self.draw_row(list, cells, row, &rows[row], open == Some(row), solo, curved.get(row) == Some(&true), tracked);
+            self.draw_row(list, cells, row, &rows[row], open == Some(row), solo, curved.get(row) == Some(&true), tracked, idle[row]);
             lit.extend(self.lit(cells, row, &rows[row], open == Some(row), solo, tracked));
         }
         for slot in resting.len()..self.slots() {
@@ -828,17 +878,20 @@ impl Rack {
                 list.divide(cell, next, FRAME);
             }
         }
-        if let Some(grip) = lifted {
-            let lift = grip.at.1 - grip.grab;
-            if leaving {
-                list.frame(self.row_rect(lift), FRAME, Tone::Ink25);
-            } else {
-                let cells = self.row_cells(lift);
-                for cell in cells {
-                    list.fill(cell, Tone::Ground);
-                }
-                self.draw_row(list, cells, grip.row, &rows[grip.row], open == Some(grip.row), solo, curved.get(grip.row) == Some(&true), tracked);
+        let floating = match lifted {
+            Some(grip) if !leaving => Some((grip.row, grip.at.1 - grip.grab)),
+            Some(grip) if bound != Bound::Column => {
+                list.frame(self.row_rect(grip.at.1 - grip.grab), FRAME, Tone::Ink25);
+                None
             }
+            _ => None,
+        };
+        for (row, lift) in floating.into_iter().chain(self.guest) {
+            let cells = self.row_cells(lift);
+            for cell in cells {
+                list.fill(cell, Tone::Ground);
+            }
+            self.draw_row(list, cells, row, &rows[row], open == Some(row), solo, curved.get(row) == Some(&true), tracked, idle[row]);
         }
         if let Some(marquee) = self.marquee.as_ref().filter(|marquee| marquee.armed) {
             grid::draw_marquee(list, grid::marquee(marquee.origin, marquee.at).intersect(self.bounds()));
@@ -875,7 +928,7 @@ impl Rack {
         cells.into_iter().zip([self.grouped(row), open, square]).filter(|(_, on)| *on).map(|(cell, _)| cell)
     }
 
-    fn draw_row(&self, list: &mut DrawList, [grip, name, square]: [Rect; 3], row: usize, entry: &Row, open: bool, soloed: Option<(usize, bool)>, curved: bool, tracked: bool) {
+    fn draw_row(&self, list: &mut DrawList, [grip, name, square]: [Rect; 3], row: usize, entry: &Row, open: bool, soloed: Option<(usize, bool)>, curved: bool, tracked: bool, idle: bool) {
         let dragging = self.mix.is_some_and(|mix| mix.row == row && mix.moved);
         let label = if dragging { format!("{:.0}%", entry.mix() * 100.0) } else { String::from(entry.label()) };
         if entry.is_midi() {
@@ -898,6 +951,11 @@ impl Rack {
                 let inner = face::interior(square);
                 list.frame(Rect::new(inner.x + FRAME, inner.y + FRAME, inner.w - 2 * FRAME, inner.h - 2 * FRAME), FRAME, Tone::Ground);
             }
+        } else if idle && !entry.bypassed() && self.hover != Hit::Bypass(row) {
+            list.frame(square, FRAME, Tone::Ink100);
+            let inner = face::interior(square);
+            list.fill(inner, Tone::Ink50);
+            list.text_centered(inner, "B", Tone::Ground, face::LABEL_SCALE);
         } else {
             face::draw_word_cell(list, square, "B", entry.bypassed(), self.hover == Hit::Bypass(row));
         }

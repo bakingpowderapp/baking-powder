@@ -272,6 +272,7 @@ impl App {
             Aside::Wave => self.draw_wave(),
             Aside::Pattern => self.draw_lanes(),
             Aside::Picture => self.draw_big(),
+            Aside::Parallel => self.draw_parallel(),
             Aside::Blank => {}
         }
     }

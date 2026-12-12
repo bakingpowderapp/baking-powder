@@ -82,6 +82,7 @@ mod generator;
 mod input;
 mod keys;
 mod layout;
+mod parallel;
 mod pool;
 mod presets;
 mod purge;
@@ -101,6 +102,7 @@ mod wave;
 
 use bands::*;
 use layout::*;
+use parallel::Column;
 
 const SENDS_PER_BANK: usize = 4;
 const SEND_BANKS: usize = SEND_COUNT / SENDS_PER_BANK;
@@ -304,6 +306,9 @@ enum Hover {
     SaveOption(usize),
     StockOption(usize),
     Rack,
+    Bands,
+    Heading(usize),
+    Chain(usize),
     Hertz(i32),
     Wave,
     WaveHead,
@@ -421,7 +426,7 @@ fn stem_of(path: &str) -> String {
     std::path::Path::new(path).file_stem().and_then(|stem| stem.to_str()).map_or_else(|| String::from(path), String::from)
 }
 
-choice!(Aside { Blank = "blank", Spectrum = "spectrum", Browser = "browser", Wave = "wave", Pattern = "pattern", Picture = "picture" });
+choice!(Aside { Blank = "blank", Spectrum = "spectrum", Browser = "browser", Wave = "wave", Pattern = "pattern", Picture = "picture", Parallel = "parallel" });
 
 pub struct App {
     width: i32,
@@ -435,6 +440,7 @@ pub struct App {
     face: Face,
     lfo_face: Face,
     rack: Rack,
+    parallel: parallel::Panel,
     roll: Roll,
     ruler: Ruler,
     roll_note: Option<(usize, u8)>,

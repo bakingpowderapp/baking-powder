@@ -47,7 +47,7 @@ impl App {
 
     pub(super) fn unpick_elsewhere(&mut self) {
         self.face.unpick();
-        self.rack.unpick();
+        self.unpick_rows();
         self.unpick_wave();
         self.selection.paste_point = None;
         self.selection.region = None;

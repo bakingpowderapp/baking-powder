@@ -459,16 +459,6 @@ impl App {
         }
     }
 
-    pub(super) fn arm_rack(&mut self, x: i32, y: i32) -> bool {
-        let host = self.host();
-        let (rx, ry) = self.rack_point(x, y);
-        let rack = self.project.rack(host);
-        match self.rack.name_at(rx, ry, rack, self.offer()) {
-            Some(row) if let Some(mixed) = rack[row].mix_aim(row) => self.toggle_aim(Armed::of(mixed)),
-            _ => false,
-        }
-    }
-
     pub(super) fn arm_volume(&mut self, track: usize) -> bool {
         self.arm_strip(track, Armed::of(Aim::Gain))
     }

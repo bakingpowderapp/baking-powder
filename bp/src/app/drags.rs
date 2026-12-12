@@ -212,21 +212,12 @@ impl App {
         }
         let (fx, fy) = self.face_point(x, y);
         let (face_changed, wave_changed) = (self.face_up(fx, fy), self.wave_up(x, y));
-        changed |= face_changed | wave_changed | self.lfo_up(x, y) | self.picture_up() | self.tv_up() | self.sketch_up() | self.lanes.up();
-        let (rx, ry) = self.rack_point(x, y);
-        let (host, offer) = (self.host(), self.offer());
-        let (rack_changed, action) = self.rack.up(rx, ry, self.project.rack(host), offer);
-        changed |= rack_changed;
-        if rack_changed && !self.rack.picked().is_empty() {
+        changed |= face_changed | wave_changed | self.lfo_up(x, y) | self.picture_up() | self.bands_up() | self.tv_up() | self.sketch_up() | self.lanes.up();
+        let (rows_changed, picked) = self.columns_up(x, y);
+        changed |= rows_changed;
+        if !picked && wave_changed && self.wave_face.picking() {
             self.face.unpick();
-            self.unpick_wave();
-        } else if wave_changed && self.wave_face.picking() {
-            self.face.unpick();
-            self.rack.unpick();
-        }
-        if let Some(action) = action {
-            self.rack_action(action);
-            changed = true;
+            self.unpick_rows();
         }
         let (bx, by) = self.browser_point(x, y);
         let (browser_changed, action) = self.browser.up(bx, by, self.site_at(x, y).is_some());

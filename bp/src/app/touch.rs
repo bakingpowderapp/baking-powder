@@ -13,7 +13,7 @@ fn armed_of(grip: &Grip) -> Armed {
 }
 
 fn touchable(target: Hover) -> bool {
-    matches!(target, Hover::Face | Hover::Rack | Hover::Lfo(_) | Hover::Volume(_) | Hover::Master | Hover::TrackSend(..))
+    matches!(target, Hover::Face | Hover::Rack | Hover::Bands | Hover::Chain(_) | Hover::Lfo(_) | Hover::Volume(_) | Hover::Master | Hover::TrackSend(..))
 }
 
 impl App {

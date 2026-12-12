@@ -134,7 +134,10 @@ impl App {
         }
         let rows = self.picked_rows();
         if !rows.is_empty() {
-            return self.paste_rows(&rows, self.disk.song);
+            return match self.picking() {
+                Some(Column::Band(band)) => self.paste_band(band, &rows, self.disk.song),
+                Some(Column::Rack) | None => self.paste_rows(&rows, self.disk.song),
+            };
         }
         if self.selection.region.is_some() {
             return self.duplicate_region();
@@ -167,7 +170,7 @@ impl App {
         let rows = self.picked_rows();
         if !rows.is_empty() {
             self.clipboard = Clipboard::Rows { rows, song: self.disk.song, gone: Vec::new() };
-            return self.rack.panel_open();
+            return self.panel_column().is_some();
         }
         if self.copy_region() {
             return false;

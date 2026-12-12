@@ -1,6 +1,7 @@
 use super::*;
 use super::automation::Armed;
 use super::edit::{Clipboard, Copied, Setting};
+use crate::project::chained;
 
 const MATCH_ALL: &str = "MATCH ALL";
 const RACK: &str = "RACK";
@@ -67,10 +68,15 @@ impl App {
         match action {
             Action::Open(row) => {
                 let held = self.held_strip();
+                let was = self.parallel_focus();
                 self.open = Some(row);
                 self.face.close();
                 self.picture.reset();
                 self.regain_strip(held);
+                self.refocus(was);
+                if self.parallel_focus().is_some() {
+                    self.set_aside(Aside::Parallel);
+                }
             }
             Action::Insert(pick) => {
                 if inserted.is_empty() {
@@ -95,12 +101,17 @@ impl App {
                     return;
                 }
                 let removed_core = rack[index].is_core();
+                let head = chained(rack, index).filter(|_| self.open == Some(index)).map(|(head, _)| head);
                 let moved = self.project.remove_row(host, index);
                 self.project.tidy_rack(host);
                 if removed_core && let Some(track) = host.track() {
                     self.project.tracks[track].forget_sound();
                 }
                 self.rows_removed(host, &moved);
+                if let Some(head) = head.and_then(|head| moved.get(head).copied().flatten()) {
+                    self.open = Some(head);
+                    self.follow_bands();
+                }
             }
             Action::RemovePicked => {
                 self.delete_picked_rows();
@@ -178,8 +189,8 @@ impl App {
         self.picture.reset();
     }
 
-    pub(super) fn shed(&mut self, host: Host, row: usize, was: Option<[usize; CHAINS]>) {
-        let (Some(gone), Some(was)) = (self.picture.take_gone(), was) else {
+    pub(super) fn shed(&mut self, host: Host, row: usize, was: Option<[usize; CHAINS]>, gone: Option<[bool; CHAINS]>) {
+        let (Some(gone), Some(was)) = (gone, was) else {
             return;
         };
         let moved = self.project.shed_bands(host, row, was, gone);
@@ -192,6 +203,7 @@ impl App {
         let to = |row: usize| moved.get(row).copied().flatten();
         self.open = self.open.and_then(to);
         self.rack.remap(to);
+        self.parallel.remap(to);
         self.lfo_face.close();
         self.lfo_strip = None;
         if let Some(armed) = &mut self.armed
@@ -215,7 +227,7 @@ impl App {
         }
         let host = self.host();
         let rack = self.project.rack(host);
-        let mut rows: Vec<usize> = self.rack.picked().into_iter().filter(|&row| row < rack.len()).flat_map(|row| group(rack, row)).collect();
+        let mut rows: Vec<usize> = self.picks().into_iter().filter(|&row| row < rack.len()).flat_map(|row| group(rack, row)).collect();
         rows.sort_unstable();
         rows.dedup();
         rows.into_iter().filter_map(|index| self.copied_row(host, index)).collect()
@@ -229,20 +241,12 @@ impl App {
         Some(Copied { row, curves, lfos })
     }
 
-    fn carry_lanes(&mut self, host: Host, at: usize, copied: &Copied) {
+    pub(super) fn carry_lanes(&mut self, host: Host, at: usize, copied: &Copied) {
         let (owner, (curves, lfos)) = (self.project.automation_mut(host), lanes_at(copied, at));
         owner.clear_row(at);
         owner.curves.extend(curves);
         owner.lfos.extend(lfos);
         owner.settle();
-    }
-
-    pub(super) fn pick_all_rows(&mut self) -> bool {
-        self.core_shown() && self.rack.pick_all(self.project.rack(self.host()))
-    }
-
-    pub(super) fn pick_rows(&mut self, rows: Vec<usize>) {
-        self.rack.pick(self.project.rack(self.host()), rows);
     }
 
     fn land_rows(&mut self, rows: Vec<Row>) -> Vec<usize> {
@@ -264,12 +268,12 @@ impl App {
         landed.collect()
     }
 
-    fn lone(&self) -> bool {
+    pub(super) fn lone(&self) -> bool {
         let rack = self.project.rack(self.host());
         self.rack.bus() > 0 && split(rack).is_none() && rack.first().is_some_and(Row::is_midi)
     }
 
-    fn crowds(&mut self, landing: usize, freed: usize) -> bool {
+    pub(super) fn crowds(&mut self, landing: usize, freed: usize) -> bool {
         let short = landing.saturating_sub(room(self.project.rack(self.host())) + freed);
         if short > 0 {
             self.notice = Some(Notice { band: RACK, name: needing(short, ROW), reason: NO_ROOM });
@@ -339,7 +343,7 @@ impl App {
         if !self.core_shown() {
             return false;
         }
-        let picked = self.rack.picked();
+        let picked = self.picks();
         if picked.is_empty() {
             return false;
         }
@@ -354,7 +358,7 @@ impl App {
             return false;
         }
         let host = self.host();
-        let mut rows = self.rack.picked();
+        let mut rows = self.picks();
         if rows.is_empty() {
             rows.extend(self.shown().map(|(_, row)| row));
         }
@@ -427,7 +431,7 @@ impl App {
             self.regain_strip(held);
         }
         self.face.pick(index);
-        self.rack.unpick();
+        self.unpick_rows();
         true
     }
 

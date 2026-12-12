@@ -126,6 +126,7 @@ impl App {
             Hover::Button(Button::Show(Aside::Wave)) => Some((AUDIO, String::from("SHOW"), lit(self.view.aside == Aside::Wave), "")),
             Hover::Button(Button::Show(Aside::Pattern)) => Some(("PATTERN", String::from("SHOW"), lit(self.view.aside == Aside::Pattern), "")),
             Hover::Button(Button::Show(Aside::Picture)) => Some(("PICTURE", String::from("BIG"), lit(self.view.aside == Aside::Picture), "")),
+            Hover::Button(Button::Show(Aside::Parallel)) => Some(("PARALLEL", String::from("SHOW"), lit(self.view.aside == Aside::Parallel), "")),
             Hover::Clear(lane) => self.automations().get(lane).map(|(_, armed)| {
                 let (band, param) = armed.aim.words();
                 ("AUTOMATION", String::from("CLEAR"), format!("{band} {param}"), "")
@@ -202,7 +203,7 @@ impl App {
             })),
             Hover::Button(Button::Send(slot)) => {
                 let send = self.send_ordinal(slot);
-                match self.rack.landing() {
+                match self.landing_row() {
                     Some(row) => {
                         let label = self.project.rack(self.host())[row].label();
                         let short = self.send_short(send, row);
@@ -225,7 +226,7 @@ impl App {
             Hover::Button(Button::Swell) => self.swell_target().map(|(track, index)| ("SWELL", spanned(self.project.tracks[track].clips[index].length).to_uppercase(), String::new(), "")),
             Hover::Button(Button::Purge) => Some(purged(&self.project).len()).filter(|&doomed| doomed > 0).map(|doomed| ("PURGE", counted(doomed as i32, TRACK), String::new(), "")),
             Hover::Item(index) => self.menu.and_then(|menu| self.delay_bar(menu, index)).map(|track| (TRACK, String::from(DELAY), milliseconds(self.project.tracks[track].delay_ms), "")),
-            Hover::Rack => self.rack.handled().and_then(|row| self.project.rack(self.host()).get(row)).map(|entry| (entry.label(), String::from("TIMES"), format!("{}\u{d7}", entry.times()), "")),
+            Hover::Rack | Hover::Chain(_) => self.handled_row().and_then(|row| self.project.rack(self.host()).get(row)).map(|entry| (entry.label(), String::from("TIMES"), format!("{}\u{d7}", entry.times()), "")),
             _ => None,
         };
         let rows = self.readout_rows();
@@ -252,7 +253,7 @@ impl App {
     }
 
     pub(super) fn readout_free(&self) -> bool {
-        !(self.face.typing() || self.face.panel_open() || self.rack.panel_open() || self.lfo_face.panel_open())
+        !(self.face.typing() || self.face.panel_open() || self.rack.panel_open() || self.parallel.panel_open() || self.lfo_face.panel_open())
     }
 
     pub(super) fn audition_hover_at(&self, x: i32, y: i32) -> Option<Hover> {

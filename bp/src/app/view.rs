@@ -47,13 +47,16 @@ impl App {
     }
 
     pub(super) fn show(&mut self, open: Option<usize>) {
+        let was = self.parallel_focus();
         self.open = open;
         self.face.close();
         self.rack.close();
+        self.parallel.close();
         if let Some(row) = open {
             self.rack.reveal(self.project.rack(self.host()), row);
         }
         self.picture.reset();
+        self.refocus(was);
     }
 
     pub(super) fn host(&self) -> Host {
@@ -85,6 +88,7 @@ impl App {
     pub(super) fn arrive(&mut self) {
         let generator = self.generator(self.selection.track);
         self.rack.rewind();
+        self.parallel.reset();
         self.show(generator.open);
     }
 
@@ -115,17 +119,27 @@ impl App {
 
     pub(super) fn watched_insert(&self) -> Target {
         self.shown()
-            .filter(|&(host, row)| self.core_shown() && matches!(self.project.rack(host)[row], Row::Effect(slot) if matches!(slot.kind(), Kind::Eq | Kind::Space | Kind::Freak | Kind::Chorus | Kind::Flanger | Kind::Phaser | Kind::Suppressor)))
+            .filter(|&(host, row)| self.core_shown() && matches!(self.project.rack(host)[row], Row::Effect(slot) if matches!(slot.kind(), Kind::Eq | Kind::Space | Kind::Freak | Kind::Chorus | Kind::Flanger | Kind::Phaser | Kind::Parallel | Kind::Suppressor)))
             .map_or(Target::NONE, |(host, row)| self.audio.as_ref().map_or(Target::NONE, |audio| audio.tapped(host, row)))
     }
 
     pub(super) fn heard(&self) -> Target {
-        if self.view.aside == Aside::Spectrum && self.core_shown() { Host::Master.output() } else { Target::NONE }
+        if !self.core_shown() {
+            return Target::NONE;
+        }
+        match self.view.aside {
+            Aside::Spectrum => Host::Master.output(),
+            Aside::Parallel => self.parallel_tap().unwrap_or(Target::NONE),
+            Aside::Blank | Aside::Browser | Aside::Wave | Aside::Pattern | Aside::Picture => Target::NONE,
+        }
     }
 
     pub(super) fn set_aside(&mut self, aside: Aside) {
         if self.view.aside == Aside::Browser && aside != Aside::Browser {
             self.browser.close();
+        }
+        if self.view.aside == Aside::Parallel && aside != Aside::Parallel {
+            self.parallel.close();
         }
         self.view.aside = aside;
     }
@@ -154,14 +168,11 @@ impl App {
         self.view.aside == Aside::Picture && self.big_offered()
     }
 
-    pub(super) fn own_button(&self) -> Option<(&'static str, Aside)> {
-        if self.shown_midi().is_some() {
-            Some(("P", Aside::Pattern))
-        } else if self.big_offered() {
-            Some(("BIG", Aside::Picture))
-        } else {
-            None
-        }
+    pub(super) fn own_buttons(&self) -> Vec<(&'static str, Aside)> {
+        let pattern = self.shown_midi().map(|_| ("P", Aside::Pattern));
+        let big = self.big_offered().then_some(("BIG", Aside::Picture));
+        let parallel = self.parallel_focus().map(|_| ("PAR", Aside::Parallel));
+        pattern.into_iter().chain(big).chain(parallel).collect()
     }
 
     pub(super) fn track_names(&self) -> Vec<String> {

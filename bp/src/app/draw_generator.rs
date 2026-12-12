@@ -12,14 +12,14 @@ const FADE_SEAM: i32 = 1;
 const CURVE_BAR: i32 = 2;
 const MASTER_DOT_INSET: i32 = face::DOT_INSET + 1;
 
-fn readings(audio: Option<&Audio>, host: Host, row: usize, deepest: f32) -> fx::Readings<'_> {
+pub(super) fn readings(audio: Option<&Audio>, host: Host, row: usize, deepest: f32, scope: Scope) -> fx::Readings<'_> {
     fx::Readings {
         gauge: audio.map_or(0.0, |audio| audio.gauge(host, row)),
         deepest,
         signal: audio.map_or(f32::NEG_INFINITY, |audio| audio.signal(host, row)),
         strips: audio.map_or([[0.0; 2]; fx::params::FREAK_BANDS], |audio| audio.strips(host, row)),
-        spectrum: audio.map(|audio| audio.spectrum(Scope::Insert)),
-        cuts: audio.map_or([0.0; sdk::spectrum::CURVE], |audio| *audio.cuts(Scope::Insert)),
+        spectrum: audio.map(|audio| audio.spectrum(scope)),
+        cuts: audio.map_or([0.0; sdk::spectrum::CURVE], |audio| *audio.cuts(scope)),
     }
 }
 
@@ -126,7 +126,7 @@ impl App {
                     Row::Midi(midi) => midi.draw(&self.face, &mut self.list, idle),
                     Row::Core(layer) => layer.patch.draw(&self.face, &mut self.list, tv.map(|shown| (&self.tv, shown)), idle),
                     Row::Effect(slot) if big => slot.draw_plain(&self.face, &mut self.list, &self.picture),
-                    Row::Effect(slot) => slot.draw(&self.face, &mut self.list, &self.picture, readings(self.audio.as_ref(), host, row, self.ducks.deepest())),
+                    Row::Effect(slot) => slot.draw(&self.face, &mut self.list, &self.picture, readings(self.audio.as_ref(), host, row, self.ducks.deepest(), Scope::Insert)),
                     Row::Bus(_) => {}
                 }
                 self.draw_automated_marks(host, row);
@@ -177,7 +177,7 @@ impl App {
         let (rect, offer) = (self.rack_rect(), self.offer());
         self.list.transform((rect.x, rect.y), 1.0);
         let solo = host.track().and_then(|track| self.generator(track).core).map(|solo| (solo.row, solo.effects));
-        let curved: Vec<bool> = self.project.rack(host).iter().enumerate().map(|(row, entry)| entry.mix_aim(row).is_some_and(|mixed| self.curve_exists(host, &mixed))).collect();
+        let curved = self.curved_rows(host);
         let heard = self.heard_rack(host);
         self.rack.draw(&mut self.list, &heard, shown.map(|(_, row)| row), offer, solo, &curved);
         self.list.transform((0, 0), 1.0);
@@ -192,12 +192,16 @@ impl App {
         if self.wave_offered() {
             self.draw_square(self.wave_square(), "A", true, self.view.aside == Aside::Wave, self.hover == Hover::Button(Button::Show(Aside::Wave)));
         }
-        if let Some((label, aside)) = self.own_button() {
-            self.draw_square(self.own_square(), label, true, self.view.aside == aside, self.hover == Hover::Button(Button::Show(aside)));
+        for (at, (label, aside)) in self.own_buttons().into_iter().enumerate() {
+            self.draw_square(self.own_square(at), label, true, self.view.aside == aside, self.hover == Hover::Button(Button::Show(aside)));
         }
     }
 
-    fn displayed(&self, host: Host, row: usize) -> Row {
+    pub(super) fn curved_rows(&self, host: Host) -> Vec<bool> {
+        self.project.rack(host).iter().enumerate().map(|(row, entry)| entry.mix_aim(row).is_some_and(|mixed| self.curve_exists(host, &mixed))).collect()
+    }
+
+    pub(super) fn displayed(&self, host: Host, row: usize) -> Row {
         self.automated_row(host, row)
     }
 
@@ -208,7 +212,7 @@ impl App {
         let (rect, inner) = (self.face_rect(), self.picture_inner());
         if let Row::Effect(slot) = self.displayed(host, row) {
             self.list.transform((rect.x, rect.y), 1.0);
-            slot.draw_big(&mut self.list, inner, &self.picture, readings(self.audio.as_ref(), host, row, self.ducks.deepest()));
+            slot.draw_big(&mut self.list, inner, &self.picture, readings(self.audio.as_ref(), host, row, self.ducks.deepest(), Scope::Insert));
             self.list.transform((0, 0), 1.0);
         }
     }

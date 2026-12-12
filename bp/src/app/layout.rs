@@ -494,12 +494,12 @@ impl App {
         self.square(self.below_stock(3))
     }
 
-    pub(super) fn own_square(&self) -> Rect {
-        self.square(self.below_stock(4))
+    pub(super) fn own_square(&self, at: usize) -> Rect {
+        self.square(self.below_stock(4 + at as i32))
     }
 
     pub(super) fn wave_square(&self) -> Rect {
-        self.square(self.below_stock(if self.own_button().is_some() { 5 } else { 4 }))
+        self.own_square(self.own_buttons().len())
     }
 
     pub(super) fn over_big(&self, x: i32, y: i32) -> bool {
@@ -653,11 +653,6 @@ impl App {
     pub(super) fn rack_rect(&self) -> Rect {
         let inner = tile_inner(self.rack_cell());
         Rect::new(inner.x - face::FRAME, inner.y - face::FRAME, rack_w(), rack::H)
-    }
-
-    pub(super) fn rack_point(&self, x: i32, y: i32) -> (i32, i32) {
-        let rect = self.rack_rect();
-        (x - rect.x, y - rect.y)
     }
 
     pub(super) fn palette_point(&self, deck: usize, x: i32, y: i32) -> (i32, i32) {

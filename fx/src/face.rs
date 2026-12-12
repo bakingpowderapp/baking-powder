@@ -257,7 +257,7 @@ impl Slot {
         }
         let pressed = picture.down(x, y, inner, self, shift, clicks);
         if pressed {
-            face.turn(self.page_of(picture, face.page()));
+            self.follow_picture(picture, face);
         }
         pressed
     }
@@ -280,7 +280,7 @@ impl Slot {
         }
         let pressed = picture.right(x, y, inner, self);
         if pressed {
-            face.turn(self.page_of(picture, face.page()));
+            self.follow_picture(picture, face);
         }
         pressed
     }
@@ -288,9 +288,13 @@ impl Slot {
     pub fn release_picture(&mut self, picture: &mut Picture, face: &mut Face) -> bool {
         let released = picture.up(Some(self));
         if released {
-            face.turn(self.page_of(picture, face.page()));
+            self.follow_picture(picture, face);
         }
         released
+    }
+
+    pub fn follow_picture(&self, picture: &Picture, face: &mut Face) {
+        face.turn(self.page_of(picture, face.page()));
     }
 
     pub fn follow_face(&self, face: &Face, picture: &mut Picture) {

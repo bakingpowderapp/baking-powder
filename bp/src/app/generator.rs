@@ -62,20 +62,6 @@ impl App {
         self.project.rack(host)[row].faced().hover(&mut self.face, point)
     }
 
-    pub(super) fn rack_hover(&mut self, x: i32, y: i32) -> bool {
-        let point = (self.hover == Hover::Rack).then(|| self.rack_point(x, y));
-        let (host, offer) = (self.host(), self.offer());
-        self.rack.hover(point, self.project.rack(host), offer)
-    }
-
-    pub(super) fn send_landing(&self, x: i32, y: i32) -> Option<usize> {
-        let held = self.rack.held()?;
-        if self.project.rack(self.host())[held].takes_notes() {
-            return None;
-        }
-        (0..SENDS_PER_BANK).find(|&slot| tile_inner(self.send_cell(slot)).contains(x, y))
-    }
-
     pub(super) fn lanes_hover(&mut self, x: i32, y: i32) -> bool {
         let point = (self.hover == Hover::Lanes).then(|| self.lanes_point(x, y));
         self.lanes.hover(point)
@@ -101,7 +87,7 @@ impl App {
     pub(super) fn face_down(&mut self, x: i32, y: i32, clicks: i32) -> bool {
         let changed = self.face_pressed(x, y, clicks);
         if changed && self.face.picking() {
-            self.rack.unpick();
+            self.unpick_rows();
             self.wave_face.unpick();
             self.unpick_wave();
         }
@@ -163,7 +149,8 @@ impl App {
             return false;
         };
         let pressed = picture.contains(x, y) && slot.press_picture(&mut self.picture, &mut self.face, x, y, picture, shift, clicks);
-        self.shed(host, row, was);
+        let gone = self.picture.take_gone();
+        self.shed(host, row, was, gone);
         pressed
     }
 
@@ -178,7 +165,8 @@ impl App {
             Row::Effect(slot) => slot.press_picture(&mut self.picture, &mut self.face, x, y, inner, shift, clicks),
             Row::Midi(_) | Row::Core(_) | Row::Bus(_) => false,
         };
-        self.shed(host, row, was);
+        let gone = self.picture.take_gone();
+        self.shed(host, row, was, gone);
         pressed
     }
 
@@ -307,7 +295,8 @@ impl App {
             Row::Effect(slot) => slot.release_picture(&mut self.picture, &mut self.face),
             Row::Midi(_) | Row::Core(_) | Row::Bus(_) => self.picture.up(None),
         };
-        self.shed(host, row, was);
+        let gone = self.picture.take_gone();
+        self.shed(host, row, was, gone);
         released
     }
 
@@ -316,43 +305,6 @@ impl App {
             return false;
         };
         self.project.rack_mut(host)[row].faced_mut().up(&mut self.face, x, y)
-    }
-
-    pub(super) fn rack_down(&mut self, x: i32, y: i32, clicks: i32) -> bool {
-        let (rx, ry) = self.rack_point(x, y);
-        let (host, offer) = (self.host(), self.offer());
-        if !self.rack.panel_open() && !self.shift && clicks < 2 {
-            let rack = self.project.rack(host);
-            let mixed = self.rack.name_at(rx, ry, rack, offer).and_then(|row| rack[row].mix_aim(row));
-            if let Some(aim) = mixed {
-                self.seed(host, aim);
-            }
-        }
-        let (changed, action) = self.rack.down(rx, ry, clicks, self.shift, offer, self.project.rack_mut(host));
-        if let Some(action) = action {
-            self.rack_action(action);
-        }
-        changed || matches!(action, Some(Action::Restore(_)))
-    }
-
-    pub(super) fn rack_right(&mut self, x: i32, y: i32) -> bool {
-        self.arm_rack(x, y)
-    }
-
-    pub(super) fn search_rack(&mut self) -> bool {
-        if !self.core_shown() {
-            return false;
-        }
-        self.rack.search(self.project.rack(self.host()))
-    }
-
-    pub(super) fn rack_key(&mut self, key: Key, shift: bool, command: bool) -> bool {
-        let offer = self.offer();
-        let (changed, action) = self.rack.type_key(key, shift, command, offer);
-        if let Some(action) = action {
-            self.rack_action(action);
-        }
-        changed
     }
 
     pub(super) fn picture_moved(&mut self, x: i32, y: i32) -> bool {
@@ -366,14 +318,6 @@ impl App {
             Row::Effect(slot) => self.picture.moved(fx, fy, inner, slot, command, shift),
             Row::Midi(_) | Row::Core(_) | Row::Bus(_) => false,
         }
-    }
-
-    pub(super) fn rack_moved(&mut self, x: i32, y: i32) -> bool {
-        let (rx, ry) = self.rack_point(x, y);
-        let (host, offer) = (self.host(), self.offer());
-        let landing = self.send_landing(x, y);
-        let changed = self.rack.moved(rx, ry, offer, self.project.rack_mut(host), landing.is_some());
-        changed | self.set_hover(landing.map_or(Hover::Rack, |slot| Hover::Button(Button::Send(slot))))
     }
 
     pub(super) fn stage_hover_at(&self, x: i32, y: i32) -> Option<Hover> {
@@ -395,9 +339,7 @@ impl App {
         if self.wave_offered() && self.wave_square().contains(x, y) {
             return Some(Hover::Button(Button::Show(Aside::Wave)));
         }
-        if let Some((_, aside)) = self.own_button()
-            && self.own_square().contains(x, y)
-        {
+        if let Some((_, aside)) = self.own_buttons().into_iter().enumerate().find_map(|(at, own)| self.own_square(at).contains(x, y).then_some(own)) {
             return Some(Hover::Button(Button::Show(aside)));
         }
         if let Some(hover) = self.audition_hover_at(x, y) {
@@ -411,6 +353,9 @@ impl App {
         }
         if self.over_big(x, y) {
             return Some(Hover::Face);
+        }
+        if let Some(hover) = self.parallel_hover_at(x, y) {
+            return Some(hover);
         }
         let aside = tile_inner(self.aside_cell());
         if self.view.aside == Aside::Spectrum && aside.contains(x, y) {

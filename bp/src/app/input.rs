@@ -188,9 +188,8 @@ impl App {
             }
             return changed;
         }
-        if self.core_shown() && self.rack_rect().contains(x, y) {
-            let offer = self.offer();
-            return self.rack.wheel(dy, self.project.rack(self.host()), offer);
+        if let Some(changed) = self.column_wheel(x, y, dy) {
+            return changed;
         }
         let mut changed = false;
         if self.track_viewport().contains(x, y) {
@@ -254,8 +253,11 @@ impl App {
         if self.picture.dragging() {
             return self.picture_moved(x, y);
         }
-        if self.rack.dragging() {
-            return self.rack_moved(x, y);
+        if self.bands_dragging() {
+            return self.bands_moved(x, y);
+        }
+        if let Some(column) = self.dragging_column() {
+            return self.column_moved(column, x, y);
         }
         if let Some(deck) = self.active_palette() {
             let (px, py) = self.palette_point(deck, x, y);
@@ -319,8 +321,8 @@ impl App {
             let (fx, fy) = self.face_point(x, y);
             return Some(self.face_down(fx, fy, clicks));
         }
-        if self.rack.panel_open() {
-            return Some(self.rack_down(x, y, clicks));
+        if let Some(column) = self.panel_column() {
+            return Some(self.column_down(column, x, y, clicks));
         }
         if self.lfo_face.panel_open() && let Some(row) = self.lfo_strip {
             return Some(self.lfo_down(row, x, y));
@@ -384,7 +386,10 @@ impl App {
                 self.requests.push(Request::Open { path: None });
                 false
             }
-            Hover::Rack => self.rack_down(x, y, clicks),
+            Hover::Rack => self.column_down(Column::Rack, x, y, clicks),
+            Hover::Chain(band) => self.column_down(Column::Band(band), x, y, clicks),
+            Hover::Bands => self.bands_down(x, y, clicks),
+            Hover::Heading(band) => self.pick_band(band),
             Hover::Roll => {
                 let (rx, ry) = self.roll_point(x, y);
                 self.roll_down(rx, ry, clicks)
@@ -493,7 +498,7 @@ impl App {
     }
 
     fn busy(&self) -> bool {
-        self.screen != Screen::Main || self.dragging() || self.ask.is_some() || self.disk.exporting.is_some() || self.menu.is_some() || self.save.is_some() || self.stock.is_some() || self.face.panel_open() || self.rack.panel_open() || self.lfo_face.panel_open()
+        self.screen != Screen::Main || self.dragging() || self.ask.is_some() || self.disk.exporting.is_some() || self.menu.is_some() || self.save.is_some() || self.stock.is_some() || self.face.panel_open() || self.rack.panel_open() || self.parallel.panel_open() || self.lfo_face.panel_open()
     }
 
     pub(super) fn middle_press(&mut self, x: i32, y: i32) -> bool {
@@ -516,8 +521,9 @@ impl App {
                 let (fx, fy) = self.face_point(x, y);
                 self.picture_right(fx, fy) || self.arm_at(fx, fy)
             }
-
-            Hover::Rack => self.rack_right(x, y),
+            Hover::Rack => self.arm_rack(Column::Rack, x, y),
+            Hover::Chain(band) => self.arm_rack(Column::Band(band), x, y),
+            Hover::Bands => self.bands_right(x, y),
             Hover::Button(Button::Automation) if self.view.auto != Auto::Off => {
                 self.show_auto(Auto::Off);
                 true

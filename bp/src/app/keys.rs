@@ -82,8 +82,8 @@ impl App {
         if self.rename.is_some() {
             return self.rename_key(key, shift, command);
         }
-        if self.core_shown() && self.rack.typing() {
-            return self.rack_key(key, shift, command);
+        if let Some(column) = self.typing_column() {
+            return self.column_key(column, key, shift, command);
         }
         if self.browser.typing() {
             let (changed, action) = self.browser.type_key(key, shift, command);
@@ -158,7 +158,7 @@ impl App {
                 if self.roll_shown() && self.roll.unpick() {
                     return true;
                 }
-                if self.core_shown() && (self.face.unpick() || self.rack.unpick() || self.wave_face.unpick() || self.wave_escape()) {
+                if self.core_shown() && (self.face.unpick() || self.unpick_rows() || self.wave_face.unpick() || self.wave_escape()) {
                     return true;
                 }
                 let had = !self.selection.clips.is_empty() || !self.selection.track_picks.is_empty() || self.selection.paste_point.is_some() || self.selection.region.is_some();

@@ -809,7 +809,7 @@ impl App {
 
     pub(super) fn follow_rows(&mut self, landed: &Project, origin: impl Fn(usize) -> Option<usize>) -> Vec<usize> {
         let shown = self.host();
-        let mut picked = self.rack.picked();
+        let mut picked = self.picks();
         let tracks = (0..landed.tracks.len()).filter_map(|at| origin(at).filter(|&from| from < self.project.tracks.len()).map(|from| (crate::project::Host::Track(from), crate::project::Host::Track(at))));
         let returns = (0..SEND_COUNT).map(crate::project::Host::Send).chain(std::iter::once(crate::project::Host::Master)).map(|host| (host, host));
         let pairs: Vec<(crate::project::Host, crate::project::Host)> = tracks.chain(returns).collect();

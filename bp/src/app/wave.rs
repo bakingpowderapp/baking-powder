@@ -732,7 +732,7 @@ impl App {
             return false;
         };
         self.face.unpick();
-        self.rack.unpick();
+        self.unpick_rows();
         self.wave_face.unpick();
         self.drag = Some(Drag::Span(SpanDrag { index, part, origin: (x, y), span, laid: span }));
         self.pick(Picked::Span(index));
@@ -888,7 +888,7 @@ impl App {
             return false;
         };
         self.face.unpick();
-        self.rack.unpick();
+        self.unpick_rows();
         self.wave_face.unpick();
         let offset = self.reach_at(y, part == CeilingPart::Bottom) - ceiling.gain();
         self.drag = Some(Drag::Ceiling(CeilingDrag::Edge { index, part, offset }));
@@ -911,7 +911,7 @@ impl App {
                 let laid = Ceiling { from, to, level: ceiling_level(self.drawn_reach(origin.1).max(self.drawn_reach(y))) };
                 if index.is_none() {
                     self.face.unpick();
-                    self.rack.unpick();
+                    self.unpick_rows();
                     self.wave_face.unpick();
                 }
                 let Some(file) = self.shown_file_mut() else {

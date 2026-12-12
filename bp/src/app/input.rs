@@ -189,7 +189,8 @@ impl App {
             return changed;
         }
         if self.core_shown() && self.rack_rect().contains(x, y) {
-            return self.rack.wheel(dy, self.project.rack(self.host()));
+            let offer = self.offer();
+            return self.rack.wheel(dy, self.project.rack(self.host()), offer);
         }
         let mut changed = false;
         if self.track_viewport().contains(x, y) {

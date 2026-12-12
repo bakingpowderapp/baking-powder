@@ -16,6 +16,7 @@ const MASTER_Y: i32 = PITCH;
 const ARM: i32 = 4;
 const THROW: f64 = 100.0;
 const SEARCH: &str = "Search";
+const LEAST: usize = 6;
 const PICKS: [(Pick, &str); Kind::ALL.len() + 3] = {
     let mut picks = [(Pick::Paste, "PASTE"); Kind::ALL.len() + 3];
     picks[1] = (Pick::Midi, MidiRow::LABEL);
@@ -144,6 +145,18 @@ struct Panel {
     pressed: Option<usize>,
     text: String,
     chosen: usize,
+    scroll: usize,
+    wheel: i32,
+}
+
+impl Panel {
+    fn new() -> Panel {
+        Panel { pressed: None, text: String::new(), chosen: 0, scroll: 0, wheel: 0 }
+    }
+
+    fn first(&self, found: usize, sight: usize) -> usize {
+        self.scroll.min(found.saturating_sub(sight))
+    }
 }
 
 pub struct Rack {
@@ -163,10 +176,6 @@ pub struct Rack {
     count: usize,
     room: bool,
     cores: usize,
-}
-
-fn search_cell(options: Rect) -> Rect {
-    Rect::new(options.x, options.y - PITCH, options.w, CELL)
 }
 
 fn fixed(rows: &[Row], row: usize) -> bool {
@@ -319,9 +328,25 @@ impl Rack {
         self.panel.as_ref().map_or("", |panel| panel.text.as_str())
     }
 
-    fn options_rect(&self, labels: &[&str]) -> Rect {
-        let anchor = self.row_rect(self.slot_y(self.add_slot().unwrap_or(0)));
-        face::panel_rect(Rect::new(anchor.x, anchor.y + PITCH, anchor.w, anchor.h), labels, 0, self.bounds())
+    fn search_row(&self) -> usize {
+        (self.add_slot().unwrap_or(0) + self.lead + 1).min(SHOWN - 1 - LEAST)
+    }
+
+    fn search_cell(&self) -> Rect {
+        self.row_rect(self.search_row() as i32 * PITCH)
+    }
+
+    fn menu_rect(&self) -> Rect {
+        let top = self.search_row() as i32 * PITCH;
+        Rect::new(0, top, self.w, H - top)
+    }
+
+    fn sight(&self) -> usize {
+        SHOWN - 1 - self.search_row()
+    }
+
+    fn option_cell(&self, place: usize) -> Rect {
+        self.row_rect((self.search_row() + 1 + place) as i32 * PITCH)
     }
 
     pub fn typing(&self) -> bool {
@@ -334,12 +359,13 @@ impl Rack {
             return false;
         }
         self.scroll_to(self.count);
-        self.panel = Some(Panel { pressed: None, text: String::new(), chosen: 0 });
+        self.panel = Some(Panel::new());
         true
     }
 
     pub fn type_key(&mut self, key: Key, shift: bool, command: bool, offer: Offer) -> (bool, Option<Action>) {
         let limit = face::entry_glyphs(self.w - 2 * PITCH);
+        let sight = self.sight();
         let Some(panel) = &mut self.panel else {
             return (false, None);
         };
@@ -356,17 +382,18 @@ impl Rack {
             }
             Key::Up | Key::Down => {
                 let chosen = if key == Key::Up { panel.chosen.saturating_sub(1) } else { (panel.chosen + 1).min(found.saturating_sub(1)) };
-                let changed = chosen != panel.chosen;
-                panel.chosen = chosen;
+                let scroll = panel.first(found, sight).clamp((chosen + 1).saturating_sub(sight), chosen);
+                let changed = chosen != panel.chosen || scroll != panel.scroll;
+                (panel.chosen, panel.scroll) = (chosen, scroll);
                 (changed, None)
             }
             Key::Delete => {
-                panel.chosen = 0;
+                (panel.chosen, panel.scroll) = (0, 0);
                 (panel.text.pop().is_some(), None)
             }
             Key::Char(c) if !command && panel.text.chars().count() < limit => {
                 panel.text.push(if shift { c.to_ascii_uppercase() } else { c });
-                panel.chosen = 0;
+                (panel.chosen, panel.scroll) = (0, 0);
                 (true, None)
             }
             Key::Char(_) | Key::Space | Key::Tab | Key::Left | Key::Right => (false, None),
@@ -435,8 +462,20 @@ impl Rack {
         }
     }
 
-    pub fn wheel(&mut self, dy: i32, rows: &[Row]) -> bool {
+    pub fn wheel(&mut self, dy: i32, rows: &[Row], offer: Offer) -> bool {
         self.frame(rows);
+        let sight = self.sight();
+        if let Some(panel) = &mut self.panel {
+            let found = offer.matched(&panel.text).len();
+            panel.wheel += dy;
+            let steps = panel.wheel / PITCH;
+            panel.wheel -= steps * PITCH;
+            let most = found.saturating_sub(sight) as i32;
+            let scroll = (panel.first(found, sight) as i32 - steps).clamp(0, most) as usize;
+            let changed = scroll != panel.scroll;
+            panel.scroll = scroll;
+            return changed;
+        }
         self.wheel += dy;
         let steps = self.wheel / PITCH;
         self.wheel -= steps * PITCH;
@@ -474,18 +513,12 @@ impl Rack {
     }
 
     fn hit(&self, x: i32, y: i32, rows: &[Row], offer: Offer) -> Hit {
-        if self.panel.is_some() {
-            let labels = offer.labels(self.text());
-            let options = self.options_rect(&labels);
-            if options.contains(x, y) {
-                return match face::option_at(options, &labels, x, y) {
-                    Some(index) => Hit::Option(index),
-                    None => Hit::Panel,
-                };
-            }
-            if search_cell(options).contains(x, y) {
-                return Hit::Panel;
-            }
+        if let Some(panel) = &self.panel
+            && self.menu_rect().contains(x, y)
+        {
+            let (found, sight) = (offer.matched(&panel.text).len(), self.sight());
+            let first = panel.first(found, sight);
+            return (0..sight).find(|&place| self.option_cell(place).contains(x, y)).map(|place| first + place).filter(|&option| option < found).map_or(Hit::Panel, Hit::Option);
         }
         if let Some((bus, _)) = self.tabs().find(|(_, cell)| cell.contains(x, y)) {
             return Hit::Bus(bus);
@@ -586,7 +619,7 @@ impl Rack {
                 (true, None)
             }
             Hit::Add => {
-                self.panel = Some(Panel { pressed: None, text: String::new(), chosen: 0 });
+                self.panel = Some(Panel::new());
                 (true, None)
             }
             Hit::Nothing => (self.unpick(), None),
@@ -794,11 +827,24 @@ impl Rack {
                 Hit::Option(index) => Some(index),
                 _ => None,
             };
-            let labels = offer.labels(&panel.text);
-            let options = self.options_rect(&labels);
-            face::draw_entry_cell(list, search_cell(options), &panel.text, SEARCH);
-            if !labels.is_empty() {
-                face::draw_options(list, options, &labels, Some(panel.chosen), hovered, panel.pressed, None);
+            let (labels, sight) = (offer.labels(&panel.text), self.sight());
+            let first = panel.first(labels.len(), sight);
+            list.fill(self.menu_rect(), Tone::Ground);
+            face::draw_entry_cell(list, self.search_cell(), &panel.text, SEARCH);
+            let mut lit: Vec<Rect> = Vec::new();
+            for place in 0..sight {
+                let cell = self.option_cell(place);
+                let Some(label) = labels.get(first + place) else {
+                    list.frame(cell, FRAME, Tone::Ink100);
+                    continue;
+                };
+                let index = first + place;
+                let on = panel.chosen == index || panel.pressed == Some(index);
+                face::draw_word_cell(list, cell, label, on, hovered == Some(index));
+                lit.extend(on.then_some(cell));
+            }
+            for pair in lit.windows(2).filter(|pair| touching(pair[0], pair[1])) {
+                list.divide(pair[0], pair[1], FRAME);
             }
         }
     }

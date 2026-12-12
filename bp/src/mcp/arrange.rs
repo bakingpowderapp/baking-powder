@@ -1,6 +1,7 @@
 use super::write::{Edit, Shift, Shifted};
 use super::notes::Filter;
 use super::{path, presets, tools};
+use crate::arp::MidiRow;
 use crate::flatten::{self, Flattened};
 use crate::roll;
 use sdk::json::{Json, tidy};
@@ -697,6 +698,32 @@ pub(super) fn seated(document: &Json, seat: Option<Seat>, steps: &[String]) -> R
     } else {
         format!("{place} takes no {kind} row there")
     })
+}
+
+pub(super) fn kept_midi(document: &Json, steps: &[String], sent: &mut Json, preset_kind: &dyn Fn(&str) -> Option<String>) -> bool {
+    let [tracks, _, rack] = steps else {
+        return false;
+    };
+    let Some(owner) = path::locate(document, &steps[..2]).filter(|_| tracks == "tracks" && rack == "rack") else {
+        return false;
+    };
+    let written: Vec<Json> = match sent {
+        Json::Array(rows) => rows.clone(),
+        Json::Null => Vec::new(),
+        _ => return false,
+    };
+    let midi = |entry: &Json| match (entry.get("kind").and_then(Json::as_str), entry.get("preset").and_then(Json::as_str)) {
+        (Some(kind), _) => kind == MidiRow::KIND,
+        (None, Some(file)) => preset_kind(file).as_deref() == Some(MidiRow::KIND),
+        (None, None) => false,
+    };
+    let generates = !matches!(owner.get("kind").and_then(Json::as_str), Some("audio" | "group"));
+    let own = owner.get("rack").and_then(Json::as_array).and_then(|rows| rows.iter().find(|entry| Row::from_json(entry).is_some())).filter(|entry| Row::from_json(entry).is_some_and(|row| row.is_midi()));
+    let Some(own) = own.filter(|_| generates && !written.iter().any(midi)) else {
+        return false;
+    };
+    *sent = Json::Array(std::iter::once(own.clone()).chain(written).collect());
+    true
 }
 
 pub(super) fn added(document: &Json, steps: &[String]) -> bool {

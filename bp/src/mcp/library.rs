@@ -19,6 +19,7 @@ const MOST_DOCUMENT_BYTES: u64 = 64 << 20;
 const MOST_PEEK_BYTES: u64 = 256 << 10;
 const SNIFF_BYTES: usize = 512;
 const KINDS: [&str; 5] = ["folder", "wave", "midi", "preset", "project"];
+const UNREAD: [(&str, &str); 2] = [("waves", "waves, the sounds' samples"), ("versions", "versions, the saved snapshots")];
 const MISSING: &str = "missing; the user must re-add it in the browser";
 pub(super) const BY_IMPORT: &str = "import with upload, that handle, imports it";
 pub(super) const BY_WRITE: &str = "the wave takes upload, that handle, in place of path";
@@ -547,17 +548,16 @@ fn file(asked: &str, path: &str, bytes: u64, notes: bool) -> Result<Json, String
         }
         Some(Kind::Midi) => {
             fields.insert(1, ("kind", text("midi")));
-            if let Some(parts) = parts_of(path) {
-                if let Some(description) = harmony::described(&parts, None) {
-                    fields.push(("description", Json::String(description)));
-                }
-                let stem = Path::new(path).file_stem().and_then(|stem| stem.to_str()).unwrap_or_default();
-                let mut parts = Json::Array(parts.iter().map(|part| clip_to_json(&Clip::midi(0, part.label(stem), part.notes.clone(), part.length))).collect());
-                if !notes {
-                    path::fold(&mut parts, "parts", Some(asked), true, false);
-                }
-                fields.push(("parts", parts));
+            let parts = parts_of(path).ok_or_else(|| format!("{asked} would not read as a MIDI file"))?;
+            if let Some(description) = harmony::described(&parts, None) {
+                fields.push(("description", Json::String(description)));
             }
+            let stem = Path::new(path).file_stem().and_then(|stem| stem.to_str()).unwrap_or_default();
+            let mut parts = Json::Array(parts.iter().map(|part| clip_to_json(&Clip::midi(0, part.label(stem), part.notes.clone(), part.length))).collect());
+            if !notes {
+                path::fold(&mut parts, "parts", Some(asked), true, false);
+            }
+            fields.push(("parts", parts));
         }
         Some(Kind::Document) => {
             if bytes > MOST_DOCUMENT_BYTES {
@@ -572,13 +572,18 @@ fn file(asked: &str, path: &str, bytes: u64, notes: bool) -> Result<Json, String
                 Some(Document::Preset(_)) => "preset",
                 None => "json",
             };
+            let mut left = Vec::new();
             if let Json::Object(entries) = &mut json {
-                entries.retain(|(key, _)| key != "waves" && key != "versions");
+                left = UNREAD.iter().filter(|(key, _)| entries.iter().any(|(held, _)| held == key)).map(|(_, told)| *told).collect();
+                entries.retain(|(key, _)| UNREAD.iter().all(|(unread, _)| key != unread));
             }
             if !notes {
                 path::fold(&mut json, "", Some(asked), true, false);
             }
             fields.insert(1, ("kind", text(kind)));
+            if !left.is_empty() {
+                fields.push(("leftOut", Json::String(format!("held in the file but left out of the document here: {}", left.join("; ")))));
+            }
             fields.push(("document", json));
         }
         Some(Kind::Folder) | None => return Err(format!("{asked} is not a wave, MIDI file or JSON document")),

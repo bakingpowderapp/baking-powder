@@ -191,6 +191,13 @@ impl Row {
         }
     }
 
+    pub fn band_count(&self) -> Option<usize> {
+        match self {
+            Row::Effect(slot) => slot.band_count(),
+            Row::Midi(_) | Row::Core(_) | Row::Bus(_) => None,
+        }
+    }
+
     pub fn automatable(&self, band: &str, param: &str) -> bool {
         match self {
             Row::Midi(_) => MidiRow::automatable(band, param),

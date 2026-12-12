@@ -8,7 +8,7 @@ use sdk::face::{self, Act, Face, Faced, Format, Sketch};
 use crate::flatten;
 use sdk::font;
 use fx::{Kind, Slot};
-use fx::Picture;
+use fx::{Picture, Rebanded};
 use crate::grid::{self, ClipHit, ClipLook, Lane, Loop, Marks};
 use crate::history::{self, History, Step};
 use sdk::json::{self, Json};

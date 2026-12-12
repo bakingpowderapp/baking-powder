@@ -603,8 +603,8 @@ impl App {
     }
 
     fn shed_tv(&mut self, host: Host, head: usize, was: Option<[usize; CHAINS]>) {
-        let gone = self.parallel.tv.take_gone();
-        self.shed(host, head, was, gone);
+        let moved = self.parallel.tv.take_rebanded();
+        self.shed(host, head, was, moved);
         if self.parallel_focus() != Some((host, head)) {
             self.reopen_head(head);
         }

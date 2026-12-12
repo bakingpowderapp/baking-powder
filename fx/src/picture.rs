@@ -20,6 +20,7 @@ pub(crate) use duck::{draw_duck, draw_duck_tv};
 pub(crate) use eq::draw_curve;
 pub(crate) use filter::draw_filter;
 pub(crate) use freak::draw_banded;
+pub use freak::Rebanded;
 pub(crate) use lfo::draw_shape;
 pub(crate) use ramp::draw_ramp;
 pub(crate) use roll::draw_roll;
@@ -113,7 +114,7 @@ pub struct Picture {
     origin: (i32, i32),
     armed: bool,
     wheel: (Option<usize>, i32),
-    gone: Option<[bool; FREAK_BANDS]>,
+    rebanded: Option<Rebanded>,
 }
 
 impl Default for Picture {
@@ -124,11 +125,11 @@ impl Default for Picture {
 
 impl Picture {
     pub fn new() -> Picture {
-        Picture { band: None, sketch: Sketch::new(), drag: None, origin: (0, 0), armed: false, wheel: (None, 0), gone: None }
+        Picture { band: None, sketch: Sketch::new(), drag: None, origin: (0, 0), armed: false, wheel: (None, 0), rebanded: None }
     }
 
-    pub fn take_gone(&mut self) -> Option<[bool; FREAK_BANDS]> {
-        self.gone.take()
+    pub fn take_rebanded(&mut self) -> Option<Rebanded> {
+        self.rebanded.take()
     }
 
     pub fn reset(&mut self) {
@@ -152,7 +153,7 @@ impl Picture {
     pub fn down(&mut self, x: i32, y: i32, inner: Rect, slot: &mut Slot, shift: bool, clicks: i32) -> bool {
         self.origin = (x, y);
         self.armed = false;
-        self.gone = None;
+        self.rebanded = None;
         match &mut slot.params {
             Params::Eq(eq) => self.down_eq(x, y, inner, eq),
             Params::VolumeLfo(lfo) => self.sketch.down(x, y, plot(inner), &mut lfo.drawn, shift, clicks),

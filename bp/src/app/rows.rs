@@ -187,13 +187,33 @@ impl App {
         self.picture.reset();
     }
 
-    pub(super) fn shed(&mut self, host: Host, row: usize, was: Option<[usize; CHAINS]>, gone: Option<[bool; CHAINS]>) {
-        let (Some(gone), Some(was)) = (gone, was) else {
+    pub(super) fn shed(&mut self, host: Host, row: usize, was: Option<[usize; CHAINS]>, moved: Option<Rebanded>) {
+        let Some(moved) = moved else {
             return;
         };
-        let moved = self.project.shed_bands(host, row, was, gone);
-        if moved.iter().enumerate().any(|(row, to)| *to != Some(row)) {
-            self.rows_moved(host, &moved);
+        self.follow_rebanded(host, row, &moved);
+        let Some(was) = was else {
+            return;
+        };
+        let rows = self.project.shed_bands(host, row, was, moved.gone());
+        if rows.iter().enumerate().any(|(row, to)| *to != Some(row)) {
+            self.rows_moved(host, &rows);
+        }
+    }
+
+    fn follow_rebanded(&mut self, host: Host, row: usize, moved: &Rebanded) {
+        let Some(entry) = self.project.rack(host).get(row).copied() else {
+            return;
+        };
+        let held = self.held_strip();
+        self.project.follow_bands(host, row, moved);
+        let follow = |owner: Host, armed: Armed| match armed.aim.row() {
+            Some(at) if owner == host && at == row => armed.aim.rebanded(&entry, moved).map(|aim| Armed { aim, ..armed }),
+            _ => Some(armed),
+        };
+        self.armed = self.armed.take().and_then(|armed| follow(host, armed));
+        if let Some((owner, armed)) = held {
+            self.regain_strip(follow(owner, armed).map(|armed| (owner, armed)));
         }
     }
 

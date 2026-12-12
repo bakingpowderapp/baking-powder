@@ -1,13 +1,16 @@
 use super::arrange::{aimed, listed, owned, rack_of, renumbering, reshuffled};
-use super::write::{Edit, Shift};
+use super::write::{Edit, Shift, Shifted};
 use super::{counted, path, presets};
-use crate::project::{Aim, Automation, CHAINS, Host, Project, Row, band_rows, chained, group, tops};
+use crate::project::codec::{Laned, curve_to_json, lanes_landed, lfo_to_json};
+use crate::project::{Aim, Automation, CHAINS, Followed, Host, Project, Row, band_rows, chained, group, tops};
+use fx::Rebanded;
 use fx::params::Parallel;
 use sdk::json::Json;
 
 pub(super) const IN_BANDS: &str = "a band runs effects alone, no midi, Core, bus or parallel row";
 const ROWS: &str = "rows";
 const BANDS: &str = "bands";
+const LANES: [&str; 2] = ["curves", "lfos"];
 
 pub(super) fn band_path(steps: &[String]) -> Option<(&[String], usize)> {
     match steps {
@@ -98,6 +101,81 @@ pub(super) fn moved_by(map: &[Option<usize>], moving: &[usize], word: &str) -> O
     }
     let said: Vec<String> = shifted.into_iter().map(|(up, rows, count)| format!("{}{word} moved {} {}", counted(count, "row"), if up { "up" } else { "down" }, by(rows))).collect();
     (!said.is_empty()).then(|| said.join(", "))
+}
+
+fn below(count: usize) -> Rebanded {
+    Rebanded { bands: std::array::from_fn(|band| (band < count).then_some(band)), crossovers: std::array::from_fn(|line| (line + 1 < count).then_some(line)) }
+}
+
+fn and_joined(said: &[String]) -> String {
+    match said.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+        _ => said.concat(),
+    }
+}
+
+pub(super) struct Lanes {
+    owner: Vec<String>,
+    held: [usize; 2],
+    spelled: [Vec<bool>; 2],
+    written: [Vec<Option<usize>>; 2],
+}
+
+impl Lanes {
+    pub(super) fn of(document: &Json, owner: &[String], project: &Project, host: Host) -> Lanes {
+        let landed = path::locate(document, owner).map(|held| lanes_landed(held, project.cores(host)));
+        let rows = |row: usize| project.rack(host).get(row).copied();
+        let automation = project.automation(host);
+        let spelled = [automation.curves.iter().map(|curve| curve_to_json(curve, &rows).is_some()).collect::<Vec<bool>>(), automation.lfos.iter().map(|lfo| lfo_to_json(lfo, &rows).is_some()).collect()];
+        let written = std::array::from_fn(|list| {
+            let landed = landed.as_ref().map_or(&[][..], |landed| &landed[list][..]);
+            let mut at = 0;
+            spelled[list].iter().map(|spelled| {
+                let place = Laned::At(at);
+                at += usize::from(*spelled);
+                landed.iter().position(|lane| *lane == place).filter(|_| *spelled)
+            }).collect()
+        });
+        let held = landed.as_ref().map_or([0; 2], |landed| [landed[0].len(), landed[1].len()]);
+        Lanes { owner: owner.to_vec(), held, spelled, written }
+    }
+
+    fn named(&self, lane: &Followed) -> String {
+        let noun = match (lane.lfo, lane.field) {
+            (true, _) => String::from("LFO lane"),
+            (false, Some(field)) => format!("LFO {} curve", field.name()),
+            (false, None) => String::from("curve"),
+        };
+        let list = usize::from(lane.lfo);
+        match self.written[list].get(lane.index).copied().flatten() {
+            Some(at) => format!("the {noun} {}/{}/{at}", path::joined(&self.owner), LANES[list]),
+            None => format!("a {noun}"),
+        }
+    }
+
+    pub(super) fn followed(&self, followed: &[Followed], entry: &Row) -> [Option<String>; 2] {
+        let param = |aim: &Aim| {
+            let (band, name) = aim.words();
+            entry.knobs().iter().find(|knob| knob.band == band && knob.name == name).map_or_else(|| format!("{band} {name}"), |knob| knob.path.clone())
+        };
+        let gone: Vec<String> = followed.iter().filter(|lane| lane.now.is_none()).map(|lane| format!("{} on {}", self.named(lane), param(&lane.was))).collect();
+        let moved: Vec<String> = followed.iter().filter_map(|lane| lane.now.as_ref().map(|now| format!("{} moved from {} to {}", self.named(lane), param(&lane.was), param(now)))).collect();
+        [(!gone.is_empty()).then(|| format!("{} went", and_joined(&gone))), (!moved.is_empty()).then(|| and_joined(&moved))]
+    }
+
+    pub(super) fn handed(&self, mut edits: Vec<Edit>, lanes: &Automation, followed: &[Followed], map: &[Option<usize>]) -> Vec<Edit> {
+        let stays = |lfo: bool, index: usize, aim: &Aim| !followed.iter().any(|lane| lane.lfo == lfo && lane.index == index && lane.now.is_none()) && aim.row().is_none_or(|row| map.get(row).copied().flatten().is_some());
+        let kept = [lanes.curves.iter().enumerate().map(|(index, curve)| stays(false, index, &curve.aim)).collect::<Vec<bool>>(), lanes.lfos.iter().enumerate().map(|(index, lfo)| stays(true, index, &lfo.aim)).collect()];
+        let shifts = (0..LANES.len()).flat_map(|list| {
+            let origins: Vec<Option<usize>> = (0..kept[list].len()).filter(|lane| kept[list][*lane] && self.spelled[list].get(*lane).copied().unwrap_or_default()).map(|lane| self.written[list].get(lane).copied().flatten()).collect();
+            let at = [&self.owner[..], &[String::from(LANES[list])]].concat();
+            reshuffled(&origins, self.held[list]).into_iter().map(move |shift| Shifted { list: at.clone(), shift })
+        });
+        if let Some(first) = edits.first_mut() {
+            first.shifts.extend(shifts);
+        }
+        edits
+    }
 }
 
 pub(super) fn lanes_moved(lanes: &Automation, map: &[Option<usize>]) -> [Option<String>; 2] {
@@ -237,21 +315,27 @@ pub(super) fn reheaded(given: &Json, document: &Json, steps: &[String]) -> Resul
         return Err(format!("{place} runs in {list}/{}/bands/{band}, and {IN_BANDS}; write the {kind} row at a row outside the bands, or move this row out first", numbered.row(head)));
     }
     let mut lines = Vec::new();
-    let Some(was) = rack[index].chains() else {
-        let new = rest.is_empty() && turned.parallel().is_some();
-        let value = if new { row_with_rows(given, [0; CHAINS], &place, &mut lines) } else { given.clone() };
-        return Ok((value != *given || !lines.is_empty()).then(|| vec![plain(steps, value, lines)]));
-    };
+    let was = rack[index].chains();
     let bands = turned.parallel().map(|parallel| parallel.count());
-    let kept: [usize; CHAINS] = std::array::from_fn(|band| if bands.is_some_and(|bands| band < bands) { was[band] } else { 0 });
-    let gone: [bool; CHAINS] = std::array::from_fn(|band| was[band] > 0 && kept[band] == 0);
+    let kept: [usize; CHAINS] = std::array::from_fn(|band| match was {
+        Some(was) if bands.is_some_and(|bands| band < bands) => was[band],
+        _ => 0,
+    });
+    let gone: [bool; CHAINS] = std::array::from_fn(|band| was.is_some_and(|was| was[band] > 0) && kept[band] == 0);
     let shed = gone.contains(&true);
-    let landing: Vec<String> = if shed { list_steps.iter().cloned().chain([index.to_string()]).chain(steps[depth..].iter().cloned()).collect() } else { steps.to_vec() };
+    let (held, count) = (rack[index].band_count(), turned.band_count());
+    let mut shedding = project.clone();
+    let followed = match (held, count) {
+        (Some(held), Some(count)) if matches!(rest.as_slice(), [] | ["kind"] | ["bandCount"]) && count < held => shedding.follow_bands(host, index, &below(count)),
+        _ => Vec::new(),
+    };
+    let relaid = shed || !followed.is_empty();
+    let landing: Vec<String> = if relaid { list_steps.iter().cloned().chain([index.to_string()]).chain(steps[depth..].iter().cloned()).collect() } else { steps.to_vec() };
     let landed = path::joined(&landing[..depth]);
     let value = match rest.as_slice() {
         [] if bands.is_some() => row_with_rows(given, kept, &landed, &mut lines),
-        [BANDS] => banded_list(Some(given).filter(|given| **given != Json::Null), kept, &landed, &mut lines).unwrap_or(Json::Null),
-        [BANDS, band] => match band.parse::<usize>().ok().filter(|band| *band < CHAINS) {
+        [BANDS] if was.is_some() => banded_list(Some(given).filter(|given| **given != Json::Null), kept, &landed, &mut lines).unwrap_or(Json::Null),
+        [BANDS, band] if was.is_some() => match band.parse::<usize>().ok().filter(|band| *band < CHAINS) {
             Some(band) if *given != Json::Null => {
                 if let Some(sent) = written_rows(given) {
                     kept_rows(&landed, band, sent, kept[band], &mut lines);
@@ -260,7 +344,7 @@ pub(super) fn reheaded(given: &Json, document: &Json, steps: &[String]) -> Resul
             }
             _ => given.clone(),
         },
-        [BANDS, band, ROWS] => match band.parse::<usize>().ok().filter(|band| *band < CHAINS) {
+        [BANDS, band, ROWS] if was.is_some() => match band.parse::<usize>().ok().filter(|band| *band < CHAINS) {
             Some(band) => {
                 kept_rows(&landed, band, given.as_index(usize::MAX).unwrap_or_default(), kept[band], &mut lines);
                 if kept[band] > 0 { Json::Number(kept[band] as f64) } else { Json::Null }
@@ -270,24 +354,41 @@ pub(super) fn reheaded(given: &Json, document: &Json, steps: &[String]) -> Resul
         _ => given.clone(),
     };
     let mut edits = Vec::new();
-    if shed {
-        let mut shedding = project.clone();
-        let mut head = shedding.rack(host)[index];
-        head.set_chains(kept);
-        shedding.rack_mut(host)[index] = head;
-        let (before, lanes) = (shedding.rack(host).clone(), shedding.automation(host).clone());
-        let map = shedding.shed_bands(host, index, was, gone);
-        let dropped: Vec<String> = (0..CHAINS).filter(|band| gone[*band]).map(|band| format!("{place}/bands/{band}")).collect();
-        let why = match bands {
-            None => format!("{place} turns into a {} row, which runs no bands", presets::kind_of(&turned).unwrap_or_default()),
-            Some(bands) => format!("bandCount {bands} at {place} drops {}", dropped.join(" and ")),
+    if relaid {
+        if shed {
+            let mut head = shedding.rack(host)[index];
+            head.set_chains(kept);
+            shedding.rack_mut(host)[index] = head;
+        }
+        let (before, after) = (shedding.rack(host).clone(), shedding.automation(host).clone());
+        let map = match was {
+            Some(was) if shed => shedding.shed_bands(host, index, was, gone),
+            _ => (0..before.len()).map(Some).collect(),
         };
-        let [lanes_gone, renumbered] = lanes_moved(&lanes, &map);
+        let kind = presets::kind_of(&turned).unwrap_or_default();
+        let dropped: Vec<String> = (count.unwrap_or_default()..held.unwrap_or_default()).map(|band| format!("{place}/bands/{band}")).collect();
+        let why = match count {
+            None => format!("{place} turns into a {kind} row, which runs no bands"),
+            Some(count) if rack[index].same_kind(&turned) => format!("bandCount {count} at {place} drops {}", dropped.join(" and ")),
+            Some(count) => {
+                let rowless = (was.is_some() && bands.is_none()).then_some(", whose bands run no rows");
+                let drops = (!dropped.is_empty()).then(|| format!(", dropping {}", dropped.join(" and ")));
+                format!("{place} turns into a {kind} row of {}{}{}", counted(count, "band"), rowless.unwrap_or_default(), drops.unwrap_or_default())
+            }
+        };
+        let taken = match (shed, followed.is_empty()) {
+            (true, true) => "the rows those bands ran went with them, as the band screen's minus takes a band's rows",
+            (true, false) => "the rows those bands ran and the lanes on them went with them, as the band screen's minus takes a band's rows and lanes",
+            (false, _) => "the lanes on them went with them, as the band screen's minus takes a band's lanes",
+        };
+        let lanes = Lanes::of(document, owner, &project, host);
+        let [banded, _] = lanes.followed(&followed, &rack[index]);
+        let [lanes_gone, renumbered] = lanes_moved(&after, &map);
         let now = (landed != place).then(|| format!("{place} now {landed}"));
-        let said = listed([went(&before, &map, &list, &numbered), now, moved_by(&map, &[], " below"), lanes_gone, renumbered], "nothing else moved");
-        let did = format!("{why}, so the rows those bands ran went with them, as the band screen's minus takes a band's rows: {said}");
+        let said = listed([went(&before, &map, &list, &numbered), now, moved_by(&map, &[], " below"), banded, lanes_gone, renumbered], "nothing else moved");
+        let did = format!("{why}, so {taken}: {said}");
         let shifts = numbered.shifts(&map, shedding.rack(host).len());
-        edits.extend(owned(&shedding, owner, did, None).map(|edits| renumbering(edits, list_steps, shifts))?);
+        edits.extend(owned(&shedding, owner, did, None).map(|edits| lanes.handed(renumbering(edits, list_steps, shifts), project.automation(host), &followed, &map))?);
     }
     if edits.is_empty() && value == *given && lines.is_empty() {
         return Ok(None);
@@ -334,11 +435,15 @@ pub(super) fn unbanded(document: &Json, steps: &[String]) -> Result<Option<Vec<E
         return Err(format!("{place} runs {count} bands, {place}/bands/0 to {place}/bands/{}; {} is past them", count - 1, path::joined(steps)));
     }
     let was = before[index].chains();
-    slot.remove_band(band);
+    let (lanes, held) = (Lanes::of(document, owner, &project, host), project.automation(host).clone());
+    let Some(moved) = slot.remove_band(band) else {
+        return Ok(None);
+    };
     project.rack_mut(host)[index] = Row::Effect(slot);
-    let lanes = project.automation(host).clone();
+    let followed = project.follow_bands(host, index, &moved);
+    let after = project.automation(host).clone();
     let map = match was {
-        Some(was) => project.shed_bands(host, index, was, std::array::from_fn(|at| at == band)),
+        Some(was) => project.shed_bands(host, index, was, moved.gone()),
         None => (0..before.len()).map(Some).collect(),
     };
     let now = map.get(index).copied().flatten().map_or_else(|| place.clone(), |row| format!("{list}/{row}"));
@@ -347,11 +452,12 @@ pub(super) fn unbanded(document: &Json, steps: &[String]) -> Result<Option<Vec<E
         Some(rows) => format!("the rows it ran went with it: {rows}"),
         None => String::from("it ran no rows"),
     });
-    let [lanes_gone, renumbered] = lanes_moved(&lanes, &map);
-    let said = listed([above, rows, moved_by(&map, &[], " below"), lanes_gone, renumbered], "nothing else moved");
+    let [banded_gone, banded_moved] = lanes.followed(&followed, &before[index]);
+    let [lanes_gone, renumbered] = lanes_moved(&after, &map);
+    let said = listed([above, rows, moved_by(&map, &[], " below"), banded_gone, banded_moved, lanes_gone, renumbered], "nothing else moved");
     let did = format!("Removed {} from the {kind} row as the band screen's minus does, its crossover going with it: {said}", path::joined(steps));
     let shifts = numbered.shifts(&map, project.rack(host).len());
-    owned(&project, owner, did, None).map(|edits| Some(renumbering(edits, list_steps, shifts)))
+    owned(&project, owner, did, None).map(|edits| Some(lanes.handed(renumbering(edits, list_steps, shifts), &held, &followed, &map)))
 }
 
 pub(super) fn into_band(rack: &[Row], head: usize, band: usize, at: usize, from: Option<usize>) -> usize {

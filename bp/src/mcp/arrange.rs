@@ -529,7 +529,7 @@ fn unracked(document: &Json, steps: &[String]) -> Result<Option<Vec<Edit>>, Stri
     if core && project.cores(host) == Cores::Required && rack.iter().filter(|row| row.is_core()).count() <= 1 {
         return Err(format!("{at} is the track's only Core, and a MIDI track keeps one"));
     }
-    let (list, lanes, numbered) = (path::joined(list_steps), project.automation(host).clone(), bands::Written::of(&project, host, entries));
+    let (list, lanes, numbered, named) = (path::joined(list_steps), project.automation(host).clone(), bands::Written::of(&project, host, entries), bands::Lanes::of(document, owner, &project, host));
     let what = match chained(&rack, index) {
         Some((head, band)) => format!("{} at {at} from {list}/{}/bands/{band}", bands::named(&rack, index), numbered.row(head)),
         None => format!("{} at {at}", bands::named(&rack, index)),
@@ -548,7 +548,7 @@ fn unracked(document: &Json, steps: &[String]) -> Result<Option<Vec<Edit>>, Stri
     let [gone, renumbered] = bands::lanes_moved(&lanes, &map);
     let said = listed([bands::moved_by(&map, &[], " below"), bus, gone, renumbered], "nothing else moved");
     let shifts = numbered.shifts(&map, project.rack(host).len());
-    owned(&project, owner, format!("Removed {what}: {said}"), None).map(|edits| Some(renumbering(edits, list_steps, shifts)))
+    owned(&project, owner, format!("Removed {what}: {said}"), None).map(|edits| Some(named.handed(renumbering(edits, list_steps, shifts), &lanes, &[], &map)))
 }
 
 pub(super) fn relocated(given: &Json, document: &Json, steps: &[String]) -> Result<Vec<Edit>, String> {

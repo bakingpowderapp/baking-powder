@@ -149,8 +149,8 @@ impl App {
             return false;
         };
         let pressed = picture.contains(x, y) && slot.press_picture(&mut self.picture, &mut self.face, x, y, picture, shift, clicks);
-        let gone = self.picture.take_gone();
-        self.shed(host, row, was, gone);
+        let moved = self.picture.take_rebanded();
+        self.shed(host, row, was, moved);
         pressed
     }
 
@@ -165,8 +165,8 @@ impl App {
             Row::Effect(slot) => slot.press_picture(&mut self.picture, &mut self.face, x, y, inner, shift, clicks),
             Row::Midi(_) | Row::Core(_) | Row::Bus(_) => false,
         };
-        let gone = self.picture.take_gone();
-        self.shed(host, row, was, gone);
+        let moved = self.picture.take_rebanded();
+        self.shed(host, row, was, moved);
         pressed
     }
 
@@ -295,8 +295,8 @@ impl App {
             Row::Effect(slot) => slot.release_picture(&mut self.picture, &mut self.face),
             Row::Midi(_) | Row::Core(_) | Row::Bus(_) => self.picture.up(None),
         };
-        let gone = self.picture.take_gone();
-        self.shed(host, row, was, gone);
+        let moved = self.picture.take_rebanded();
+        self.shed(host, row, was, moved);
         released
     }
 

@@ -1,5 +1,6 @@
 use super::{GAIN, Host, MIX, Project, Row, SEND, SEND_COUNT, SEND_NAMES, SongNote, Track, VOL, beats};
 use crate::arp::Join;
+use fx::Rebanded;
 use sdk::division::Division;
 use sdk::dsp::{sample_hold, square, triangle};
 use sdk::face::Drawn;
@@ -13,6 +14,9 @@ choice!(pub LfoClock { Song = "song", Note = "note" });
 choice!(pub LfoShape { Sine = "Sine" / "sine", Triangle = "Triangle" / "triangle", Saw = "Saw" / "saw", Ramp = "Ramp" / "ramp", Square = "Square" / "square", Random = "Random" / "random", Walk = "Walk" / "walk", Drawn = "Drawn" / "drawn" });
 
 choice!(pub LfoField { Amount = "AMOUNT" / "amount", Phase = "PHASE" / "startPhase", Center = "CENTER" / "center" });
+
+const BANDS: &str = "bands";
+const CROSSOVERS: &str = "crossoversHz";
 
 impl LfoField {
     pub const fn label(self) -> &'static str {
@@ -81,6 +85,35 @@ impl Aim {
             Aim::Knob { row, band, name } => rack.get(*row).is_some_and(|entry| entry.automatable(band, name)),
         }
     }
+
+    pub fn rebanded(&self, entry: &Row, moved: &Rebanded) -> Option<Aim> {
+        let Aim::Knob { row, band, name } = self else {
+            return Some(self.clone());
+        };
+        let knobs = entry.knobs();
+        let Some((key, at, rest)) = knobs.iter().find(|knob| knob.band == band && knob.name == name).and_then(|knob| banded(&knob.path)) else {
+            return Some(self.clone());
+        };
+        let lines = if key == BANDS { &moved.bands[..] } else { &moved.crossovers[..] };
+        let path = format!("{key}[{}]{rest}", lines.get(at).copied().flatten()?);
+        knobs.iter().find(|knob| knob.path == path).map(|knob| Aim::knob(*row, knob.band, knob.name))
+    }
+}
+
+fn banded(path: &str) -> Option<(&'static str, usize, &str)> {
+    [BANDS, CROSSOVERS].into_iter().find_map(|key| {
+        let (at, rest) = path.strip_prefix(key)?.strip_prefix('[')?.split_once(']')?;
+        Some((key, at.parse().ok()?, rest))
+    })
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct Followed {
+    pub lfo: bool,
+    pub index: usize,
+    pub field: Option<LfoField>,
+    pub was: Aim,
+    pub now: Option<Aim>,
 }
 
 pub fn one_per_aim(lfos: impl IntoIterator<Item = LaneLfo>) -> Vec<LaneLfo> {
@@ -599,6 +632,28 @@ impl Automation {
         self.lfos.retain_mut(|lfo| lfo.aim.remap(&to));
     }
 
+    pub fn follow_bands(&mut self, row: usize, entry: &Row, moved: &Rebanded) -> Vec<Followed> {
+        let mut followed = Vec::new();
+        let mut follow = |lfo: bool, index: usize, field: Option<LfoField>, aim: &Aim| {
+            let now = if aim.row() == Some(row) { aim.rebanded(entry, moved) } else { Some(aim.clone()) };
+            if now.as_ref() != Some(aim) {
+                followed.push(Followed { lfo, index, field, was: aim.clone(), now: now.clone() });
+            }
+            now
+        };
+        for (index, curve) in std::mem::take(&mut self.curves).into_iter().enumerate() {
+            if let Some(aim) = follow(false, index, curve.lfo, &curve.aim) {
+                self.curves.push(Curve { aim, ..curve });
+            }
+        }
+        for (index, lfo) in std::mem::take(&mut self.lfos).into_iter().enumerate() {
+            if let Some(aim) = follow(true, index, None, &lfo.aim) {
+                self.lfos.push(if aim == lfo.aim { lfo } else { LaneLfo { seed: aim.seed(), aim, ..lfo } });
+            }
+        }
+        followed
+    }
+
     pub fn settle_steps(&mut self, rack: &[Row]) {
         for curve in &mut self.curves {
             let steps = match (&curve.aim, curve.lfo) {
@@ -828,6 +883,13 @@ impl Project {
 
     pub fn hosts_here(&self, host: Host) -> bool {
         host.track().is_none_or(|track| track < self.tracks.len())
+    }
+
+    pub fn follow_bands(&mut self, host: Host, row: usize, moved: &Rebanded) -> Vec<Followed> {
+        let Some(entry) = self.rack(host).get(row).copied() else {
+            return Vec::new();
+        };
+        self.automation_mut(host).follow_bands(row, &entry, moved)
     }
 
     pub fn loosened(&self, grips: &[Grip]) -> Cow<'_, Project> {

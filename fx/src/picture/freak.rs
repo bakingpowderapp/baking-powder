@@ -19,6 +19,43 @@ const BUTTON_SCALE: i32 = 2;
 pub(super) type Crossovers = [f64; FREAK_BANDS - 1];
 pub(super) type Collapsed = [bool; FREAK_BANDS];
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Rebanded {
+    pub bands: [Option<usize>; FREAK_BANDS],
+    pub crossovers: [Option<usize>; FREAK_BANDS - 1],
+}
+
+fn opened<const N: usize>(used: usize, from: usize) -> [Option<usize>; N] {
+    std::array::from_fn(|at| match at {
+        _ if at < from => Some(at),
+        _ if at < used => Some(at + 1),
+        _ if at == used => None,
+        _ => Some(at),
+    })
+}
+
+fn closed<const N: usize>(used: usize, out: impl Fn(usize) -> bool, past: impl Fn(usize) -> Option<usize>) -> [Option<usize>; N] {
+    std::array::from_fn(|at| match at {
+        _ if at >= used => past(at),
+        _ if out(at) => None,
+        _ => Some((0..at).filter(|below| !out(*below)).count()),
+    })
+}
+
+impl Rebanded {
+    fn split(count: usize, band: usize) -> Rebanded {
+        Rebanded { bands: opened(count, band + 1), crossovers: opened(count - 1, band) }
+    }
+
+    fn collapsed(count: usize, gone: Collapsed, cut: impl Fn(usize) -> bool) -> Rebanded {
+        Rebanded { bands: closed(count, |band| gone[band], |_| None), crossovers: closed(count - 1, cut, Some) }
+    }
+
+    pub fn gone(&self) -> Collapsed {
+        self.bands.map(|band| band.is_none())
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum BandState {
     On,
@@ -144,7 +181,7 @@ pub(super) fn split_bands<B: Copy>(bands: &mut [B; FREAK_BANDS], crossovers: &mu
     true
 }
 
-fn collapse_band<P: Banded>(band: usize, p: &mut P) -> Collapsed {
+fn collapse_band<P: Banded>(band: usize, p: &mut P) -> Rebanded {
     let count = p.count();
     let line = band.saturating_sub(1);
     let mut hz = p.crossovers();
@@ -153,15 +190,11 @@ fn collapse_band<P: Banded>(band: usize, p: &mut P) -> Collapsed {
     gone[band] = true;
     p.destroy(gone);
     p.set_crossovers(hz);
-    gone
+    Rebanded::collapsed(count, gone, |cut| cut == line)
 }
 
-fn removed<P: Banded>(band: usize, p: &mut P) -> bool {
-    let kept = band < p.count() && p.count() > 1;
-    if kept {
-        collapse_band(band, p);
-    }
-    kept
+fn removed<P: Banded>(band: usize, p: &mut P) -> Option<Rebanded> {
+    (band < p.count() && p.count() > 1).then(|| collapse_band(band, p))
 }
 
 impl Slot {
@@ -177,7 +210,7 @@ impl Slot {
         }
     }
 
-    pub fn remove_band(&mut self, band: usize) -> bool {
+    pub fn remove_band(&mut self, band: usize) -> Option<Rebanded> {
         match &mut self.params {
             Params::Freak(p) => removed(band, p),
             Params::Chorus(p) => removed(band, p),
@@ -185,7 +218,7 @@ impl Slot {
             Params::Phaser(p) => removed(band, p),
             Params::Parallel(p) => removed(band, p),
             Params::Suppressor(p) => removed(band, p),
-            _ => false,
+            _ => None,
         }
     }
 }
@@ -360,13 +393,13 @@ impl Picture {
             }
             if plus && x >= edges[band + 1] - CORNER {
                 let (low, high) = bounds(p, band);
-                if p.split(band, (low * high).sqrt()) {
+                if self.split_band(band, (low * high).sqrt(), p) {
                     self.band = Some(band + 1);
                 }
                 return true;
             }
         }
-        if clicks == 2 && p.split(band, hz_of_x(x - area.x, area.w)) {
+        if clicks == 2 && self.split_band(band, hz_of_x(x - area.x, area.w), p) {
             band += 1;
         }
         self.band = Some(band);
@@ -386,8 +419,17 @@ impl Picture {
     }
 
     fn remove_band<P: Banded>(&mut self, band: usize, p: &mut P) {
-        self.gone = Some(collapse_band(band, p));
+        self.rebanded = Some(collapse_band(band, p));
         self.band = Some(band.saturating_sub(1));
+    }
+
+    fn split_band<P: Banded>(&mut self, band: usize, hz: f64, p: &mut P) -> bool {
+        let count = p.count();
+        let split = p.split(band, hz);
+        if split {
+            self.rebanded = Some(Rebanded::split(count, band));
+        }
+        split
     }
 
     pub(super) fn moved_crossover<P: Banded>(&self, x: i32, inner: Rect, fine: bool, p: &mut P) -> bool {
@@ -428,14 +470,15 @@ impl Picture {
         if !gone.contains(&true) {
             return;
         }
-        let standing = p.crossovers().into_iter().enumerate().take(count - 1).filter(|(line, _)| !pushed(Some((split, gone)), *line)).map(|(_, hz)| hz);
+        let cut = |line: usize| pushed(Some((split, gone)), line);
+        let standing = p.crossovers().into_iter().enumerate().take(count - 1).filter(|(line, _)| !cut(*line)).map(|(_, hz)| hz);
         let mut hz = p.crossovers();
         for (slot, crossover) in hz.iter_mut().zip(standing) {
             *slot = crossover;
         }
         p.destroy(gone);
         p.set_crossovers(hz);
-        self.gone = Some(gone);
+        self.rebanded = Some(Rebanded::collapsed(count, gone, cut));
         self.band = self.band.map(|band| band.min(p.count() - 1));
     }
 

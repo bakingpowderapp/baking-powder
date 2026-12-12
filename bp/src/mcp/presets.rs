@@ -20,6 +20,7 @@ pub(super) struct Report {
     pub pitch: Vec<String>,
     pub rewritten: Vec<Vec<String>>,
     pub as_sent: Vec<Vec<String>>,
+    pub settled: Option<(Vec<Vec<String>>, Json)>,
 }
 
 const OSCS: [&str; 4] = ["osc1", "osc2", "osc3", "osc4"];
@@ -177,7 +178,7 @@ impl Site {
 
     fn brought(&self, at: &[String], rows: &[Option<usize>]) -> Vec<(String, Vec<String>)> {
         if self.kind() != RACK {
-            return vec![(path::joined(&self.at), at.to_vec())];
+            return vec![(path::joined(at), at.to_vec())];
         }
         let landed = rows.iter().flatten().filter(|_| !self.written(RACK));
         landed.map(|row| [at, &[String::from(RACK), row.to_string()]].concat()).map(|place| (path::joined(&place), place)).collect()
@@ -256,6 +257,17 @@ pub(super) fn poured(sent: &mut Json, steps: &mut Vec<String>, next: &mut Json, 
         }
     }
     let own = if sites[0].at == *steps { landings[0].0.clone() } else { steps.clone() };
+    let hosted = |at: &[String]| at[..if at[0] == MASTER { 1 } else { 2 }].to_vec();
+    let sounded: Vec<Vec<String>> = sites.iter().zip(&landings).filter(|(site, _)| site.kind() == RACK).map(|(_, (at, ..))| hosted(at)).collect();
+    let mut settled: Vec<Vec<String>> = Vec::new();
+    for host in landings.iter().map(|(at, ..)| hosted(at)).filter(|host| !sounded.contains(host)) {
+        if !settled.contains(&host) {
+            settled.push(host);
+        }
+    }
+    if !settled.is_empty() {
+        out.settled = Some((settled, scratch));
+    }
     let mut rewrote = false;
     for (at, ..) in &landings {
         let host = &at[..if at[0] == MASTER { 1 } else { 2 }];
@@ -294,8 +306,10 @@ fn relaid(json: &mut Json, host: &[String], landed: Json) -> Result<(), String> 
         Some(Json::Object(fields)) => fields.iter().filter(|(key, _)| !LANDED.contains(&key.as_str())).cloned().collect(),
         _ => Fields::new(),
     };
-    path::place(json, host, landed)?;
-    beside.into_iter().try_for_each(|(key, value)| path::place(json, &[host, &[key]].concat(), value))
+    let Json::Object(fields) = landed else {
+        return path::place(json, host, landed);
+    };
+    path::place(json, host, Json::Object(fields.into_iter().filter(|(key, _)| LANDED.contains(&key.as_str())).chain(beside).collect()))
 }
 
 fn within(json: &mut Json, at: &mut Vec<String>, fetch: &dyn Fn(&str) -> Result<Json, String>, sites: &mut Vec<Site>) -> Result<(), String> {
@@ -473,15 +487,16 @@ fn row(project: &mut Project, scratch: &Json, site: &Site, appended: bool, neste
     }
     project.settle_lanes(host);
     let stayed = project.automation(host).lfos.iter().filter(|lfo| aims.contains(&lfo.aim)).count();
-    let mut line = format!("{}: {}, a {kind} row", path::joined(&site.at), site.file);
-    if !site.beside.is_empty() {
-        line.push_str(&format!(", its {} as written beside preset", site.beside.iter().map(|(key, _)| key.as_str()).collect::<Vec<_>>().join(", ")));
-    }
-    let mut at: Vec<String> = match host {
+    let at: Vec<String> = match host {
         Host::Track(track) => vec![String::from("tracks"), track.to_string()],
         Host::Send(send) => vec![String::from("returns"), send.to_string()],
         Host::Master => vec![String::from(MASTER)],
     };
+    let place = [&at[..], &[String::from(RACK), row.to_string()]].concat();
+    let mut line = format!("{}: {}, a {kind} row", path::joined(&place), site.file);
+    if !site.beside.is_empty() {
+        line.push_str(&format!(", its {} as written beside preset", site.beside.iter().map(|(key, _)| key.as_str()).collect::<Vec<_>>().join(", ")));
+    }
     if swapped.is_some() {
         let (lanes, held) = (project.automation(host), |key: &str| path::locate(scratch, &[&at[..], &[String::from(key)]].concat()));
         let waved = waved_keys(project, host, row);
@@ -496,6 +511,5 @@ fn row(project: &mut Project, scratch: &Json, site: &Site, appended: bool, neste
             line.push_str(&format!("; {} dropped, {why}", counted(lost, noun)));
         }
     }
-    at.extend([String::from(RACK), row.to_string()]);
-    Ok((at, line, vec![Some(row)]))
+    Ok((place, line, vec![Some(row)]))
 }

@@ -77,6 +77,7 @@ fn clip(x: f32) -> f32 {
 #[derive(Clone, Copy)]
 struct Knobs {
     attack: f32,
+    attack_db: f32,
     sustain: f32,
     clip: f32,
     out_gain: f32,
@@ -86,6 +87,7 @@ impl Knobs {
     fn of(p: &params::Transient) -> Knobs {
         Knobs {
             attack: attack_share(p.attack_db) as f32,
+            attack_db: p.attack_db as f32,
             sustain: (p.sustain_db / params::Transient::SUSTAIN_DB).clamp(-1.0, 1.0) as f32,
             clip: if p.clip { 1.0 } else { 0.0 },
             out_gain: dsp::db_to_gain(p.output_db) as f32,
@@ -94,9 +96,21 @@ impl Knobs {
 
     fn settle(&mut self, target: &Knobs, a: f32) {
         self.attack = settle(self.attack, target.attack, a);
+        self.attack_db = settle(self.attack_db, target.attack_db, a);
         self.sustain = settle(self.sustain, target.sustain, a);
         self.clip = settle(self.clip, target.clip, a);
         self.out_gain = settle(self.out_gain, target.out_gain, a);
+    }
+
+    fn shaped_db(&self, attack: f64, sustain: f64) -> f64 {
+        let attack_top = f64::from(self.attack_db).max(0.0);
+        let onset = (f64::from(self.attack) * attack).min(attack_top);
+        let share = f64::from(self.sustain);
+        if share <= 0.0 {
+            return (onset + share * sustain).min(params::Transient::SUSTAIN_DB);
+        }
+        let sustain_top = share * params::Transient::SUSTAIN_DB;
+        (onset + (share * sustain).min(sustain_top)).min(attack_top.max(sustain_top))
     }
 }
 
@@ -280,8 +294,7 @@ impl Unit for Transient {
             let attack = self.attack.lift(level, &attack_rates);
             let sustain = self.sustain.lift(level, &sustain_rates);
 
-            let shaped_db = f64::from(knobs.attack) * attack + f64::from(knobs.sustain) * sustain;
-            let gain = amplitude(shaped_db) as f32 * knobs.out_gain;
+            let gain = amplitude(knobs.shaped_db(attack, sustain)) as f32 * knobs.out_gain;
             let (mut wet_l, mut wet_r) = (dry_l * gain, dry_r * gain);
             if knobs.clip > 0.0 {
                 wet_l += knobs.clip * (clip(wet_l) - wet_l);

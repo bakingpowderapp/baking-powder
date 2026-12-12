@@ -42,7 +42,7 @@ fn apply(pass: &Pass, insert: &mut Insert, position: usize, l: &mut [f32], r: &m
             gauge.store(step_gauge(None), Ordering::Relaxed);
         }
         Insert::Bus { master, .. } => gauges.restart(position, *master),
-        Insert::Effect { slot, unit, vision, capture, warm, .. } => {
+        Insert::Effect { slot, unit, net, vision, capture, warm, .. } => {
             if let Some(capture) = capture {
                 capture.record(l, r);
             }
@@ -53,16 +53,18 @@ fn apply(pass: &Pass, insert: &mut Insert, position: usize, l: &mut [f32], r: &m
             }
             if heard {
                 let clock = d.behind(upstream, pass.segments);
-                match pass.measured.filter(|_| slot.kind().meters_reduction()) {
-                    Some((from, to)) => {
-                        let edge = |frame: i64| (frame + upstream as i64 - d.now).clamp(0, n as i64) as usize;
-                        measure(unit, slot, l, r, &clock, (edge(from), edge(to)), |level| gauges.hold(position, level));
+                net.guard(slot, l, r, |l, r| {
+                    match pass.measured.filter(|_| slot.kind().meters_reduction()) {
+                        Some((from, to)) => {
+                            let edge = |frame: i64| (frame + upstream as i64 - d.now).clamp(0, n as i64) as usize;
+                            measure(unit, slot, l, r, &clock, (edge(from), edge(to)), |level| gauges.hold(position, level));
+                        }
+                        None => unit.process(l, r, slot, &clock),
                     }
-                    None => unit.process(l, r, slot, &clock),
-                }
-                if let Some((vision, beat)) = vision.as_deref_mut().zip(clock.beat.map(|beat| beat.at(0))) {
-                    vision.lay(beat, l, r, (slot.wet * slot.reverse_level()) as f32);
-                }
+                    if let Some((vision, beat)) = vision.as_deref_mut().zip(clock.beat.map(|beat| beat.at(0))) {
+                        vision.lay(beat, l, r, (slot.wet * slot.reverse_level()) as f32);
+                    }
+                });
                 warm.apply(l, r);
             }
             if let Some(tap) = tap {
@@ -124,17 +126,20 @@ pub(super) fn run_twin(rows: &Rows, d: &Dispatch, segments: &Segments, measured:
                     continue;
                 }
                 let clock = d.behind(upstream, segments);
-                match measured.filter(|_| slot.kind().meters_reduction()) {
-                    Some((from, to)) => {
-                        let edge = |frame: i64| (frame + upstream as i64 - d.now).clamp(0, n as i64) as usize;
-                        measure(&mut twin.unit, slot, l, r, &clock, (edge(from), edge(to)), |_| {});
+                let Twin { unit, net, warm, level, vision: seen } = twin;
+                net.guard(slot, l, r, |l, r| {
+                    match measured.filter(|_| slot.kind().meters_reduction()) {
+                        Some((from, to)) => {
+                            let edge = |frame: i64| (frame + upstream as i64 - d.now).clamp(0, n as i64) as usize;
+                            measure(unit, slot, l, r, &clock, (edge(from), edge(to)), |_| {});
+                        }
+                        None => unit.process(l, r, slot, &clock),
                     }
-                    None => twin.unit.process(l, r, slot, &clock),
-                }
-                if let Some((vision, beat)) = twin.vision.as_deref().or(vision.as_deref()).zip(clock.beat.map(|beat| beat.at(0))) {
-                    vision.lay_with(&mut twin.level, beat, l, r, (slot.wet * slot.reverse_level()) as f32);
-                }
-                twin.warm.apply(l, r);
+                    if let Some((vision, beat)) = seen.as_deref().or(vision.as_deref()).zip(clock.beat.map(|beat| beat.at(0))) {
+                        vision.lay_with(level, beat, l, r, (slot.wet * slot.reverse_level()) as f32);
+                    }
+                });
+                warm.apply(l, r);
             }
             Insert::Core { layer, l: core_l, r: core_r, pass, .. } => {
                 if let Some(fold) = fold {
@@ -331,11 +336,13 @@ pub(in crate::audio) fn each_runner(table: &Table, count: usize, track: usize, m
 pub(in crate::audio) fn restart_rows(rows: &Rows, cold: bool) {
     for row in rows {
         if let Some(mut row) = grab(row)
-            && let Some(Insert::Effect { unit, warm, twin, .. }) = row.as_mut()
+            && let Some(Insert::Effect { unit, net, warm, twin, .. }) = row.as_mut()
         {
             unit.restart();
+            net.restart();
             if let Some(twin) = twin.as_deref_mut() {
                 twin.unit.restart();
+                twin.net.restart();
             }
             if cold {
                 *warm = Warm::SETTLED;

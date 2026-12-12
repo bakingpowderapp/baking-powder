@@ -3,7 +3,7 @@ use coresynth::Core;
 use sdk::dsp::ears::{Ear, Heard, Interpolator};
 use sdk::dsp::finite;
 use crate::project::warp::{self, Beats, Warped};
-use fx::{Beat, Clock, Effect, params::FREAK_BANDS};
+use fx::{Beat, Clock, Effect, Net, params::FREAK_BANDS};
 use crate::flatten::Sent;
 use crate::metronome::Metronome;
 use crate::project::{Aim, Automation, BUSES, Clip, Curve, DEFAULT_BPM, Fades, File, Grip, Host, LaneLfo, Layer, Node, Project, RACK_ROWS, RackTiming, Row, SEND_COUNT, SongNote, Span, TRACKS, Timing, Track, TrackTiming, beats, cap, copies, moved_index, lingering, places, places_with, placing, played, position_to_gain, source_of};
@@ -292,12 +292,13 @@ pub(crate) fn lane_of(layer: &Layer, place: usize) -> u64 {
 pub(crate) enum Insert {
     Midi { row: MidiRow, runner: Box<Runner>, stream: Box<Stream> },
     Core { layer: Box<Layer>, core: Box<Core>, stream: Box<Stream>, l: Vec<f32>, r: Vec<f32>, pass: u64 },
-    Effect { slot: fx::Slot, unit: Effect, vision: Option<Box<Vision>>, capture: Option<Capture>, warm: Warm, twin: Option<Box<Twin>> },
+    Effect { slot: fx::Slot, unit: Effect, net: Net, vision: Option<Box<Vision>>, capture: Option<Capture>, warm: Warm, twin: Option<Box<Twin>> },
     Bus { levels: [f32; BUSES], master: usize, l: Vec<f32>, r: Vec<f32> },
 }
 
 pub(crate) struct Twin {
     unit: Effect,
+    net: Net,
     warm: Warm,
     level: f32,
     vision: Option<Box<Vision>>,
@@ -305,7 +306,7 @@ pub(crate) struct Twin {
 
 impl Twin {
     fn new(slot: &fx::Slot, sample_rate: f64, max_frames: usize) -> Twin {
-        Twin { unit: Effect::new(slot.kind(), sample_rate, max_frames), warm: Warm::SETTLED, level: 0.0, vision: None }
+        Twin { unit: Effect::new(slot.kind(), sample_rate, max_frames), net: Net::new(sample_rate, max_frames), warm: Warm::SETTLED, level: 0.0, vision: None }
     }
 }
 
@@ -349,7 +350,7 @@ impl Insert {
         match row {
             Row::Midi(midi) => Insert::Midi { row: midi, runner: Box::new(Runner::new(midi.heard())), stream: Box::new(Stream::new(max_frames)) },
             Row::Core(layer) => Insert::Core { layer: Box::new(layer), core: Box::new(Core::new(sample_rate, layer.patch)), stream: Box::new(Stream::new(max_frames)), l: vec![0.0; max_frames], r: vec![0.0; max_frames], pass: 0 },
-            Row::Effect(slot) => Insert::Effect { slot, unit: Effect::new(slot.kind(), sample_rate, max_frames), vision: None, capture: None, warm: Warm::SETTLED, twin: twinned.then(|| Box::new(Twin::new(&slot, sample_rate, max_frames))) },
+            Row::Effect(slot) => Insert::Effect { slot, unit: Effect::new(slot.kind(), sample_rate, max_frames), net: Net::new(sample_rate, max_frames), vision: None, capture: None, warm: Warm::SETTLED, twin: twinned.then(|| Box::new(Twin::new(&slot, sample_rate, max_frames))) },
             Row::Bus(bus) => Insert::Bus { levels: bus.levels.map(|level| level as f32), master: bus.master, l: vec![0.0; max_frames], r: vec![0.0; max_frames] },
         }
     }

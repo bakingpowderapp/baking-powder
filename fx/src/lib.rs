@@ -11,6 +11,7 @@ mod gate;
 mod keyed;
 mod lfo_shape;
 mod motion;
+mod net;
 pub mod params;
 mod phaser;
 mod picture;
@@ -33,6 +34,7 @@ use sdk::param::{self, Knob, Patch};
 pub use params::Slot;
 pub use picture::Picture;
 pub use face::Readings;
+pub use net::Net;
 pub use sidechain::{Heard, duck};
 use std::sync::OnceLock;
 

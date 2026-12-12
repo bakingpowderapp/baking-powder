@@ -1033,7 +1033,10 @@ fn noted(project: &Project, index: usize, did: String) -> Result<Vec<Edit>, Stri
 pub(super) fn flattened(app: &dyn tools::Host, document: &Json, steps: &[String]) -> Result<Vec<Edit>, String> {
     let at = path::joined(steps);
     let mut project = Project::from_json(document).ok_or("The document would not read as a project")?;
-    let (host, _) = rack_of(&project, steps).ok_or_else(|| format!("flatten takes a midi row like tracks/N/rack/R; {at} is not a rack row"))?;
+    let (host, _) = rack_of(&project, steps).ok_or_else(|| {
+        let track = if matches!(steps, [tracks, _] if tracks == "tracks") { "; the flatten tool turns a track into audio" } else { "" };
+        format!("flatten takes a midi row like tracks/N/rack/R; {at} is not a rack row{track}")
+    })?;
     let entries = path::locate(document, &steps[..steps.len() - 1]).and_then(Json::as_array).unwrap_or(&[]);
     let settled = |written: usize| (written < entries.len()).then(|| presets::settled(&project, host, entries, written)).flatten();
     let row = steps.last().and_then(|row| row.parse::<usize>().ok()).and_then(settled).ok_or_else(|| format!("No row at {at}: the rack has {}", counted(entries.len(), "row")))?;

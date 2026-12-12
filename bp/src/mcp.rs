@@ -40,6 +40,7 @@ pub const EXPORT: &str = "export";
 pub const SWELL: &str = "swell";
 pub const PURGE: &str = "purge";
 pub const BOUNCE: &str = "bounce";
+pub const FLATTEN_TOOL: &str = "flatten";
 pub const HEADROOM: &str = "headroom";
 const PATIENCE: Duration = Duration::from_secs(10);
 const WALK_PATIENCE: Duration = Duration::from_secs(120);
@@ -290,7 +291,7 @@ fn forward(calls: &Sender<Call>, pulse: &Pulse, tool: &str, args: &Json) -> Repl
     if calls.send(call).is_err() {
         return Reply::refused(CLOSED);
     }
-    waiting.reply(if [LISTEN, EXPORT, SWELL, BOUNCE, HEADROOM].contains(&tool) { RENDER_PATIENCE } else { PATIENCE }, pulse)
+    waiting.reply(if [LISTEN, EXPORT, SWELL, BOUNCE, FLATTEN_TOOL, HEADROOM].contains(&tool) { RENDER_PATIENCE } else { PATIENCE }, pulse)
 }
 
 pub fn object(fields: Vec<(&str, Json)>) -> Json {

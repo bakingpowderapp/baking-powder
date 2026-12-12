@@ -125,7 +125,7 @@ impl Ask {
 }
 
 pub(super) struct Flattening {
-    head: usize,
+    pub(super) head: usize,
     start: i32,
     song: i32,
 }
@@ -1043,7 +1043,7 @@ impl App {
         self.selection.picked_tracks().into_iter().rev().filter(|&track| self.project.tracks.get(track).is_some_and(|picked| !picked.group)).filter_map(|track| self.flattening_of(track)).collect()
     }
 
-    fn flattening_of(&self, head: usize) -> Option<Flattening> {
+    pub(super) fn flattening_of(&self, head: usize) -> Option<Flattening> {
         let fed = 1 << head | self.project.fed_by(head);
         let clips = self.project.tracks.iter().enumerate().filter(|(track, _)| fed & (1 << track) != 0).flat_map(|(_, track)| &track.clips);
         let (start, end) = clips.fold((i32::MAX, i32::MIN), |(start, end), clip| (start.min(clip.start), end.max(clip.end())));
@@ -1052,6 +1052,10 @@ impl App {
 
     pub(super) fn start_flatten(&mut self) -> bool {
         let targets = self.flatten_targets();
+        self.flatten_tracks(targets)
+    }
+
+    pub(super) fn flatten_tracks(&mut self, targets: Vec<Flattening>) -> bool {
         if targets.is_empty() {
             return false;
         }
@@ -1166,6 +1170,7 @@ impl App {
         match &exporting.rendering {
             Rendering::Sound(Bound::File(to), _) => self.agent.unland(to),
             Rendering::Sound(Bound::Swell { .. } | Bound::Track { .. }, _) => self.agent.rendered(Err(String::from("The render was cancelled in the app"))),
+            Rendering::Sound(Bound::Flatten { .. }, _) => self.flatten_told("the render was cancelled in the app"),
             _ => {}
         }
         true
@@ -1196,7 +1201,10 @@ impl App {
                             (None, to) => self.exported(String::from(to.key()), false),
                         },
                         Bound::Track { at, joins, start, length } => self.land_bounce(exporting.name, at, joins, start, length, bytes),
-                        Bound::Flatten { flattening, rest, total, unflattened } => self.land_flatten(flattening, rest, total, unflattened, bytes),
+                        Bound::Flatten { flattening, rest, total, unflattened } => {
+                            self.land_flatten(flattening, rest, total, unflattened, bytes);
+                            self.flatten_told("its render failed");
+                        }
                         Bound::Swell { track, start, end } => self.land_swell(track, start, end, bytes),
                     }
                 }

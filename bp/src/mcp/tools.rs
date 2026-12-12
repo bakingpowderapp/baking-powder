@@ -1,4 +1,4 @@
-use super::{BOUNCE, EXPORT, HEADROOM, LIBRARY, LISTEN, MOST_REPLY_BYTES, PURGE, SWELL, Reply, Shelf, catalogue, counted, harmony, hold, library, notes, object, path, write};
+use super::{BOUNCE, EXPORT, FLATTEN_TOOL, HEADROOM, LIBRARY, LISTEN, MOST_REPLY_BYTES, PURGE, SWELL, Reply, Shelf, catalogue, counted, harmony, hold, library, notes, object, path, write};
 use super::catalogue::REVERSE_WAVE;
 use crate::browser::{self, Kind};
 use crate::flatten::Sent;
@@ -33,6 +33,7 @@ pub trait Host {
     fn save_copy(&mut self, path: String) -> String;
     fn render(&mut self, to: Sink, mixdown: &Mixdown) -> Result<String, String>;
     fn swell(&mut self, clip: Option<(usize, usize)>) -> Result<String, String>;
+    fn flatten(&mut self, tracks: Option<Vec<usize>>) -> Result<String, String>;
     fn purge(&mut self) -> Result<String, String>;
     fn bounce(&mut self) -> Result<String, String>;
     fn reverse(&mut self, track: usize, clip: usize) -> Result<String, String>;
@@ -106,6 +107,7 @@ pub fn serve(host: &mut dyn Host, tool: &str, args: &Json) -> Reply {
         "save" => saved(host, args),
         EXPORT => exported(host, args),
         SWELL => swelled(host, args),
+        FLATTEN_TOOL => flattened_tracks(host, args),
         PURGE => host.purge(),
         BOUNCE => host.bounce(),
         REVERSE_WAVE => turned(host, args),
@@ -702,6 +704,14 @@ fn swelled(host: &mut dyn Host, args: &Json) -> Result<String, String> {
 fn turned(host: &mut dyn Host, args: &Json) -> Result<String, String> {
     let (track, clip) = text_arg(args, "clip").and_then(clip_at).ok_or("clip is an audio clip's path like tracks/0/clips/2")?;
     host.reverse(track, clip)
+}
+
+fn flattened_tracks(host: &mut dyn Host, args: &Json) -> Result<String, String> {
+    let tracks = tracks_arg(args, "track")?;
+    if tracks.as_ref().is_some_and(Vec::is_empty) {
+        return Err(String::from("track is empty: name a track, or omit it for the tracks picked in the app"));
+    }
+    host.flatten(tracks)
 }
 
 fn clip_at(at: &str) -> Option<(usize, usize)> {

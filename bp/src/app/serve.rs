@@ -149,6 +149,7 @@ pub(super) struct Agent {
     heard_before: Vec<Remembered>,
     landing: Vec<Landing>,
     rendering: Option<mcp::Call>,
+    flat: Vec<(usize, Track)>,
     staging: Option<Staging>,
     server: Option<mcp::Server>,
     revisions: mcp::Revisions,
@@ -162,7 +163,7 @@ pub(super) struct Agent {
 
 impl Agent {
     pub(super) fn new() -> Agent {
-        Agent { calls: None, arrived: std::collections::VecDeque::new(), browsing: Vec::new(), hearing: None, heard_before: Vec::new(), landing: Vec::new(), rendering: None, staging: None, server: None, revisions: mcp::Revisions::default(), shifts: Vec::new(), prompted: Vec::new(), waits_on: None, pulse: Arc::default(), held: Arc::default(), status: mcp::Status::default() }
+        Agent { calls: None, arrived: std::collections::VecDeque::new(), browsing: Vec::new(), hearing: None, heard_before: Vec::new(), landing: Vec::new(), rendering: None, flat: Vec::new(), staging: None, server: None, revisions: mcp::Revisions::default(), shifts: Vec::new(), prompted: Vec::new(), waits_on: None, pulse: Arc::default(), held: Arc::default(), status: mcp::Status::default() }
     }
 
     fn base(&self) -> String {
@@ -398,7 +399,7 @@ impl App {
                 }
                 continue;
             }
-            if (call.tool == mcp::SWELL || call.tool == mcp::BOUNCE) && !reply.failed {
+            if [mcp::SWELL, mcp::BOUNCE, mcp::FLATTEN_TOOL].contains(&call.tool.as_str()) && !reply.failed {
                 call.release();
                 self.agent.rendering = Some(call);
                 continue;
@@ -422,6 +423,46 @@ impl App {
 
     fn edit_waits(&self) -> bool {
         self.dragging() || self.disk.exporting.is_some()
+    }
+
+    pub(super) fn flatten_told(&mut self, unlanded: &str) {
+        if matches!(&self.disk.exporting, Some(files::Exporting { rendering: files::Rendering::Sound(files::Bound::Flatten { .. }, _), .. })) {
+            return;
+        }
+        let asked = std::mem::take(&mut self.agent.flat);
+        if asked.is_empty() {
+            return;
+        }
+        let (landed, left): (Vec<(usize, Track)>, Vec<(usize, Track)>) = asked.into_iter().partition(|(track, was)| self.project.tracks.get(*track).is_some_and(|now| now != was));
+        let left: Vec<String> = left.iter().rev().map(|(track, was)| tracked(*track, &was.name)).collect();
+        let left = match left.len() {
+            0 => String::new(),
+            1 => format!("; {} was left as it was: {unlanded}", left[0]),
+            _ => format!("; {} were left as they were: {unlanded}", left.join(", ")),
+        };
+        if landed.is_empty() {
+            return self.agent.rendered(Err(format!("Nothing was flattened{left}")));
+        }
+        let held: Vec<String> = landed.iter().rev().map(|(track, _)| self.flat_held(*track)).collect();
+        let each = if landed.len() == 1 { "" } else { " each" };
+        self.agent.rendered(Ok(format!("Flattened {} to audio, one undo step{each}: {}. The clip, rendered through its tail with the notes of the tracks it follows, takes the place of the track's clips; its rack, sound, follows and other lanes are cleared, its name, brief, mix, gain and send lanes and group kept{left}", mcp::counted(landed.len(), "track"), held.join("; "))));
+    }
+
+    fn flat_held(&self, track: usize) -> String {
+        let owner = &self.project.tracks[track];
+        let named = tracked(track, &owner.name);
+        let Some(clip) = owner.clips.first() else {
+            return format!("{named} holds no clip");
+        };
+        let wave = clip.file.as_ref().map_or("", |file| file.name.as_str());
+        let seconds = self.pool.wave(wave).map_or(0.0, |wave| wave.seconds());
+        let followers: Vec<String> = self.project.tracks.iter().enumerate().filter(|(_, follower)| follower.follows == Some(track)).map(|(follower, owner)| tracked(follower, &owner.name)).collect();
+        let followed = match followers.len() {
+            0 => String::new(),
+            1 => format!(", and {}, following it, gets no notes from it now", followers[0]),
+            _ => format!(", and {}, following it, get no notes from it now", followers.join(", ")),
+        };
+        format!("{named} holds tracks/{track}/clips/0, from beat {} to {}, wave {wave}, {seconds:.2} s{followed}", beats(clip.start), beats(clip.end()))
     }
 
     fn stage(&mut self, call: mcp::Call) {
@@ -862,6 +903,10 @@ fn lined(mut project: Project, lineup: &mcp::Lineup) -> Result<Project, (usize, 
         }
     }
     Ok(project)
+}
+
+fn tracked(track: usize, name: &str) -> String {
+    String::from(format!("tracks/{track} {name}").trim_end())
 }
 
 fn absent((track, count): (usize, usize)) -> String {
@@ -1344,6 +1389,36 @@ impl Host for App {
             return Err(String::from("The render would not start"));
         }
         Ok(format!("Swelling tracks/{track}/clips/{index}"))
+    }
+
+    fn flatten(&mut self, tracks: Option<Vec<usize>>) -> Result<String, String> {
+        let named = |app: &App, track: usize| tracked(track, &app.project.tracks[track].name);
+        let targets = match tracks {
+            Some(tracks) => {
+                let count = self.project.tracks.len();
+                let mut targets = Vec::new();
+                for &track in tracks.iter().rev() {
+                    let owner = self.project.tracks.get(track).ok_or_else(|| absent((track, count)))?;
+                    if owner.group {
+                        return Err(format!("{} is a group; FLATTEN never turns a group into audio, so name its members", named(self, track)));
+                    }
+                    targets.push(self.flattening_of(track).ok_or_else(|| format!("{} has nothing to render: no clips on it or on a track it follows", named(self, track)))?);
+                }
+                targets
+            }
+            None => self.flatten_targets(),
+        };
+        if targets.is_empty() {
+            let picked: Vec<String> = self.selection.picked_tracks().into_iter().filter(|&track| track < self.project.tracks.len()).map(|track| named(self, track)).collect();
+            return Err(format!("FLATTEN is not in the app's header, as no track picked there, {}, is an audio or MIDI track with clips on it or on a track it follows; pass track", picked.join(", ")));
+        }
+        let asked: Vec<(usize, Track)> = targets.iter().map(|target| (target.head, self.project.tracks[target.head].clone())).collect();
+        if !self.flatten_tracks(targets) {
+            return Err(String::from("The render would not start"));
+        }
+        let told: Vec<String> = asked.iter().rev().map(|(track, _)| named(self, *track)).collect();
+        self.agent.flat = asked;
+        Ok(format!("Flattening {}", told.join(", ")))
     }
 
     fn purge(&mut self) -> Result<String, String> {

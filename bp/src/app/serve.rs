@@ -154,6 +154,7 @@ pub(super) struct Agent {
     hearing: Option<Hearing>,
     heard_before: Vec<Remembered>,
     landing: Vec<Landing>,
+    lands_at: Option<String>,
     rendering: Option<mcp::Call>,
     flat: Vec<Flat>,
     unducked: Option<Project>,
@@ -170,7 +171,7 @@ pub(super) struct Agent {
 
 impl Agent {
     pub(super) fn new() -> Agent {
-        Agent { calls: None, arrived: std::collections::VecDeque::new(), browsing: Vec::new(), hearing: None, heard_before: Vec::new(), landing: Vec::new(), rendering: None, flat: Vec::new(), unducked: None, staging: None, server: None, revisions: mcp::Revisions::default(), shifts: Vec::new(), prompted: Vec::new(), waits_on: None, pulse: Arc::default(), held: Arc::default(), status: mcp::Status::default() }
+        Agent { calls: None, arrived: std::collections::VecDeque::new(), browsing: Vec::new(), hearing: None, heard_before: Vec::new(), landing: Vec::new(), lands_at: None, rendering: None, flat: Vec::new(), unducked: None, staging: None, server: None, revisions: mcp::Revisions::default(), shifts: Vec::new(), prompted: Vec::new(), waits_on: None, pulse: Arc::default(), held: Arc::default(), status: mcp::Status::default() }
     }
 
     fn base(&self) -> String {
@@ -203,6 +204,7 @@ impl Agent {
         self.calls = None;
         self.arrived.clear();
         self.landing.clear();
+        self.lands_at = None;
         self.rendering = None;
         self.unducked = None;
         for browsing in self.browsing.drain(..) {
@@ -397,6 +399,11 @@ impl App {
                 self.agent.arrived.push_front(call);
                 return;
             };
+            if let Some(path) = self.agent.lands_at.take().filter(|_| !reply.failed) {
+                call.release();
+                self.agent.landing.push(Landing { call, path, reply });
+                continue;
+            }
             if call.tool == mcp::EXPORT && !reply.failed {
                 match mcp::Sink::of(&self.shelves(), &call.args, "path") {
                     Ok(Some(to)) if to.written() || self.disk.exporting.is_some() => {
@@ -1353,13 +1360,15 @@ impl Host for App {
         let (json, save) = self.file_json(!own);
         self.assured(save);
         self.requests.push(Request::Write { path: path.clone(), json, save });
-        if own { format!("Saving to {path}, the project's own file") } else { format!("Saving to {path}, which becomes the project's file") }
+        self.agent.lands_at = Some(path.clone());
+        if own { format!("Saved to {path}, the project's own file") } else { format!("Saved to {path}, now the project's file") }
     }
 
     fn save_copy(&mut self, path: String) -> String {
         let json = self.copy_json();
         self.requests.push(Request::Exported { path: path.clone(), bytes: json.into_bytes() });
-        format!("Writing a copy to {path}; the project keeps its own file")
+        self.agent.lands_at = Some(path.clone());
+        format!("Wrote a copy to {path}; the project keeps its own file")
     }
 
     fn render(&mut self, to: mcp::Sink, mixdown: &mcp::Mixdown) -> Result<String, String> {
@@ -1560,6 +1569,7 @@ impl Host for App {
     }
 
     fn keep(&mut self, path: String, text: String) {
+        self.agent.lands_at = Some(path.clone());
         self.requests.push(Request::Exported { path, bytes: text.into_bytes() });
     }
 

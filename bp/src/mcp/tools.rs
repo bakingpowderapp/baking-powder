@@ -537,7 +537,7 @@ fn preset_saved(host: &mut dyn Host, args: &Json, at: &str) -> Result<String, St
     housed(host, &path)?;
     host.keep(path.clone(), Json::Object(fields).write());
     host.relist(library::parent(&path));
-    Ok(format!("Writing {what} as a preset to {path}{}; the song stays as it is", if replaced { ", in place of the preset there" } else { "" }))
+    Ok(format!("Wrote {what} as a preset to {path}{}; the song stays as it is", if replaced { ", in place of the preset there" } else { "" }))
 }
 
 fn saved(host: &mut dyn Host, args: &Json) -> Result<String, String> {

@@ -539,6 +539,7 @@ impl App {
     }
 
     pub fn saved(&mut self, path: String, save: u64) {
+        self.agent.landed(&path, true);
         let Some(at) = self.disk.saving.iter().position(|saving| saving.save == save) else {
             return;
         };
@@ -741,7 +742,8 @@ impl App {
         }
     }
 
-    pub fn unwritten(&mut self, save: u64) {
+    pub fn unwritten(&mut self, path: &str, save: u64) {
+        self.agent.landed(path, false);
         self.unsaved(save);
         self.not_saved();
     }

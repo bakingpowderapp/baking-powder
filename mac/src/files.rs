@@ -430,7 +430,7 @@ pub(crate) fn settle_writes() -> bool {
                 keep_access(&path);
                 with_app(|app| app.saved(path, save));
             }
-            Told::Save(save) => with_app(|app| app.unwritten(save)),
+            Told::Save(save) => with_app(|app| app.unwritten(&path, save)),
             Told::Export => with_app(|app| app.exported(path, written)),
             Told::Stow => with_app(|app| app.stowed(path, written)),
         }

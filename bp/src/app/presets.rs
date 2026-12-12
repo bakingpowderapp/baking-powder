@@ -102,11 +102,16 @@ impl App {
     }
 
     fn show_landed(&mut self, landed: Landed, held: Option<(Host, Armed)>) {
+        let host = self.host();
+        let survives = |(owner, armed): &(Host, Armed)| *owner != host || armed.aim.row().is_none();
         match landed {
-            Landed::Sound(_) => self.show(None),
+            Landed::Sound(_) => {
+                self.show(None);
+                self.regain_strip(held.filter(survives));
+            }
             Landed::Swapped { row, same, moved } => {
                 if moved.iter().enumerate().any(|(row, to)| *to != Some(row)) {
-                    self.rows_moved(self.host(), &moved, held);
+                    self.rows_moved(host, &moved, held);
                 } else {
                     self.regain_strip(held);
                 }
@@ -118,8 +123,7 @@ impl App {
             }
             Landed::Cores { first, count } => {
                 self.face.close();
-                self.lfo_face.close();
-                self.lfo_strip = None;
+                self.regain_strip(held.filter(survives));
                 self.picture.reset();
                 if count == 0 {
                     self.show(None);

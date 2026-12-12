@@ -61,6 +61,18 @@ pub fn top_of(rack: &[Row], row: usize) -> usize {
     chained(rack, row).map_or(row, |(head, _)| head)
 }
 
+pub fn idle_rows(rack: &[Row]) -> Vec<bool> {
+    let mut idle = vec![false; rack.len()];
+    for head in tops(rack) {
+        if let Some(parallel) = rack[head].parallel() {
+            for (band, rows) in band_rows(rack, head).into_iter().enumerate() {
+                idle[rows].fill(rack[head].bypassed() || !parallel.bands[band].on);
+            }
+        }
+    }
+    idle
+}
+
 pub fn settle_chains(rack: &mut [Row]) {
     let mut row = 0;
     while row < rack.len() {

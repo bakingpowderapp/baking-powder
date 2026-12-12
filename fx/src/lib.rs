@@ -36,6 +36,7 @@ pub use params::Slot;
 pub use picture::Picture;
 pub use face::Readings;
 pub use net::Net;
+pub use parallel::Chain;
 pub use sidechain::{Heard, duck};
 use std::sync::OnceLock;
 
@@ -326,6 +327,15 @@ macro_rules! effects {
             }
         }
     };
+}
+
+impl Effect {
+    pub fn route(&mut self, l: &mut [f32], r: &mut [f32], slot: &Slot, clock: &Clock, chain: &mut Chain) {
+        match (self, &slot.params) {
+            (Effect::Parallel(unit), Params::Parallel(p)) => unit.route(l, r, p, slot.wet as f32, chain),
+            (unit, _) => unit.process(l, r, slot, clock),
+        }
+    }
 }
 
 impl Kind {

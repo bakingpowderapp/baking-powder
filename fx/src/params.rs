@@ -195,6 +195,7 @@ impl Params {
             Params::Chorus(p) => p.latency(sample_rate),
             Params::Flanger(p) => p.latency(sample_rate),
             Params::Phaser(p) => p.latency(sample_rate),
+            Params::Parallel(_) if matches!(name, "OUTPUT" | "WET") => usize::MAX,
             Params::Parallel(p) => p.latency(sample_rate),
             Params::Suppressor(p) if name == suppressor::BAND_2_CROSSOVER.name => p.lookahead(sample_rate),
             Params::Time(_) => self.latency(sample_rate),
@@ -258,6 +259,7 @@ impl Slot {
     pub fn mix_depth(&self, sample_rate: f64) -> usize {
         match &self.params {
             Params::Suppressor(p) if !self.bypass => p.lookahead(sample_rate),
+            Params::Parallel(_) if !self.bypass => usize::MAX,
             _ => self.latency(sample_rate),
         }
     }

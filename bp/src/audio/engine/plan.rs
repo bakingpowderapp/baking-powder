@@ -134,6 +134,10 @@ impl Delay {
         }
     }
 
+    pub(crate) fn rest(&mut self) {
+        self.warm = Warm::of(self.offset);
+    }
+
     fn adopt(&mut self, old: &mut Delay, playing: bool) {
         if self.offset == 0 {
             return;

@@ -1,5 +1,5 @@
 use super::*;
-use crate::project::{Automation, Curve, Return, beats, settle_chains};
+use crate::project::{Automation, Curve, Return, beats, idle_rows, settle_chains};
 use std::collections::BTreeMap;
 use std::sync::mpsc::{Sender, TryRecvError, channel};
 
@@ -186,7 +186,8 @@ fn sources(rack: &[Row]) -> impl Iterator<Item = usize> + '_ {
 }
 
 fn unbypassed(project: &Project, host: Host, row: usize) -> bool {
-    matches!(project.rack(host).get(row), Some(Row::Effect(slot)) if !slot.bypass)
+    let rack = project.rack(host);
+    matches!(rack.get(row), Some(Row::Effect(slot)) if !slot.bypass) && !idle_rows(rack)[row]
 }
 
 fn lit(bits: u64, track: usize) -> bool {

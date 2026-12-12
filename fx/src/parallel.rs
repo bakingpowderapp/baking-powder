@@ -1,21 +1,271 @@
-use crate::Clock;
-use crate::bands::{Engine, Multiband};
-use crate::params::Chain;
+use crate::bands::GLIDE_SECONDS;
+use crate::params::{self, SPLIT_BANDS};
+use crate::silence::Silence;
+use crate::split::{Split, Voicing};
+use crate::{Clock, Unit};
+use sdk::dsp::{Ring, crossover, db_to_gain, sanitize, settle, smoothing};
 
-pub struct Thru;
+const BANDS: usize = SPLIT_BANDS;
+const PLAIN_FADE_SECONDS: f64 = 0.010;
+const LEVEL_FLOOR_DB: f32 = -96.0;
+const MIX_FLOOR: f32 = 1e-5;
 
-impl Engine for Thru {
-    type Stage = Chain;
-
-    fn new(_: f64, _: usize) -> Thru {
-        Thru
-    }
-
-    fn clear(&mut self) {}
-
-    fn restart(&mut self) {}
-
-    fn process(&mut self, _: &mut [f32], _: &mut [f32], _: &Chain, _: f32, _: &Clock) {}
+fn level_of(peak: f32) -> f32 {
+    (20.0 * peak.log10()).clamp(LEVEL_FLOOR_DB, 0.0)
 }
 
-pub type Parallel = Multiband<Thru>;
+fn voicing(params: &params::Parallel) -> Voicing {
+    Voicing::new(params.crossovers_hz, params.slope, params.count(), params::Parallel::CROSSOVER_RATIO)
+}
+
+#[derive(Clone, Copy)]
+struct BandLevels {
+    input: f32,
+    output: f32,
+    heard: f32,
+}
+
+impl BandLevels {
+    fn values(self) -> [f32; 3] {
+        [self.input, self.output, self.heard]
+    }
+
+    fn toward(&mut self, target: &BandLevels, a: f32) {
+        self.input = settle(self.input, target.input, a);
+        self.output = settle(self.output, target.output, a);
+        self.heard = settle(self.heard, target.heard, a);
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Levels {
+    bands: [BandLevels; BANDS],
+}
+
+impl Levels {
+    fn target(params: &params::Parallel) -> Levels {
+        let soloing = params.bands[..params.count()].iter().any(|band| band.solo);
+        let bands = params.bands.each_ref().map(|band| {
+            let audible = if soloing { band.solo } else { !band.mute };
+            let trim = |db: f64| if band.on { db_to_gain(db) as f32 } else { 1.0 };
+            BandLevels { input: trim(band.input_db), output: trim(band.output_db), heard: if audible { 1.0 } else { 0.0 } }
+        });
+        Levels { bands }
+    }
+
+    fn still(&self, target: &Levels, a: f32) -> bool {
+        let mut next = *self;
+        for (band, t) in next.bands.iter_mut().zip(&target.bands) {
+            band.toward(t, a);
+        }
+        next.bits().eq(self.bits())
+    }
+
+    fn bits(&self) -> impl Iterator<Item = u32> {
+        self.bands.into_iter().flat_map(BandLevels::values).map(f32::to_bits)
+    }
+}
+
+type Lines = [Ring; 2];
+
+fn lines(samples: usize) -> Lines {
+    std::array::from_fn(|_| Ring::new(samples))
+}
+
+fn glide(mix: f32, aim: f32, a: f32) -> f32 {
+    let next = settle(mix, aim, a);
+    if (next - aim).abs() < MIX_FLOOR { aim } else { next }
+}
+
+pub type Chain<'a> = dyn FnMut(usize, &mut [f32], &mut [f32]) -> usize + 'a;
+
+pub struct Parallel {
+    sample_rate: f64,
+    room: usize,
+    smooth: f32,
+    level: Option<Levels>,
+    level_settled_for: Option<Levels>,
+    mixes: Option<[f32; BANDS]>,
+    split: Split,
+    count: usize,
+    reach: usize,
+    dry: [Lines; BANDS],
+    chained: [Lines; BANDS],
+    plain: Lines,
+    plain_fade: Option<usize>,
+    strips: [[f32; 2]; BANDS],
+    silence: Silence,
+}
+
+impl Parallel {
+    pub fn route(&mut self, l: &mut [f32], r: &mut [f32], params: &params::Parallel, wet: f32, chain: &mut Chain) {
+        sanitize(l, r);
+        let quiet = Silence::trailing(l, r);
+        let n = l.len().min(r.len());
+        for start in (0..n.max(1)).step_by(self.room) {
+            let end = (start + self.room).min(n);
+            self.block(&mut l[start..end], &mut r[start..end], params, wet, chain);
+        }
+        self.silence.passed(quiet.min(Silence::trailing(l, r)), n);
+    }
+
+    fn block(&mut self, l: &mut [f32], r: &mut [f32], params: &params::Parallel, wet: f32, chain: &mut Chain) {
+        let n = l.len();
+        let sr = self.sample_rate;
+        let count = params.count();
+        let engaged = params.engaged();
+        let smooth = self.smooth;
+        let target = Levels::target(params);
+        let mut level = *self.level.get_or_insert(target);
+        level.bands[count..].copy_from_slice(&target.bands[count..]);
+        let level_moves = !self.level_settled_for.is_some_and(|settled| settled.bits().eq(target.bits())) && !level.still(&target, smooth);
+        let start = level;
+        let aims: [f32; BANDS] = std::array::from_fn(|b| if params.bands[b].on { wet * params.bands[b].wet as f32 } else { 0.0 });
+        let mut mixes = *self.mixes.get_or_insert(aims);
+        mixes[count..].copy_from_slice(&aims[count..]);
+        let appeared = self.count.min(count)..count;
+        for line in self.dry[appeared.clone()].iter_mut().chain(&mut self.chained[appeared]).flatten() {
+            line.clear();
+        }
+        self.count = count;
+        self.split.run(l, r, voicing(params));
+        let Parallel { split, dry, chained, .. } = self;
+        let mut latencies = [0; BANDS];
+        for (b, latency) in latencies.iter_mut().enumerate().take(count) {
+            let to = target.bands[b].input;
+            let [bl, br] = &mut split.bands_mut()[b];
+            let (bl, br) = (&mut bl[..n], &mut br[..n]);
+            let mut input = start.bands[b].input;
+            let [dry_l, dry_r] = &mut dry[b];
+            for (xl, xr) in bl.iter_mut().zip(br.iter_mut()) {
+                if level_moves {
+                    input = settle(input, to, smooth);
+                }
+                *xl *= input;
+                *xr *= input;
+                dry_l.push(*xl);
+                dry_r.push(*xr);
+            }
+            level.bands[b].input = input;
+            if params.bands[b].on || mixes[b] > 0.0 {
+                *latency = chain(b, bl, br);
+            }
+        }
+        let reach = params.slowest(latencies, sr);
+        let mut peaks = [0.0f32; BANDS];
+        for (b, peak) in peaks.iter_mut().enumerate().take(count) {
+            let (from, to) = (start.bands[b], target.bands[b]);
+            let lag = reach.saturating_sub(latencies[b]) + 1;
+            let [bl, br] = &mut split.bands_mut()[b];
+            let (bl, br) = (&mut bl[..n], &mut br[..n]);
+            let [dry_l, dry_r] = &dry[b];
+            let [wet_l, wet_r] = &mut chained[b];
+            let mut mix = mixes[b];
+            let (mut output, mut heard) = (from.output, from.heard);
+            for (i, (xl, xr)) in bl.iter_mut().zip(br.iter_mut()).enumerate() {
+                wet_l.push(*xl);
+                wet_r.push(*xr);
+                mix = glide(mix, aims[b], smooth);
+                let back = n - i + reach;
+                let (plain_l, plain_r) = (dry_l.tap(back), dry_r.tap(back));
+                let (chain_l, chain_r) = (wet_l.tap(lag), wet_r.tap(lag));
+                if level_moves {
+                    output = settle(output, to.output, smooth);
+                    heard = settle(heard, to.heard, smooth);
+                }
+                let gain = output * heard;
+                *xl = (plain_l + mix * (chain_l - plain_l)) * gain;
+                *xr = (plain_r + mix * (chain_r - plain_r)) * gain;
+                *peak = peak.max(xl.abs()).max(xr.abs());
+            }
+            mixes[b] = mix;
+            (level.bands[b].output, level.bands[b].heard) = (output, heard);
+        }
+        let delay = params.latency(sr) + reach + 1;
+        let plain_len = ((PLAIN_FADE_SECONDS * sr) as usize).max(1);
+        let mut plain_fade = *self.plain_fade.get_or_insert(if engaged { plain_len } else { 0 });
+        for i in 0..n {
+            let x = [l[i], r[i]];
+            let mut plain = [0.0f32; 2];
+            for (line, (slot, x)) in self.plain.iter_mut().zip(plain.iter_mut().zip(x)) {
+                line.push(x);
+                *slot = line.tap(delay);
+            }
+            let bands = self.split.bands();
+            let mut sum = [bands[0][0][i], bands[0][1][i]];
+            for signal in &bands[1..count] {
+                sum[0] += signal[0][i];
+                sum[1] += signal[1][i];
+            }
+            plain_fade = if engaged { (plain_fade + 1).min(plain_len) } else { plain_fade.saturating_sub(1) };
+            let out = if plain_fade >= plain_len {
+                sum
+            } else if plain_fade == 0 {
+                plain
+            } else {
+                let m = plain_fade as f32 / plain_len as f32;
+                [plain[0] + m * (sum[0] - plain[0]), plain[1] + m * (sum[1] - plain[1])]
+            };
+            l[i] = out[0];
+            r[i] = out[1];
+        }
+        self.reach = reach;
+        self.level = Some(level);
+        self.level_settled_for = (!level_moves).then_some(target);
+        self.mixes = Some(mixes);
+        self.plain_fade = Some(plain_fade);
+        self.strips = peaks.map(|peak| [0.0, level_of(peak)]);
+    }
+}
+
+impl Unit for Parallel {
+    type Params = params::Parallel;
+
+    fn new(sample_rate: f64, max_frames: usize) -> Parallel {
+        let room = max_frames.max(1);
+        let longest = params::Parallel::longest(sample_rate);
+        Parallel {
+            sample_rate,
+            room,
+            smooth: smoothing(GLIDE_SECONDS, sample_rate) as f32,
+            level: None,
+            level_settled_for: None,
+            mixes: None,
+            split: Split::new(sample_rate, room),
+            count: BANDS,
+            reach: 0,
+            dry: std::array::from_fn(|_| lines(room + longest + 1)),
+            chained: std::array::from_fn(|_| lines(longest + 2)),
+            plain: lines(crossover::half(sample_rate) + longest + 2),
+            plain_fade: None,
+            strips: [[0.0; 2]; BANDS],
+            silence: Silence::default(),
+        }
+    }
+
+    fn restart(&mut self) {
+        if self.silence.lasting(self.sample_rate) {
+            self.split.renew();
+            for line in self.dry.iter_mut().chain(&mut self.chained).flatten().chain(&mut self.plain) {
+                line.clear();
+            }
+            (self.level, self.level_settled_for, self.mixes, self.plain_fade) = (None, None, None, None);
+        }
+    }
+
+    fn reach(&self) -> Option<usize> {
+        Some(self.reach)
+    }
+
+    fn farthest(&self) -> usize {
+        params::Parallel::longest(self.sample_rate)
+    }
+
+    fn strips(&self) -> [[f32; 2]; params::FREAK_BANDS] {
+        self.strips
+    }
+
+    fn process(&mut self, l: &mut [f32], r: &mut [f32], params: &params::Parallel, wet: f32, _: &Clock) {
+        self.route(l, r, params, wet, &mut |_, _, _| 0);
+    }
+}

@@ -1,4 +1,6 @@
 use super::*;
+use crate::project::CHAINS;
+use std::ops::Range;
 
 fn pack_gauge(level: f32, signal: f32) -> u64 {
     (u64::from(level.to_bits()) << 32) | u64::from(signal.to_bits())
@@ -27,7 +29,71 @@ pub(super) struct Pass<'a> {
 
 const REST_CURVE: [f32; sdk::spectrum::CURVE] = [0.0; sdk::spectrum::CURVE];
 
-fn apply(pass: &Pass, insert: &mut Insert, position: usize, l: &mut [f32], r: &mut [f32], stamped: bool, upstream: usize) {
+struct Group {
+    bands: [Range<usize>; CHAINS],
+    end: usize,
+}
+
+impl Group {
+    fn of(insert: &Insert, head: usize) -> Option<Group> {
+        let Insert::Effect { slot: fx::Slot { params: fx::Params::Parallel(parallel), .. }, .. } = insert else {
+            return None;
+        };
+        let mut start = head + 1;
+        let bands = parallel.chains().map(|rows| {
+            let band = start.min(RACK_ROWS)..(start + rows).min(RACK_ROWS);
+            start += rows;
+            band
+        });
+        Some(Group { bands, end: start.min(RACK_ROWS) })
+    }
+
+    fn rows(&self) -> Range<usize> {
+        self.bands[0].start..self.end
+    }
+}
+
+fn run_band(rows: &Rows, band: Range<usize>, sample_rate: f64, l: &mut [f32], r: &mut [f32], play: &mut dyn FnMut(usize, &mut Insert, &mut [f32], &mut [f32]) -> usize) -> usize {
+    let mut latency = 0;
+    for at in band {
+        let Some(mut row) = grab(&rows[at]) else {
+            continue;
+        };
+        let Some(insert) = row.as_mut() else {
+            continue;
+        };
+        let Insert::Effect { slot, .. } = insert else {
+            continue;
+        };
+        let own = slot.latency(sample_rate);
+        latency += play(at, insert, l, r) + own;
+    }
+    latency
+}
+
+fn rest(pass: &Pass, position: usize) {
+    let gauges = pass.meters.gauges(pass.host);
+    gauges.rows[position].store(pack_gauge(0.0, f32::NEG_INFINITY), Ordering::Relaxed);
+    gauges.strips[position].store(0, Ordering::Relaxed);
+}
+
+fn run_group(pass: &Pass, rows: &Rows, head: &mut Insert, position: usize, group: &Group, l: &mut [f32], r: &mut [f32], stamped: bool, upstream: usize, lead: &mut dyn FnMut(usize, &mut [f32], &mut [f32]) -> (usize, usize)) -> u64 {
+    let mut ran = 0u64;
+    let mut play = |at: usize, insert: &mut Insert, l: &mut [f32], r: &mut [f32]| {
+        let (upstream, before) = lead(at, l, r);
+        apply(pass, insert, at, l, r, stamped, upstream, None);
+        ran |= 1 << at;
+        before
+    };
+    let mut chain = |band: usize, l: &mut [f32], r: &mut [f32]| run_band(rows, group.bands[band].clone(), pass.d.clock.sample_rate, l, r, &mut play);
+    apply(pass, head, position, l, r, stamped, upstream, Some(&mut chain));
+    for at in group.rows().filter(|at| ran & (1 << at) == 0) {
+        rest(pass, at);
+    }
+    ran
+}
+
+fn apply(pass: &Pass, insert: &mut Insert, position: usize, l: &mut [f32], r: &mut [f32], stamped: bool, upstream: usize, chain: Option<&mut fx::Chain>) {
     let n = l.len();
     let gauges = pass.meters.gauges(pass.host);
     let gauge = &gauges.rows[position];
@@ -53,18 +119,23 @@ fn apply(pass: &Pass, insert: &mut Insert, position: usize, l: &mut [f32], r: &m
             }
             if heard {
                 let clock = d.behind(upstream, pass.segments);
+                let routed = chain.is_some();
                 net.guard(slot, unit, l, r, |unit, l, r| {
-                    match pass.measured.filter(|_| slot.kind().meters_reduction()) {
-                        Some((from, to)) => {
+                    match (chain, pass.measured.filter(|_| slot.kind().meters_reduction())) {
+                        (Some(chain), _) => unit.route(l, r, slot, &clock, chain),
+                        (None, Some((from, to))) => {
                             let edge = |frame: i64| (frame + upstream as i64 - d.now).clamp(0, n as i64) as usize;
                             measure(unit, slot, l, r, &clock, (edge(from), edge(to)), |level| gauges.hold(position, level));
                         }
-                        None => unit.process(l, r, slot, &clock),
+                        (None, None) => unit.process(l, r, slot, &clock),
                     }
                     if let Some((vision, beat)) = vision.as_deref_mut().zip(clock.beat.map(|beat| beat.at(0))) {
                         vision.lay(beat, l, r, (slot.wet * slot.reverse_level()) as f32);
                     }
                 });
+                if routed {
+                    warm.reached(slot.latency(clock.sample_rate) + unit.reach().unwrap_or(0));
+                }
                 warm.apply(l, r);
             }
             if let Some(tap) = tap {
@@ -100,10 +171,71 @@ fn measure(unit: &mut Effect, slot: &fx::Slot, l: &mut [f32], r: &mut [f32], clo
     }
 }
 
+fn twin_apply(insert: &mut Insert, d: &Dispatch, segments: &Segments, measured: Option<(i64, i64)>, l: &mut [f32], r: &mut [f32], upstream: usize, chain: Option<&mut fx::Chain>) -> bool {
+    let Insert::Effect { slot, vision, twin, .. } = insert else {
+        return true;
+    };
+    let Some(twin) = twin.as_deref_mut() else {
+        return false;
+    };
+    if slot.bypass {
+        return true;
+    }
+    let n = l.len();
+    let clock = d.behind(upstream, segments);
+    let Twin { unit, net, warm, level, vision: seen } = twin;
+    let routed = chain.is_some();
+    net.guard(slot, unit, l, r, |unit, l, r| {
+        match (chain, measured.filter(|_| slot.kind().meters_reduction())) {
+            (Some(chain), _) => unit.route(l, r, slot, &clock, chain),
+            (None, Some((from, to))) => {
+                let edge = |frame: i64| (frame + upstream as i64 - d.now).clamp(0, n as i64) as usize;
+                measure(unit, slot, l, r, &clock, (edge(from), edge(to)), |_| {});
+            }
+            (None, None) => unit.process(l, r, slot, &clock),
+        }
+        if let Some((vision, beat)) = seen.as_deref().or(vision.as_deref()).zip(clock.beat.map(|beat| beat.at(0))) {
+            vision.lay_with(level, beat, l, r, (slot.wet * slot.reverse_level()) as f32);
+        }
+    });
+    if routed {
+        warm.reached(slot.latency(clock.sample_rate) + unit.reach().unwrap_or(0));
+    }
+    warm.apply(l, r);
+    true
+}
+
+fn twin_group(rows: &Rows, head: &mut Insert, group: &Group, d: &Dispatch, segments: &Segments, measured: Option<(i64, i64)>, l: &mut [f32], r: &mut [f32], upstream: usize, mut plan: Option<&mut TrackPlan>) -> bool {
+    let (mut whole, mut ran) = (true, 0u64);
+    let mut play = |at: usize, insert: &mut Insert, l: &mut [f32], r: &mut [f32]| {
+        let (upstream, before) = match plan.as_deref_mut().and_then(|plan| plan.rows.get_mut(at)) {
+            Some(planned) => {
+                planned.twin_before.apply(l, r);
+                (planned.upstream, planned.twin_before.offset)
+            }
+            None => (0, 0),
+        };
+        whole &= twin_apply(insert, d, segments, measured, l, r, upstream, None);
+        ran |= 1 << at;
+        before
+    };
+    let mut chain = |band: usize, l: &mut [f32], r: &mut [f32]| run_band(rows, group.bands[band].clone(), d.clock.sample_rate, l, r, &mut play);
+    let routed = twin_apply(head, d, segments, measured, l, r, upstream, Some(&mut chain));
+    for at in group.rows().filter(|at| ran & (1 << at) == 0) {
+        if let Some(planned) = plan.as_deref_mut().and_then(|plan| plan.rows.get_mut(at)) {
+            planned.twin_before.rest();
+        }
+    }
+    routed && whole
+}
+
 pub(super) fn run_twin(rows: &Rows, d: &Dispatch, segments: &Segments, measured: Option<(i64, i64)>, l: &mut [f32], r: &mut [f32], (aside_l, aside_r): (&mut [f32], &mut [f32]), mut plan: Option<&mut TrackPlan>) -> bool {
     let n = l.len();
     let (mut split, mut whole) = (None, true);
-    for (position, row) in rows.iter().enumerate() {
+    let mut next = 0;
+    while let Some(row) = rows.get(next) {
+        let position = next;
+        next += 1;
         let Some(mut row) = grab(row) else {
             continue;
         };
@@ -115,32 +247,14 @@ pub(super) fn run_twin(rows: &Rows, d: &Dispatch, segments: &Segments, measured:
         if let Some(planned) = planned.as_deref_mut() {
             planned.twin_before.apply(l, r);
         }
+        if let Some(group) = Group::of(insert, position) {
+            next = group.end;
+            whole &= twin_group(rows, insert, &group, d, segments, measured, l, r, upstream, plan.as_deref_mut());
+            continue;
+        }
         let fold = planned.and_then(|planned| planned.folds.iter_mut().find(|fold| fold.core == position));
         match insert {
-            Insert::Effect { slot, vision, twin, .. } => {
-                let Some(twin) = twin.as_deref_mut() else {
-                    whole = false;
-                    continue;
-                };
-                if slot.bypass {
-                    continue;
-                }
-                let clock = d.behind(upstream, segments);
-                let Twin { unit, net, warm, level, vision: seen } = twin;
-                net.guard(slot, unit, l, r, |unit, l, r| {
-                    match measured.filter(|_| slot.kind().meters_reduction()) {
-                        Some((from, to)) => {
-                            let edge = |frame: i64| (frame + upstream as i64 - d.now).clamp(0, n as i64) as usize;
-                            measure(unit, slot, l, r, &clock, (edge(from), edge(to)), |_| {});
-                        }
-                        None => unit.process(l, r, slot, &clock),
-                    }
-                    if let Some((vision, beat)) = seen.as_deref().or(vision.as_deref()).zip(clock.beat.map(|beat| beat.at(0))) {
-                        vision.lay_with(level, beat, l, r, (slot.wet * slot.reverse_level()) as f32);
-                    }
-                });
-                warm.apply(l, r);
-            }
+            Insert::Effect { .. } => whole &= twin_apply(insert, d, segments, measured, l, r, upstream, None),
             Insert::Core { layer, l: core_l, r: core_r, pass, .. } => {
                 if let Some(fold) = fold {
                     fold.twin_sum.apply(l, r);
@@ -193,14 +307,23 @@ fn pour(pass: &Pass, insert: &Insert, position: usize, l: &mut [f32], r: &mut [f
 
 pub(in crate::audio) fn run_rows(rows: &Rows, host: Host, l: &mut [f32], r: &mut [f32], meters: &Meters, d: &Dispatch, lags: &Lags, segments: &Segments, measured: Option<(i64, i64)>) {
     let pass = Pass { meters, d, host, solo: None, segments, measured };
-    for (position, (row, lag)) in rows.iter().zip(lags).enumerate() {
+    let mut next = 0;
+    while let Some(row) = rows.get(next) {
+        let position = next;
+        next += 1;
         let Some(mut row) = grab(row) else {
             continue;
         };
         let Some(insert) = row.as_mut() else {
             break;
         };
-        apply(&pass, insert, position, l, r, false, lag.upstream);
+        let upstream = lags[position].upstream;
+        if let Some(group) = Group::of(insert, position) {
+            next = group.end;
+            run_group(&pass, rows, insert, position, &group, l, r, false, upstream, &mut |at, _, _| (lags[at].upstream, 0));
+            continue;
+        }
+        apply(&pass, insert, position, l, r, false, upstream, None);
         pour(&pass, insert, position, l, r);
     }
 }
@@ -217,7 +340,10 @@ pub(super) fn run_routed(rows: &Rows, pass: &Pass, l: &mut [f32], r: &mut [f32],
     let n = l.len();
     let mut split = None;
     let mut sounding = 0;
-    for (position, row) in rows.iter().enumerate() {
+    let mut next = 0;
+    while let Some(row) = rows.get(next) {
+        let position = next;
+        next += 1;
         let Some(mut row) = grab(row) else {
             continue;
         };
@@ -229,7 +355,24 @@ pub(super) fn run_routed(rows: &Rows, pass: &Pass, l: &mut [f32], r: &mut [f32],
         if let Some(planned) = planned.as_deref_mut() {
             planned.before.apply(l, r);
         }
-        apply(pass, insert, position, l, r, true, upstream);
+        if let Some(group) = Group::of(insert, position) {
+            next = group.end;
+            let mut lead = |at: usize, l: &mut [f32], r: &mut [f32]| match plan.as_deref_mut().and_then(|plan| plan.rows.get_mut(at)) {
+                Some(planned) => {
+                    planned.before.apply(l, r);
+                    (planned.upstream, planned.before.offset)
+                }
+                None => (0, 0),
+            };
+            let ran = run_group(pass, rows, insert, position, &group, l, r, true, upstream, &mut lead);
+            for at in group.rows().filter(|at| ran & (1 << at) == 0) {
+                if let Some(planned) = plan.as_deref_mut().and_then(|plan| plan.rows.get_mut(at)) {
+                    planned.before.rest();
+                }
+            }
+            continue;
+        }
+        apply(pass, insert, position, l, r, true, upstream, None);
         sounding |= u64::from(lingers(insert, n)) << position;
         let fold = planned.and_then(|planned| planned.folds.iter_mut().find(|fold| fold.core == position));
         match insert {

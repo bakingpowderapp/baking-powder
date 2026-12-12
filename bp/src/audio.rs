@@ -260,17 +260,35 @@ impl Alone {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) struct Warm(usize);
+pub(crate) enum Warm {
+    Cold(usize),
+    Waking,
+}
 
 impl Warm {
-    const SETTLED: Warm = Warm(0);
+    const SETTLED: Warm = Warm::Cold(0);
 
     fn of(latency: usize) -> Warm {
-        if latency > 0 { Warm(latency + SPLICE) } else { Warm::SETTLED }
+        if latency > 0 { Warm::Cold(latency + SPLICE) } else { Warm::SETTLED }
+    }
+
+    fn woken(slot: &fx::Slot, sample_rate: f64) -> Warm {
+        match slot.params {
+            fx::Params::Parallel(_) if !slot.bypass => Warm::Waking,
+            _ => Warm::of(slot.latency(sample_rate)),
+        }
+    }
+
+    fn reached(&mut self, latency: usize) {
+        if let Warm::Waking = self {
+            *self = Warm::of(latency);
+        }
     }
 
     fn apply(&mut self, l: &mut [f32], r: &mut [f32]) {
-        let Warm(cold) = *self;
+        let Warm::Cold(cold) = *self else {
+            return;
+        };
         if cold == 0 {
             return;
         }
@@ -281,7 +299,7 @@ impl Warm {
             *l *= gain;
             *r *= gain;
         }
-        *self = Warm(cold.saturating_sub(n));
+        *self = Warm::Cold(cold.saturating_sub(n));
     }
 }
 
@@ -361,7 +379,7 @@ impl Insert {
 
     fn wake(&mut self, sample_rate: f64) {
         if let Insert::Effect { slot, warm, twin, .. } = self {
-            *warm = Warm::of(slot.latency(sample_rate));
+            *warm = Warm::woken(slot, sample_rate);
             if let Some(twin) = twin {
                 twin.warm = *warm;
             }
@@ -382,7 +400,7 @@ impl Insert {
             }
             (Insert::Effect { slot, vision, warm, twin, .. }, Row::Effect(next)) => {
                 if slot.bypass && !next.bypass {
-                    *warm = Warm::of(next.latency(sample_rate));
+                    *warm = Warm::woken(&next, sample_rate);
                     if let Some(twin) = twin.as_deref_mut() {
                         twin.warm = *warm;
                     }

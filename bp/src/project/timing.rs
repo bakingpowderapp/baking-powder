@@ -1,4 +1,4 @@
-use super::{Project, RACK_ROWS, Row, SEND_COUNT, TRACKS, Track};
+use super::{Project, RACK_ROWS, Row, SEND_COUNT, TRACKS, Track, band_rows};
 
 pub const CAP_SECONDS: f64 = 0.5;
 
@@ -117,34 +117,52 @@ fn signal_of(row: &Row, track: usize, done: &[Option<TrackTiming>], project: &Pr
     Some(if shares_group(project, source, track) { late } else { late - group_delay(project, source, rate) })
 }
 
+fn through(row: &Row, sum: usize, track: usize, done: &[Option<TrackTiming>], project: &Project, rate: f64, lines: &mut Lines) -> RowTiming {
+    let (before, signal) = signal_of(row, track, done, project, rate).map_or((0, 0), |late| lines.meet(late, sum));
+    RowTiming { latency: row.latency(rate), before, signal, upstream: sum + before, folds: Vec::new() }
+}
+
 fn walk(rows: &[Row], source: usize, track: usize, done: &[Option<TrackTiming>], project: &Project, rate: f64, lines: &mut Lines) -> RackTiming {
     let rows = &rows[..rows.len().min(RACK_ROWS)];
     let mut sum = source;
     let mut split = None;
     let mut timings: Vec<RowTiming> = Vec::with_capacity(rows.len());
-    for (position, row) in rows.iter().enumerate() {
+    while let Some(row) = rows.get(timings.len()) {
+        let position = timings.len();
         let latency = row.latency(rate);
-        let (mut before, mut signal, mut upstream) = (0, 0, 0);
-        let mut folds = Vec::new();
         match row {
             Row::Core(_) => {
                 let met = sum.max(latency);
-                folds.push(Fold { core: position, lane: lines.fit(met - latency), sum: lines.fit(met - sum) });
+                let folds = vec![Fold { core: position, lane: lines.fit(met - latency), sum: lines.fit(met - sum) }];
+                timings.push(RowTiming { latency, folds, ..RowTiming::default() });
                 sum = met;
             }
             Row::Bus(_) if split.is_none() => {
                 split = Some((position, sum));
                 sum = source;
+                timings.push(RowTiming { latency, ..RowTiming::default() });
             }
             Row::Midi(_) | Row::Effect(_) | Row::Bus(_) => {
-                if let Some(late) = signal_of(row, track, done, project, rate) {
-                    (before, signal) = lines.meet(late, sum);
+                let mut timing = through(row, sum, track, done, project, rate, lines);
+                let mut chained = Vec::new();
+                if let Some(parallel) = row.parallel() {
+                    let start = timing.upstream + latency;
+                    let latencies = band_rows(rows, position).map(|band| {
+                        let end = rows[band].iter().fold(start, |at, row| {
+                            let timing = through(row, at, track, done, project, rate, lines);
+                            let next = timing.upstream + timing.latency;
+                            chained.push(timing);
+                            next
+                        });
+                        end - start
+                    });
+                    timing.latency = if row.bypassed() { 0 } else { latency + parallel.slowest(latencies, rate) };
                 }
-                upstream = sum + before;
-                sum = upstream + latency;
+                sum = timing.upstream + timing.latency;
+                timings.push(timing);
+                timings.extend(chained);
             }
         }
-        timings.push(RowTiming { latency, before, signal, upstream, folds });
     }
     if let Some((position, first)) = split {
         let met = first.max(sum);

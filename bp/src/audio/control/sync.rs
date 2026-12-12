@@ -1,5 +1,5 @@
 use super::*;
-use crate::project::RowTiming;
+use crate::project::{RowTiming, idle_rows};
 
 enum Reshape {
     Remove(usize),
@@ -52,6 +52,10 @@ fn song_lfos(automation: &Automation, rack: &[Row]) -> Vec<LaneLfo> {
 
 fn without(rows: &[Row], at: usize) -> impl Iterator<Item = &Row> {
     rows.iter().enumerate().filter(move |(index, _)| *index != at).map(|(_, row)| row)
+}
+
+fn sounding(rack: &[Row]) -> Vec<bool> {
+    rack.iter().zip(idle_rows(rack)).map(|(row, idle)| row.is_effect() && !row.bypassed() && !idle).collect()
 }
 
 fn alike(mine: &[Row], theirs: &[Row]) -> bool {
@@ -192,6 +196,7 @@ fn moves(was: &Timing, now: &Timing, kept: &Kept, project: &Project) -> bool {
 
 impl Link {
     pub(super) fn sync_rack(&self, host: Host, mirror: &mut Vec<Row>, rack: &[Row], twinned: bool) -> (bool, Vec<Option<usize>>) {
+        let ran = sounding(mirror);
         let mut kept: Vec<Option<usize>> = (0..mirror.len()).map(Some).collect();
         let mut reshaped = !alike(mirror, rack);
         while !alike(mirror, rack) {
@@ -223,15 +228,15 @@ impl Link {
             kept.insert(to, held);
             reshaped = true;
         }
+        let sounds = sounding(rack);
         for (index, (mine, theirs)) in mirror.iter_mut().zip(rack).enumerate() {
-            if mine != theirs {
-                let woken = theirs.is_effect() && mine.bypassed() && !theirs.bypassed();
+            let woken = sounds[index] && kept[index].is_some_and(|from| !ran[from]);
+            if woken {
                 *mine = *theirs;
-                if woken {
-                    self.renew(host, index, *theirs, twinned);
-                } else {
-                    self.send(Message::Row { host, index, row: *theirs });
-                }
+                self.renew(host, index, *theirs, twinned);
+            } else if mine != theirs {
+                *mine = *theirs;
+                self.send(Message::Row { host, index, row: *theirs });
             }
         }
         (reshaped, kept)

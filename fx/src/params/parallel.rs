@@ -42,7 +42,18 @@ impl Stage for Chain {
 
 pub type Parallel = Bands<Chain>;
 
+const LONGEST_SECONDS: f64 = 0.5;
+
 impl Parallel {
+    pub(crate) fn longest(sample_rate: f64) -> usize {
+        (LONGEST_SECONDS * sample_rate).round() as usize
+    }
+
+    pub fn slowest(&self, latencies: [usize; SPLIT_BANDS], sample_rate: f64) -> usize {
+        let on = self.bands[..self.count()].iter().zip(latencies).filter(|(band, _)| band.on);
+        on.map(|(_, latency)| latency).max().unwrap_or(0).min(Parallel::longest(sample_rate))
+    }
+
     pub fn chains(&self) -> [usize; SPLIT_BANDS] {
         let count = self.count();
         std::array::from_fn(|band| if band < count { self.bands[band].stage.rows } else { 0 })

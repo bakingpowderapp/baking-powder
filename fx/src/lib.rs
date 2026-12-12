@@ -12,6 +12,7 @@ mod gate;
 mod keyed;
 mod lfo_shape;
 mod net;
+mod parallel;
 pub mod params;
 mod phaser;
 mod picture;
@@ -346,6 +347,7 @@ effects! {
     Freak: freak, "Freak", "freak";
     Gate: gate, "Gate", "gate";
     VolumeLfo: volume_lfo, "LFO", "volume-lfo";
+    Parallel: parallel, "Parallel", "parallel";
     Phaser: phaser, "Phaser", "phaser";
     Repeat: repeat, "Repeat", "repeat";
     Reverb: reverb, "Reverb", "reverb";

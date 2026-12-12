@@ -4,7 +4,7 @@ use sdk::face::{self, Act, Cell, Face, Faced, Format::*, Kind::*, VALUE_SCALE, b
 use crate::Params;
 use sdk::keyboard::Key;
 use sdk::param::{self, Param};
-use crate::params::{self as params, FREAK_BANDS, BandStereo, Channel, Chorus, ChorusMode, ChorusStage, Compressor, Curve, DelayMode, Delay, Eq, EqBand, Filtered, Flanger, FlangerShape, FlangerStage, Freak, FreakSlope, Gate, Lookahead, LookaheadCurve, DetectMode, DetectSlope, DetectStereo, Pass, Phaser, PhaserStage, Repeat, RepeatStyle, Reverb, RippleShape, Routing, STAGES, STAGE_LABELS, Shape, Sidechain, Signal, Slope, Slot, Space, Suppressor, Tank, Time, Transient, Utility, VolumeLfo, EQ_BANDS, PASS_BANDS, FLIP_LABELS};
+use crate::params::{self as params, FREAK_BANDS, BandStereo, Channel, Chorus, ChorusMode, ChorusStage, Compressor, Curve, DelayMode, Delay, Eq, EqBand, Filtered, Flanger, FlangerShape, FlangerStage, Freak, FreakSlope, Gate, Lookahead, LookaheadCurve, DetectMode, DetectSlope, DetectStereo, Parallel, Pass, Phaser, PhaserStage, Repeat, RepeatStyle, Reverb, RippleShape, Routing, STAGES, STAGE_LABELS, Shape, Sidechain, Signal, Slope, Slot, Space, Suppressor, Tank, Time, Transient, Utility, VolumeLfo, EQ_BANDS, PASS_BANDS, FLIP_LABELS};
 use crate::picture::{draw_banded, draw_curve, draw_duck, draw_filter, draw_duck_tv, draw_ramp, draw_reduction, draw_roll, draw_shape, draw_space, draw_suppress};
 use crate::picture::Picture;
 use sdk::spectrum::{CURVE, Spectrum};
@@ -57,6 +57,7 @@ pub(crate) mod eq;
 pub(crate) mod flanger;
 pub(crate) mod freak;
 pub(crate) mod gate;
+pub(crate) mod parallel;
 pub(crate) mod phaser;
 pub(crate) mod repeat;
 pub(crate) mod reverb;
@@ -80,6 +81,7 @@ macro_rules! each {
             Params::Flanger($p) => { let $cells: &[Cell<Flanger>] = &flanger::CELLS; $body }
             Params::Freak($p) => { let $cells: &[Cell<Freak>] = &freak::CELLS; $body }
             Params::Gate($p) => { let $cells: &[Cell<Gate>] = &gate::CELLS; $body }
+            Params::Parallel($p) => { let $cells: &[Cell<Parallel>] = &parallel::CELLS; $body }
             Params::Phaser($p) => { let $cells: &[Cell<Phaser>] = &phaser::CELLS; $body }
             Params::Repeat($p) => { let $cells: &[Cell<Repeat>] = &repeat::CELLS; $body }
             Params::Reverb($p) => { let $cells: &[Cell<Reverb>] = &reverb::CELLS; $body }
@@ -209,6 +211,10 @@ impl Slot {
         matches!(self.params, Params::Eq(_) | Params::VolumeLfo(_))
     }
 
+    pub fn pictured(&self) -> bool {
+        !matches!(self.params, Params::Parallel(_))
+    }
+
     pub fn views(&self) -> usize {
         match self.params {
             Params::Delay(_) => 3,
@@ -225,6 +231,7 @@ impl Slot {
             Params::Chorus(_) => chorus::CELLS.get(cell).and_then(|cell| cell.page),
             Params::Flanger(_) => flanger::CELLS.get(cell).and_then(|cell| cell.page),
             Params::Phaser(_) => phaser::CELLS.get(cell).and_then(|cell| cell.page),
+            Params::Parallel(_) => parallel::CELLS.get(cell).and_then(|cell| cell.page),
             Params::Suppressor(_) => suppressor::CELLS.get(cell).and_then(|cell| cell.page),
             _ => None,
         }
@@ -237,6 +244,7 @@ impl Slot {
             Params::Chorus(p) => picture.band.unwrap_or(0).min(p.count() - 1),
             Params::Flanger(p) => picture.band.unwrap_or(0).min(p.count() - 1),
             Params::Phaser(p) => picture.band.unwrap_or(0).min(p.count() - 1),
+            Params::Parallel(p) => picture.band.unwrap_or(0).min(p.count() - 1),
             Params::Suppressor(p) => picture.band.unwrap_or(0).min(p.count() - 1),
             Params::Eq(_) => page,
             _ => 0,
@@ -292,10 +300,11 @@ impl Slot {
     }
 
     pub fn draw_big(&self, list: &mut DrawList, inner: Rect, picture: &Picture, readings: Readings) {
-        let Readings { gauge, spectrum, .. } = readings;
+        let Readings { gauge, strips, spectrum, .. } = readings;
         match &self.params {
             Params::Eq(p) => draw_curve(list, inner, p, picture.band, spectrum),
             Params::VolumeLfo(p) => draw_shape(list, inner, p, picture.sketch.node, gauge),
+            Params::Parallel(p) => draw_banded(list, inner, p, strips, spectrum, picture.marks(p), |_, _| {}),
             _ => {}
         }
     }

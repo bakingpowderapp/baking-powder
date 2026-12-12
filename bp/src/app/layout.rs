@@ -508,7 +508,8 @@ impl App {
 
     pub(super) fn picture_inner(&self) -> Rect {
         if !self.picture_big() {
-            return face::interior(face::readout_rect(self.readout_rows()));
+            let blank = self.shown().is_some_and(|(host, row)| matches!(&self.project.rack(host)[row], Row::Effect(slot) if !slot.pictured()));
+            return if blank { Rect::new(0, 0, 0, 0) } else { face::interior(face::readout_rect(self.readout_rows())) };
         }
         let (inner, face) = (tile_inner(self.aside_cell()), self.face_rect());
         Rect::new(inner.x - face.x, inner.y - face.y, inner.w, inner.h)

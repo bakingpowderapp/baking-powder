@@ -9,6 +9,10 @@ pub trait Stage: Copy + PartialEq + Debug + 'static {
     fn manual(default: &Self, prefix: &str, describe: &dyn Fn(&str) -> String, fields: &mut Fields);
     fn reacts(&self) -> bool;
     fn describe(key: &str) -> Option<&'static str>;
+
+    fn parted(self) -> Self {
+        self
+    }
 }
 
 macro_rules! stage {
@@ -67,7 +71,11 @@ impl<S: Stage> Band<S> {
         fields.number("inputDb", self.input_db, default.input_db);
         fields.number("outputDb", self.output_db, default.output_db);
         fields.number("wet", self.wet, default.wet);
-        fields.nested(S::KEY, |inner| self.stage.fields(&default.stage, inner));
+        if S::KEY.is_empty() {
+            self.stage.fields(&default.stage, fields);
+        } else {
+            fields.nested(S::KEY, |inner| self.stage.fields(&default.stage, inner));
+        }
     }
 
     fn from_json(json: Option<&Json>, default: Band<S>) -> Band<S> {
@@ -78,7 +86,7 @@ impl<S: Stage> Band<S> {
             input_db: number(json, "inputDb", default.input_db).clamp(*Self::INPUT_DB.start(), *Self::INPUT_DB.end()),
             output_db: number(json, "outputDb", default.output_db).clamp(*Self::OUTPUT_DB.start(), *Self::OUTPUT_DB.end()),
             wet: number(json, "wet", default.wet).clamp(0.0, 1.0),
-            stage: S::from_json(json.and_then(|json| json.get(S::KEY)), default.stage),
+            stage: S::from_json(if S::KEY.is_empty() { json } else { json.and_then(|json| json.get(S::KEY)) }, default.stage),
         }
     }
 
@@ -89,7 +97,11 @@ impl<S: Stage> Band<S> {
         fields.manual("inputDb", bounded(default.input_db, Self::INPUT_DB, false), &describe("inputDb"));
         fields.manual("outputDb", bounded(default.output_db, Self::OUTPUT_DB, false), &describe("outputDb"));
         fields.manual("wet", bounded(default.wet, 0.0..=1.0, false), &describe("wet"));
-        fields.whole(S::KEY, |inner| S::manual(&default.stage, &format!("{}.", S::KEY), describe, inner));
+        if S::KEY.is_empty() {
+            S::manual(&default.stage, "", describe, fields);
+        } else {
+            fields.whole(S::KEY, |inner| S::manual(&default.stage, &format!("{}.", S::KEY), describe, inner));
+        }
     }
 
     pub fn reacts(&self) -> bool {
@@ -123,7 +135,7 @@ fn band_description<S: Stage>(key: &str) -> String {
         ("", "inputDb") => "band input gain",
         ("", "outputDb") => "band output gain after the stage",
         ("", "wet") => "the band's share of the row's wet",
-        ("", _) => "",
+        ("", _) => S::describe(inner).unwrap_or(""),
         _ => lfo_description(inner).or_else(|| S::describe(inner)).unwrap_or(""),
     })
 }

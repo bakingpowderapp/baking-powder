@@ -55,6 +55,7 @@ where
             return false;
         }
         self.bands.copy_within(band..count, band + 1);
+        self.bands[band + 1].stage = self.bands[band].stage.parted();
         self.crossovers_hz.copy_within(band..count - 1, band + 1);
         self.crossovers_hz[band] = hz.clamp(low, high);
         self.band_count = count + 1;

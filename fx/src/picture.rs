@@ -113,6 +113,7 @@ pub struct Picture {
     origin: (i32, i32),
     armed: bool,
     wheel: (Option<usize>, i32),
+    gone: Option<[bool; FREAK_BANDS]>,
 }
 
 impl Default for Picture {
@@ -123,7 +124,11 @@ impl Default for Picture {
 
 impl Picture {
     pub fn new() -> Picture {
-        Picture { band: None, sketch: Sketch::new(), drag: None, origin: (0, 0), armed: false, wheel: (None, 0) }
+        Picture { band: None, sketch: Sketch::new(), drag: None, origin: (0, 0), armed: false, wheel: (None, 0), gone: None }
+    }
+
+    pub fn take_gone(&mut self) -> Option<[bool; FREAK_BANDS]> {
+        self.gone.take()
     }
 
     pub fn reset(&mut self) {
@@ -147,6 +152,7 @@ impl Picture {
     pub fn down(&mut self, x: i32, y: i32, inner: Rect, slot: &mut Slot, shift: bool, clicks: i32) -> bool {
         self.origin = (x, y);
         self.armed = false;
+        self.gone = None;
         match &mut slot.params {
             Params::Eq(eq) => self.down_eq(x, y, inner, eq),
             Params::VolumeLfo(lfo) => self.sketch.down(x, y, plot(inner), &mut lfo.drawn, shift, clicks),
@@ -154,6 +160,7 @@ impl Picture {
             Params::Chorus(p) => self.down_banded(x, y, inner, p, clicks),
             Params::Flanger(p) => self.down_banded(x, y, inner, p, clicks),
             Params::Phaser(p) => self.down_banded(x, y, inner, p, clicks),
+            Params::Parallel(p) => self.down_banded(x, y, inner, p, clicks),
             Params::Suppressor(p) => self.down_banded(x, y, inner, p, clicks),
             _ => false,
         }
@@ -165,6 +172,7 @@ impl Picture {
             Params::Chorus(p) => self.right_banded(x, y, inner, p),
             Params::Flanger(p) => self.right_banded(x, y, inner, p),
             Params::Phaser(p) => self.right_banded(x, y, inner, p),
+            Params::Parallel(p) => self.right_banded(x, y, inner, p),
             Params::Suppressor(p) => self.right_banded(x, y, inner, p),
             _ => false,
         }
@@ -193,6 +201,8 @@ impl Picture {
             (Some(Drag::Gain { .. }), Params::Flanger(p)) if armed => self.moved_gain(dy, command, shift, p),
             (Some(Drag::Crossover { .. }), Params::Phaser(p)) if armed => self.moved_crossover(x, inner, shift, p),
             (Some(Drag::Gain { .. }), Params::Phaser(p)) if armed => self.moved_gain(dy, command, shift, p),
+            (Some(Drag::Crossover { .. }), Params::Parallel(p)) if armed => self.moved_crossover(x, inner, shift, p),
+            (Some(Drag::Gain { .. }), Params::Parallel(p)) if armed => self.moved_gain(dy, command, shift, p),
             (Some(Drag::Crossover { .. }), Params::Suppressor(p)) if armed => self.moved_crossover(x, inner, shift, p),
             (Some(Drag::Gain { .. }), Params::Suppressor(p)) if armed => self.moved_gain(dy, command, shift, p),
             _ => false,
@@ -213,6 +223,7 @@ impl Picture {
             (Some(Drag::Crossover { split, before }), Some(Slot { params: Params::Chorus(p), .. })) => self.release_crossover(split, before, p),
             (Some(Drag::Crossover { split, before }), Some(Slot { params: Params::Flanger(p), .. })) => self.release_crossover(split, before, p),
             (Some(Drag::Crossover { split, before }), Some(Slot { params: Params::Phaser(p), .. })) => self.release_crossover(split, before, p),
+            (Some(Drag::Crossover { split, before }), Some(Slot { params: Params::Parallel(p), .. })) => self.release_crossover(split, before, p),
             (Some(Drag::Crossover { split, before }), Some(Slot { params: Params::Suppressor(p), .. })) => self.release_crossover(split, before, p),
             _ => {}
         }

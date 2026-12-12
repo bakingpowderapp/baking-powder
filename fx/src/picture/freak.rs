@@ -347,6 +347,7 @@ impl Picture {
         gone[band] = true;
         p.destroy(gone);
         p.set_crossovers(hz);
+        self.gone = Some(gone);
         self.band = Some(line);
     }
 
@@ -395,6 +396,7 @@ impl Picture {
         }
         p.destroy(gone);
         p.set_crossovers(hz);
+        self.gone = Some(gone);
         self.band = self.band.map(|band| band.min(p.count() - 1));
     }
 

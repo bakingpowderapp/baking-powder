@@ -1,0 +1,61 @@
+use super::*;
+use super::bands::{BandLevels, Bands, Stage};
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Chain {
+    pub rows: usize,
+}
+
+impl Chain {
+    pub const DEFAULT: Chain = Chain { rows: 0 };
+    pub const MOST_ROWS: usize = 39;
+}
+
+impl Stage for Chain {
+    const DEFAULT: Chain = Chain::DEFAULT;
+    const KEY: &'static str = "";
+
+    fn fields(&self, default: &Chain, fields: &mut Fields) {
+        fields.number("rows", self.rows as f64, default.rows as f64);
+    }
+
+    fn from_json(json: Option<&Json>, default: Chain) -> Chain {
+        Chain { rows: number(json, "rows", default.rows as f64).round().clamp(0.0, Chain::MOST_ROWS as f64) as usize }
+    }
+
+    fn manual(default: &Chain, prefix: &str, describe: &dyn Fn(&str) -> String, fields: &mut Fields) {
+        fields.manual("rows", bounded(default.rows as f64, 0.0..=Chain::MOST_ROWS as f64, true), &describe(&format!("{prefix}rows")));
+    }
+
+    fn reacts(&self) -> bool {
+        false
+    }
+
+    fn describe(key: &str) -> Option<&'static str> {
+        (key == "rows").then_some("rack rows right after the Parallel row that this band runs, band 1's first")
+    }
+
+    fn parted(self) -> Chain {
+        Chain::DEFAULT
+    }
+}
+
+pub type Parallel = Bands<Chain>;
+
+impl Parallel {
+    pub fn chains(&self) -> [usize; SPLIT_BANDS] {
+        let count = self.count();
+        std::array::from_fn(|band| if band < count { self.bands[band].stage.rows } else { 0 })
+    }
+
+    pub fn set_chains(&mut self, rows: [usize; SPLIT_BANDS]) {
+        for (band, rows) in self.bands.iter_mut().zip(rows) {
+            band.stage.rows = rows;
+        }
+    }
+}
+
+const LEVELS: [BandLevels<Parallel>; SPLIT_BANDS] = Parallel::LEVELS;
+
+static FLAT: [Param<Parallel>; 15] = flat(&[&LEVELS[0].all(), &LEVELS[1].all(), &LEVELS[2].all(), &LEVELS[3].all(), &Parallel::CROSSOVERS]);
+pub static PARAMS: &[Param<Parallel>] = &FLAT;

@@ -35,6 +35,7 @@ pub mod eq;
 pub mod flanger;
 pub mod freak;
 pub mod gate;
+pub mod parallel;
 pub mod phaser;
 pub mod repeat;
 pub mod reverb;
@@ -53,6 +54,7 @@ pub use eq::{BandPass, Channel, Eq, EqBand, PassBand, Shape};
 pub use flanger::{Flanger, FlangerShape, FlangerStage};
 pub use freak::{BandStereo, Curve, DetectMode, DetectSlope, DetectStereo, FLIP_LABELS, Freak, FreakSlope, RippleShape};
 pub use gate::Gate;
+pub use parallel::{Chain, Parallel};
 pub use phaser::{Phaser, PhaserStage, Routing, STAGES, STAGE_LABELS};
 pub use repeat::{Repeat, RepeatStyle};
 pub use reverb::{Reverb, Tank};
@@ -145,7 +147,7 @@ impl Params {
             Params::Sidechain(p) => Reacts { input: false, signal: p.signal.track().is_some() },
             Params::Space(p) => Reacts { input: p.signal.track().is_some(), signal: p.signal.track().is_some() },
             Params::Repeat(p) => input(!steady || p.style == RepeatStyle::Fade),
-            Params::Eq(_) | Params::VolumeLfo(_) | Params::Suppressor(_) | Params::Time(_) => Reacts::NEVER,
+            Params::Eq(_) | Params::VolumeLfo(_) | Params::Suppressor(_) | Params::Time(_) | Params::Parallel(_) => Reacts::NEVER,
         }
     }
 
@@ -180,6 +182,7 @@ impl Params {
             Params::Chorus(p) => p.latency(sample_rate),
             Params::Flanger(p) => p.latency(sample_rate),
             Params::Phaser(p) => p.latency(sample_rate),
+            Params::Parallel(p) => p.latency(sample_rate),
             _ => 0,
         }
     }
@@ -192,6 +195,7 @@ impl Params {
             Params::Chorus(p) => p.latency(sample_rate),
             Params::Flanger(p) => p.latency(sample_rate),
             Params::Phaser(p) => p.latency(sample_rate),
+            Params::Parallel(p) => p.latency(sample_rate),
             Params::Suppressor(p) if name == suppressor::BAND_2_CROSSOVER.name => p.lookahead(sample_rate),
             Params::Time(_) => self.latency(sample_rate),
             _ => 0,

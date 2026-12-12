@@ -509,6 +509,45 @@ fn aim_from_json(json: &Json, rows: Landing) -> Option<(Aim, Units)> {
     Some((Aim::knob(row, knob.band, knob.name), Units::Knob(knob)))
 }
 
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Laned {
+    At(usize),
+    Aimless,
+    Unread,
+    Doubled,
+    Waved,
+}
+
+pub fn lanes_landed(owner: &Json, cores: Cores) -> [Vec<Laned>; 2] {
+    let (rack, landed) = settled_rows_from_json(cores, owner.get("rack"));
+    let rows = |row: usize| landing(&landed, &rack, row);
+    let listed = |key: &str| owner.get(key).and_then(Json::as_array).unwrap_or(&[]);
+    let curves: Vec<Result<Curve, Laned>> = listed("curves").iter().map(|json| read_lane(json, &rows, curve_from_json(json, &rows))).collect();
+    let lfos: Vec<Result<LaneLfo, Laned>> = listed("lfos").iter().map(|json| read_lane(json, &rows, lfo_from_json(json, &rows))).collect();
+    let automation = Automation::settled(curves.iter().flatten().cloned(), lfos.iter().flatten().cloned());
+    let spelled = |row: usize| rack.get(row).copied();
+    let curves_spelled: Vec<&Curve> = automation.curves.iter().filter(|curve| curve_to_json(curve, &spelled).is_some()).collect();
+    let lfos_spelled: Vec<&LaneLfo> = automation.lfos.iter().filter(|lfo| lfo_to_json(lfo, &spelled).is_some()).collect();
+    [placed(&curves, &automation.curves, &curves_spelled, |one, other| one.aim == other.aim && one.lfo == other.lfo), placed(&lfos, &automation.lfos, &lfos_spelled, |one, other| one.aim == other.aim)]
+}
+
+fn read_lane<T>(json: &Json, rows: Landing, lane: Option<T>) -> Result<T, Laned> {
+    lane.ok_or_else(|| if aim_from_json(json, rows).is_some() { Laned::Unread } else { Laned::Aimless })
+}
+
+fn placed<T>(written: &[Result<T, Laned>], settled: &[T], spelled: &[&T], same: impl Fn(&T, &T) -> bool) -> Vec<Laned> {
+    let place = |index: usize, lane: &T| {
+        if written[..index].iter().flatten().any(|earlier| same(earlier, lane)) {
+            return Laned::Doubled;
+        }
+        if !settled.iter().any(|held| same(held, lane)) {
+            return Laned::Waved;
+        }
+        spelled.iter().position(|held| same(held, lane)).map_or(Laned::Aimless, Laned::At)
+    };
+    written.iter().enumerate().map(|(index, lane)| lane.as_ref().map_or_else(|why| *why, |lane| place(index, lane))).collect()
+}
+
 fn automation_to_json(fields: &mut Fields, automation: &Automation, rows: Rows) {
     fields.list("curves", automation.curves.iter().filter_map(|curve| curve_to_json(curve, rows)).collect());
     fields.list("lfos", automation.lfos.iter().filter_map(|lfo| lfo_to_json(lfo, rows)).collect());

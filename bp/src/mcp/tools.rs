@@ -278,6 +278,9 @@ fn since(host: &mut dyn Host, revision: u64, steps: &[String]) -> Result<String,
         if changes.len() > MOST_CHANGES {
             fields.push(("truncated", Json::String(format!("{MOST_CHANGES} of {} changes; pass path to narrow", changes.len()))));
         }
+        if shortened {
+            fields.push(("shortened", Json::String(format!("each now is told in short, the values whole being past the {MOST_REPLY_BYTES} bytes a reply holds; read a change's path for its value"))));
+        }
         fields.push(("changes", Json::Array(listed)));
         object(fields).write()
     };

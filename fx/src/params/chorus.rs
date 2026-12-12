@@ -85,6 +85,10 @@ impl Filtered for Chorus {
         let stage = &mut self.bands[unit / ChorusStage::FILTERS % SPLIT_BANDS].stage;
         if unit.is_multiple_of(ChorusStage::FILTERS) { &mut stage.filter1 } else { &mut stage.filter2 }
     }
+
+    fn holds(&self) -> bool {
+        true
+    }
 }
 
 bank!(pub ChorusKnobs: Chorus { rate, depth, center, far_center, far_phase, spread, phase, feedback, width, trim });

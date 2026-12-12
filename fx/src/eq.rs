@@ -302,7 +302,7 @@ fn passing(pass: &params::BandPass, sample_rate: f64) -> [Option<Passing>; param
     })
 }
 
-fn loudest(excess: impl Fn(f64) -> f64, marks: impl Iterator<Item = f64>, sample_rate: f64) -> f64 {
+pub(crate) fn loudest(excess: impl Fn(f64) -> f64, marks: impl Iterator<Item = f64>, sample_rate: f64) -> f64 {
     let (low, high) = (SCAN_LOW_HZ.ln(), (SCAN_TOP * sample_rate).ln());
     let step = LN_2 / SCAN_PER_OCTAVE;
     let at = |ln_hz: f64| excess(ln_hz.exp());

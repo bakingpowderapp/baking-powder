@@ -21,6 +21,10 @@ pub trait Filtered {
 
     fn filter_mut(&mut self, unit: usize) -> &mut Filter;
 
+    fn holds(&self) -> bool {
+        false
+    }
+
     fn site(&self, unit: usize) -> Vec<(usize, Filter)> {
         let units = self.sites().iter().find(|site| site.contains(&unit)).copied().unwrap_or(&[]);
         units.iter().map(|&unit| (unit, *self.filter(unit))).collect()

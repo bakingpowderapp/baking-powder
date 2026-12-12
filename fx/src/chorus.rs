@@ -3,6 +3,7 @@ use sdk::dsp::svf::Svf;
 use crate::lfo_shape::{Join, begun, seconds, turns};
 use crate::Clock;
 use crate::bands::{Engine, GLIDE_SECONDS, Multiband, widened};
+use crate::eq::loudest;
 use sdk::dsp::{Mix, Ring, db_to_gain, finite, lp_coeff, one_pole_lp, sanitize, sine, smoothing, triangle};
 use crate::params::{self, ChorusMode, Filter, Slope};
 use std::convert::identity;
@@ -33,6 +34,7 @@ const DUAL_LAG: f64 = 0.13;
 const DUAL_GAIN: f32 = 0.74;
 const CLASSIC_LOG_SWING: f64 = 0.7;
 const FAR_FLOOR: f64 = 0.5 * f64::EPSILON;
+const STACK_CEILING: Filter = Filter { on: true, slope: Slope::TwentyFour, resonant: true, q: Filter::MAX_Q, ..Filter::DEFAULT };
 
 impl ChorusMode {
     fn feedback_max(self) -> f32 {
@@ -92,12 +94,14 @@ fn dual_pair(cl: &mut Channel, cr: &mut Channel, tap: usize, center: f64, excurs
     (cl.read_dual(tap, center, excursion, slow_l, slow_r + DUAL_LAG, longest, shape), cr.read_dual(tap, center, excursion, slow_r, slow_l + DUAL_LAG, longest, shape))
 }
 
-fn peak_gain(filter: &Filter) -> f32 {
-    if !filter.rings() || filter.q <= Filter::FLAT_Q {
+fn stack_pad(filters: &[Filter; FILTERS], sample_rate: f64) -> f32 {
+    let ceiling = STACK_CEILING.held_peak();
+    if filters.iter().map(Filter::held_peak).product::<f64>() <= ceiling {
         return 1.0;
     }
-    let peak = 2.0 * filter.q * filter.q / (4.0 * filter.q * filter.q - 1.0).sqrt();
-    (if filter.slope == Slope::TwentyFour { peak * peak } else { peak }) as f32
+    let coeffs = filters.map(|filter| Coeffs::held(&filter, sample_rate));
+    let lift = |hz: f64| db_to_gain(filters.iter().zip(&coeffs).map(|(filter, coeffs)| filter.response_db(coeffs, hz, sample_rate)).sum());
+    (ceiling / loudest(lift, filters.iter().map(|filter| filter.hz), sample_rate)).min(1.0) as f32
 }
 
 fn bbd_compress(x: f32) -> f32 {
@@ -118,20 +122,22 @@ struct Knobs {
     filters: [Coeffs; FILTERS],
     width: f32,
     trim: f32,
+    pad: f32,
 }
 
 impl Knobs {
-    fn target(params: &params::ChorusStage, rate: f64, filters: [Coeffs; FILTERS], sample_rate: f64) -> Knobs {
+    fn target(params: &params::ChorusStage, rate: f64, filters: [Coeffs; FILTERS], pad: f32, sample_rate: f64) -> Knobs {
         let feedback = params.mode.feedback_max() * (params.feedback as f32).tanh();
         Knobs {
             rate,
             depth: params.depth as f32,
             center: samples(params.center_ms, sample_rate),
             far: samples(params.far_center_ms, sample_rate),
-            feedback: feedback.min(LOOP_CEILING / peak_gain(&params.filter2)),
+            feedback: feedback.min(LOOP_CEILING / params.filter2.held_peak() as f32),
             filters,
             width: params.width as f32,
             trim: db_to_gain(params.trim_db) as f32,
+            pad,
         }
     }
 
@@ -150,6 +156,7 @@ impl Knobs {
         }
         self.width += c * (target.width - self.width);
         self.trim += c * (target.trim - self.trim);
+        self.pad += c * (target.pad - self.pad);
     }
 }
 
@@ -234,6 +241,7 @@ pub struct ChorusEngine {
     mode: Option<ChorusMode>,
     knobs: Option<Knobs>,
     filters: [Tuned; FILTERS],
+    pad: Option<([Filter; FILTERS], f32)>,
     phases: Option<(f64, f64)>,
     joins: [Join; 2],
     joining: bool,
@@ -254,7 +262,8 @@ impl Engine for ChorusEngine {
             r: Channel::new(ring),
             mode: None,
             knobs: None,
-            filters: params::ChorusStage::DEFAULT.filters().map(|filter| Tuned::of(&filter, sample_rate)),
+            filters: params::ChorusStage::DEFAULT.filters().map(|filter| Tuned::held(&filter, sample_rate)),
+            pad: None,
             phases: None,
             joins: [Join::default(); 2],
             joining: false,
@@ -296,7 +305,13 @@ impl Engine for ChorusEngine {
             tuned.tune(&filter, sr);
         }
         let paths = self.filters.map(|tuned| tuned.path);
-        let target = Knobs::target(params, clock.rate(params.sync, params.division, params.rate_hz), self.filters.map(|tuned| tuned.coeffs), sr);
+        let filters = params.filters();
+        let pad = match self.pad {
+            Some((was, pad)) if was == filters => pad,
+            _ => stack_pad(&filters, sr),
+        };
+        self.pad = Some((filters, pad));
+        let target = Knobs::target(params, clock.rate(params.sync, params.division, params.rate_hz), self.filters.map(|tuned| tuned.coeffs), pad, sr);
         let mut knobs = self.knobs.unwrap_or(target);
         let (mut phase_slow, mut phase_fast) = match self.phases {
             Some(phases) if !self.joining => phases,
@@ -409,7 +424,7 @@ impl Engine for ChorusEngine {
             cl.write(x_l + fb_gain * fb_l, paths[LINE_CUT], &knobs.filters[LINE_CUT], bbd, tickle);
             cr.write(x_r + fb_gain * fb_r, paths[LINE_CUT], &knobs.filters[LINE_CUT], bbd, -tickle);
 
-            let wet_gain = mode_gain * wet_scale;
+            let wet_gain = mode_gain * wet_scale * knobs.pad;
             wet_l = cl.cut_wet(wet_l * wet_gain, paths[WET_CUT], &knobs.filters[WET_CUT]);
             wet_r = cr.cut_wet(wet_r * wet_gain, paths[WET_CUT], &knobs.filters[WET_CUT]);
             (wet_l, wet_r) = widened(wet_l, wet_r, knobs.width);

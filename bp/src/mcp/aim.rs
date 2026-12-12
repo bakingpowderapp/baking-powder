@@ -30,7 +30,7 @@ fn aimed(project: &Project, steps: &[String]) -> Result<(Host, Aim, Units, f64),
             } else {
                 let knob = target.knobs().iter().find(|knob| knob.path == key).ok_or_else(|| format!("{key} is not a key a lane moves; the row's manual lists lanes"))?;
                 let travel = target.travel_of(knob.band, knob.name).ok_or(SAMPLED)?;
-                (Aim::knob(row, knob.band, knob.name), Units::Knob(knob), travel)
+                (Aim::knob(row, knob.band, knob.name), Units::knob(target, knob), travel)
             }
         }
         _ => return Err(String::from(SAMPLED)),

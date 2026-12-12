@@ -507,14 +507,19 @@ pub(crate) enum Units {
     Gain,
     Share,
     Knob(&'static Knob),
+    Level(&'static Knob),
 }
 
 impl Units {
+    pub(crate) fn knob(target: &Row, knob: &'static Knob) -> Units {
+        if levelled(target, knob.band, knob.name) { Units::Level(knob) } else { Units::Knob(knob) }
+    }
+
     pub(crate) fn value(self, travel: f64) -> f64 {
         match self {
             Units::Gain => fader_gain(travel),
             Units::Share => travel,
-            Units::Knob(knob) => knob.value(travel),
+            Units::Knob(knob) | Units::Level(knob) => knob.value(travel),
         }
     }
 
@@ -522,7 +527,7 @@ impl Units {
         let travel = match self {
             Units::Gain => fader_position(value),
             Units::Share => value,
-            Units::Knob(knob) => knob.travel(value),
+            Units::Knob(knob) | Units::Level(knob) => knob.travel(value),
         };
         travel.clamp(0.0, 1.0)
     }
@@ -555,15 +560,19 @@ impl Units {
     fn centred(self) -> Units {
         match self {
             Units::Knob(knob) if knob.scale.steps() > 0 => Units::Share,
-            Units::Gain | Units::Share | Units::Knob(_) => self,
+            Units::Gain | Units::Share | Units::Knob(_) | Units::Level(_) => self,
         }
     }
 
     fn steps(self, field: Option<LfoField>) -> usize {
         match (self, field) {
-            (Units::Knob(knob), None) => knob.scale.steps(),
+            (Units::Knob(knob) | Units::Level(knob), None) => knob.scale.steps(),
             _ => 0,
         }
+    }
+
+    fn decibels(self) -> bool {
+        matches!(self, Units::Gain | Units::Level(_))
     }
 }
 
@@ -596,7 +605,7 @@ fn aim_to_json(fields: &mut Fields, aim: &Aim, rows: Rows) -> Option<Units> {
     };
     let knob = target.knobs().iter().find(|knob| knob.band == band && knob.name == name)?;
     fields.push("param", Json::String(knob.path.clone()));
-    Some(Units::Knob(knob))
+    Some(Units::knob(&target, knob))
 }
 
 fn aim_from_json(json: &Json, rows: Landing) -> Option<(Aim, Units)> {
@@ -612,7 +621,12 @@ fn aim_from_json(json: &Json, rows: Landing) -> Option<(Aim, Units)> {
         return Some((target.mix_aim(row)?, Units::Share));
     }
     let knob = target.knobs().iter().find(|knob| knob.path == path)?;
-    Some((Aim::knob(row, knob.band, knob.name), Units::Knob(knob)))
+    Some((Aim::knob(row, knob.band, knob.name), Units::knob(&target, knob)))
+}
+
+pub(crate) fn takes_decibels(curve: &Json, rows: Landing) -> bool {
+    let lfo = curve.get("lfoParam").and_then(Json::as_str).and_then(LfoField::from_name);
+    aim_from_json(curve, rows).is_some_and(|(_, units)| units.of_lfo(lfo).decibels())
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -918,7 +932,7 @@ pub(crate) fn curve_from_json(json: &Json, rows: Landing) -> Option<Curve> {
         let tick = ticks(beat);
         let value = match (node.get("value").and_then(Json::as_f64), node.get("valueDb").and_then(Json::as_f64)) {
             (Some(value), _) => value,
-            (None, Some(db)) if matches!(units, Units::Gain) => 10f64.powf(db / 20.0),
+            (None, Some(db)) if units.decibels() => 10f64.powf(db / 20.0),
             _ => return None,
         };
         let kept = node.get("travel").and_then(Json::as_f64).filter(|_| steps == 0);

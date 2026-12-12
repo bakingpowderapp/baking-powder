@@ -66,6 +66,10 @@ pub fn band_level(head: usize, band: usize) -> Aim {
     Aim::knob(head, param.band, param.name)
 }
 
+pub fn levelled(row: &Row, band: &str, name: &str) -> bool {
+    row.parallel().is_some() && Parallel::BAND_LEVEL.iter().any(|param| param.band == band && param.name == name)
+}
+
 pub fn duck_lane(rack: &[Row], row: usize) -> Aim {
     chained(rack, row).map_or(Aim::Gain, |(head, band)| band_level(head, band))
 }

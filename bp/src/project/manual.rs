@@ -177,7 +177,7 @@ fn curve() -> Json {
     node.push("beat", Json::from("number 0 or more: beats from the song's start"));
     node.push("bar", Json::from("number 1 or more in place of beat: bars from the song's start, 16.5 halfway through bar 16"));
     node.push("value", Json::from("parameter value, overriding the written one; LFO amount/startPhase use 0-1; a stepped key takes the step counted from 0, as the row's lanes list its steps, the nearest one"));
-    node.push("valueDb", Json::from("decibels in place of value on a gain lane, 0 unity"));
+    node.push("valueDb", Json::from("decibels in place of value on a gain lane or a parallel row's band level lane, param bands[B].level, 0 unity; reads give value"));
     node.push("travel", Json::from("number 0 to 1: exact control position for value; a stepped key needs none"));
     node.manual("bend", bounded(0.0, -1.0..=1.0, false), "bows the segment to the next node toward the higher value above 0, the lower below; 1 is steepest; a stepped key takes none");
     fields.push("nodes", listed("beat order; holds first/last values outside the nodes; a stepped key holds each node's step until the next node, then jumps", node.into_json()));

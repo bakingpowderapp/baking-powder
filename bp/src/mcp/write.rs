@@ -2,7 +2,7 @@ use super::tools::{self, Host, flag_arg, revision_arg, text_arg};
 use super::{aim, arrange, bands, counted, harmony, library, notes, path, presets};
 use crate::arp::Arp;
 use sdk::json::{Json, tidy};
-use crate::project::codec::{Laned, TRACK_GAIN, clip_from_json, fade_to_json, fades_from_json, ceiling_from_json, lanes_landed, palette_column, palette_spelled, span_from_json};
+use crate::project::codec::{Laned, clip_from_json, fade_to_json, fades_from_json, ceiling_from_json, lanes_landed, palette_column, palette_spelled, span_from_json, takes_decibels};
 use crate::project::{BEATS_PER_BAR, Ceiling, Clip, DECKS, DEFAULT_BPM, File, Host as Owner, LEAST_BPM, LONGEST_TICKS, LfoField, MOST_BPM, Note, Project, RACK_ROWS, Row, SEND_COUNT, Slope, SongNote, Span, TRACKS, beats, moved_index, plays_no_core, removed_index, ticks, warp};
 use fx::Rebanded;
 use std::borrow::Cow;
@@ -859,9 +859,11 @@ impl Lists {
         for owner in owners {
             let at = [&owner[..], &[String::from(CURVES)]].concat();
             let held = path::locate(kept, &at).and_then(Json::as_array).unwrap_or(&[]);
+            let rack = path::locate(kept, &[&owner[..], &[String::from("rack")]].concat()).and_then(Json::as_array).unwrap_or(&[]);
+            let rows = |row: usize| rack.get(row).and_then(Row::from_json).map(|entry| (row, entry));
             for (index, curve) in path::locate(laid, &at).and_then(Json::as_array).unwrap_or(&[]).iter().enumerate().take(held.len()) {
-                let gain = ["row", "send", "lfoParam"].iter().all(|key| held[index].get(key).is_none()) && held[index].get("param").and_then(Json::as_str) == Some(TRACK_GAIN);
-                let ticks: Vec<Option<i32>> = curve.get(NODES).and_then(Json::as_array).unwrap_or(&[]).iter().map(|node| node_tick(node, gain)).collect();
+                let decibels = takes_decibels(&held[index], &rows);
+                let ticks: Vec<Option<i32>> = curve.get(NODES).and_then(Json::as_array).unwrap_or(&[]).iter().map(|node| node_tick(node, decibels)).collect();
                 let mut order: Vec<usize> = (0..ticks.len()).filter(|node| ticks[*node].is_some()).collect();
                 order.sort_by_key(|node| ticks[*node]);
                 order.dedup_by_key(|node| ticks[*node]);
@@ -876,7 +878,7 @@ impl Lists {
                 for (node, tick) in ticks.iter().enumerate().filter(|(node, _)| landed[*node].is_none()) {
                     let why = match tick.and_then(|tick| order.iter().find(|first| ticks[**first] == Some(tick)).map(|first| (tick, first))) {
                         Some((tick, first)) => format!("dropped, node {first} holds beat {} first, and a curve keeps one node a beat", tidy(beats(tick))),
-                        None => format!("dropped, it does not read; a node takes a beat or bar, 0 or more, and a value{}", if gain { " or valueDb" } else { "" }),
+                        None => format!("dropped, it does not read; a node takes a beat or bar, 0 or more, and a value{}", if decibels { " or valueDb" } else { "" }),
                     };
                     lists.gone.push(([&list[..], &[node.to_string()]].concat(), why));
                 }
@@ -1075,13 +1077,13 @@ fn sounding_note(note: &Json, length: f32) -> bool {
     note.get("pitch").and_then(Json::as_i64).is_some_and(|pitch| (0..=127).contains(&pitch)) && start >= 0.0 && float("lengthBeats").unwrap_or(length - start) > 0.0
 }
 
-fn node_tick(node: &Json, gain: bool) -> Option<i32> {
+fn node_tick(node: &Json, decibels: bool) -> Option<i32> {
     let beat = match (node.get("beat").and_then(Json::as_f64), node.get("bar").and_then(Json::as_f64)) {
         (Some(beat), _) => beat,
         (None, Some(bar)) => (bar - 1.0) * f64::from(BEATS_PER_BAR),
         (None, None) => return None,
     };
-    let valued = node.get(VALUE).and_then(Json::as_f64).is_some() || (gain && node.get("valueDb").and_then(Json::as_f64).is_some());
+    let valued = node.get(VALUE).and_then(Json::as_f64).is_some() || (decibels && node.get("valueDb").and_then(Json::as_f64).is_some());
     Some(ticks(beat)).filter(|tick| valued && (0..=LONGEST_TICKS).contains(tick))
 }
 

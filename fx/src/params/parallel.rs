@@ -37,7 +37,7 @@ impl Stage for Chain {
     fn describe(key: &str) -> Option<&'static str> {
         match key {
             "rows" => Some("how many of the rack rows right after the parallel row this band runs, the first band's first; an off band's rows sit idle"),
-            "level" => Some("the band's level after outputDb, a gain moving as the track's fader does under unity: 1 unity, 0.5 about -6 dB, 0 silence; an off band passes at unity; FLATTEN on a sidechain row in the band prints its duck into this lane, BAND B+1 LEVEL at bands[B].level"),
+            "level" => Some("the band's level after outputDb, a gain moving as the track's fader does under unity: 1 unity, 0.5 about -6 dB, 0 silence; an off band passes at unity; FLATTEN on a sidechain row in the band prints its duck into this lane, BAND B+1 LEVEL at bands[B].level, whose nodes take valueDb as a gain lane's do"),
             _ => None,
         }
     }

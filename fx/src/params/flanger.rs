@@ -1,13 +1,9 @@
 use super::*;
 use super::bands::{BandLevels, Bands, stage};
 
-choice!(pub FlangerMode { Standard = "Standard" / "standard", ThruZero = "ThruZero" / "thru-zero", Vintage = "Vintage" / "vintage", Tape = "Tape" / "tape" });
-
-choice!(pub FlangerShape { Sine = "Sine" / "sine", Triangle = "Triangle" / "triangle", Smoothed = "Smoothed" / "smoothed", Log = "Log" / "log" });
+choice!(pub FlangerShape { Sine = "Sine" / "sine", Smoothed = "Smoothed" / "smoothed" });
 
 params!(FlangerStage {
-    pick mode: FlangerMode = FlangerMode::Standard, "mode";
-    flag peak = false, "peakPolarity";
     choice shape: FlangerShape = FlangerShape::Smoothed, "shape";
     switch sync = false, "sync";
     pick division: Division = Division::Quarter, "division";
@@ -17,27 +13,35 @@ params!(FlangerStage {
     number spread = 0.7, "spread", 0.0..=1.0;
     number start_phase = 0.0, "startPhase", 0.0..=1.0;
     lead feedback = 0.45, "feedback", -1.0..=1.0;
+    number feedback_low_cut_hz = 38.293, "feedbackLowCutHz", FlangerStage::MIN_LOW_CUT_HZ..=FlangerStage::MAX_LOW_CUT_HZ;
+    number feedback_high_cut_hz = 10_000.0, "feedbackHighCutHz", FlangerStage::MIN_HIGH_CUT_HZ..=FlangerStage::MAX_HIGH_CUT_HZ;
     number width = 1.0, "width", 0.0..=1.5;
-    number dry = 0.0, "dry", 0.0..=1.0;
 });
+
+impl FlangerStage {
+    pub const MIN_LOW_CUT_HZ: f64 = 20.0;
+    pub const MAX_LOW_CUT_HZ: f64 = 500.0;
+    pub const MIN_HIGH_CUT_HZ: f64 = 1000.0;
+    pub const MAX_HIGH_CUT_HZ: f64 = 20_000.0;
+}
 
 fn describe(key: &str) -> Option<&'static str> {
     Some(match key {
-        "mode" => "flanger mode",
-        "peakPolarity" => "add the wet as a peak; off subtracts it as a notch",
         "shape" => "LFO shape",
         "depth" => "delay modulation depth",
         "centerMs" => "modulation centre delay",
         "feedback" => "feedback; negative inverts polarity",
+        "feedbackLowCutHz" => "low cut in the feedback",
+        "feedbackHighCutHz" => "high cut in the feedback",
         _ => return None,
     })
 }
 
-stage!(FlangerStage, "flanger", |stage| matches!(stage.mode, FlangerMode::Vintage | FlangerMode::Tape), describe);
+stage!(FlangerStage, "flanger", |_| false, describe);
 
 pub type Flanger = Bands<FlangerStage>;
 
-bank!(pub FlangerKnobs: Flanger { rate, depth, center, spread, phase, feedback, dry, width });
+bank!(pub FlangerKnobs: Flanger { rate, depth, center, spread, phase, feedback, low_cut, high_cut, width });
 
 macro_rules! flanger_band {
     ($n:expr, $band:literal) => {
@@ -48,7 +52,8 @@ macro_rules! flanger_band {
             spread: Param::new($band, "SPREAD", field!(bands[$n].stage.spread), UNIT),
             phase: Param::new($band, "PHASE", field!(bands[$n].stage.start_phase), UNIT),
             feedback: Param::new($band, "FEEDBACK", field!(bands[$n].stage.feedback), BIPOLAR),
-            dry: Param::new($band, "DRY", field!(bands[$n].stage.dry), UNIT),
+            low_cut: Param::new($band, "FEEDBACK LOW CUT", field!(bands[$n].stage.feedback_low_cut_hz), log(FlangerStage::MIN_LOW_CUT_HZ, FlangerStage::MAX_LOW_CUT_HZ)),
+            high_cut: Param::new($band, "FEEDBACK HIGH CUT", field!(bands[$n].stage.feedback_high_cut_hz), log(FlangerStage::MIN_HIGH_CUT_HZ, FlangerStage::MAX_HIGH_CUT_HZ)),
             width: Param::new($band, "WIDTH", field!(bands[$n].stage.width), linear(0.0, 1.5)),
         }
     };
@@ -61,5 +66,5 @@ pub const FLANGER4: FlangerKnobs = flanger_band!(3, "FLANGER 4");
 
 const LEVELS: [BandLevels<Flanger>; SPLIT_BANDS] = Flanger::LEVELS;
 
-static FLAT: [Param<Flanger>; 47] = flat(&[&FLANGER1.all(), &FLANGER2.all(), &FLANGER3.all(), &FLANGER4.all(), &LEVELS[0].all(), &LEVELS[1].all(), &LEVELS[2].all(), &LEVELS[3].all(), &Flanger::CROSSOVERS]);
+static FLAT: [Param<Flanger>; 51] = flat(&[&FLANGER1.all(), &FLANGER2.all(), &FLANGER3.all(), &FLANGER4.all(), &LEVELS[0].all(), &LEVELS[1].all(), &LEVELS[2].all(), &LEVELS[3].all(), &Flanger::CROSSOVERS]);
 pub static PARAMS: &[Param<Flanger>] = &FLAT;

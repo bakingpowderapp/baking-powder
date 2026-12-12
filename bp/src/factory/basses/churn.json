@@ -88,8 +88,6 @@
       "bands": [
         {
           "flanger": {
-            "mode": "standard",
-            "peakPolarity": true,
             "sync": false,
             "division": "1/4",
             "rateHz": 0.07,

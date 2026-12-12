@@ -54,7 +54,7 @@ pub use chorus::{Chorus, ChorusMode, ChorusStage};
 pub use compressor::Compressor;
 pub use delay::{Delay, DelayMode};
 pub use eq::{BandPass, Channel, Eq, EqBand, PassBand, Shape};
-pub use flanger::{Flanger, FlangerMode, FlangerShape, FlangerStage};
+pub use flanger::{Flanger, FlangerShape, FlangerStage};
 pub use freak::{BandStereo, Curve, DetectMode, DetectSlope, DetectStereo, FLIP_LABELS, Freak, FreakSlope, RippleShape};
 pub use gate::Gate;
 pub use phaser::{Phaser, PhaserShape, PhaserStage, Routing, STAGES, STAGE_LABELS};

@@ -97,7 +97,6 @@
       "bands": [
         {
           "flanger": {
-            "mode": "standard",
             "shape": "sine",
             "sync": false,
             "division": "1/4",

@@ -57,7 +57,7 @@ pub use eq::{BandPass, Channel, Eq, EqBand, PassBand, Shape};
 pub use flanger::{Flanger, FlangerShape, FlangerStage};
 pub use freak::{BandStereo, Curve, DetectMode, DetectSlope, DetectStereo, FLIP_LABELS, Freak, FreakSlope, RippleShape};
 pub use gate::Gate;
-pub use phaser::{Phaser, PhaserShape, PhaserStage, Routing, STAGES, STAGE_LABELS};
+pub use phaser::{Phaser, PhaserStage, Routing, STAGES, STAGE_LABELS};
 pub use repeat::{Repeat, RepeatStyle};
 pub use reverb::{Reverb, Tank};
 pub use sidechain::Sidechain;

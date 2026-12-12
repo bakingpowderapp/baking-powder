@@ -83,6 +83,13 @@ fn motion_mode(band: &Json) -> Option<&str> {
     name(Some(band), "mode").filter(|mode| MOTION_MODES.contains(mode))
 }
 
+fn unclamped_phaser(phaser: &Json) -> Json {
+    match phaser {
+        Json::Object(keys) if !sdk::schema::flag(Some(phaser), "stageClamp", false) => Json::Object(keys.iter().filter(|(key, _)| key != "sweepFloorHz").cloned().collect()),
+        _ => phaser.clone(),
+    }
+}
+
 fn motion_rows(json: &Json, silent: Option<&str>) -> Vec<Row> {
     unmotioned(json, silent).map_or_else(|| Row::from_json(json).into_iter().collect(), |rows| rows.iter().filter_map(Row::from_json).collect())
 }
@@ -112,7 +119,7 @@ fn unmotioned(json: &Json, silent: Option<&str>) -> Option<Vec<Json>> {
             let Json::Object(keys) = band else {
                 return band.clone();
             };
-            let kept = keys.iter().filter(|(key, _)| key != "mode" && (own || key != "on")).cloned();
+            let kept = keys.iter().filter(|(key, _)| key != "mode" && (own || key != "on")).map(|(key, value)| (key.clone(), if key == MOTION_MODES[2] { unclamped_phaser(value) } else { value.clone() }));
             Json::Object(kept.chain((!own).then(|| (String::from("on"), Json::Bool(false)))).collect())
         });
         Json::Array(each.collect())

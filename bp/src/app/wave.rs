@@ -608,23 +608,26 @@ impl App {
         let Some((track, index)) = self.shown_clip() else {
             return false;
         };
-        let clip = self.project.tracks[track].clips[index].clone();
-        let Some(file) = clip.file.clone() else {
+        let Some(file) = self.project.tracks[track].clips[index].file.clone() else {
             return false;
         };
-        match self.bounced(std::slice::from_ref(&clip), clip.start, clip.end(), |first| first.strip_suffix(REVERSED).map_or_else(|| format!("{first}{REVERSED}"), String::from)) {
-            Ok((wave, level)) => {
-                let name = wave.name.clone();
-                self.pool.keep(wave.reversed(), None);
-                self.project.tracks[track].clips[index].file = Some(File { level, ..File::new(name) });
-                self.wave_view = None;
-                true
-            }
+        match self.reverse_clip_at(track, index) {
+            Ok(_) => true,
             Err(reason) => {
                 self.notice = Some(Notice { band: AUDIO, name: file.name, reason });
                 false
             }
         }
+    }
+
+    pub(super) fn reverse_clip_at(&mut self, track: usize, index: usize) -> Result<String, &'static str> {
+        let clip = self.project.tracks[track].clips[index].clone();
+        let (wave, level) = self.bounced(std::slice::from_ref(&clip), clip.start, clip.end(), |first| first.strip_suffix(REVERSED).map_or_else(|| format!("{first}{REVERSED}"), String::from))?;
+        let name = wave.name.clone();
+        self.pool.keep(wave.reversed(), None);
+        self.project.tracks[track].clips[index].file = Some(File { level, ..File::new(name.clone()) });
+        self.wave_view = None;
+        Ok(name)
     }
 
     pub(super) fn save_clip_wave(&mut self) -> bool {

@@ -936,7 +936,8 @@ pub(super) fn rolled(operation: &str, given: &Json, document: &Json, steps: &[St
     let (index, slot) = found.and_then(|(index, slot)| Some((index, sorted_slot(document, index, slot)?))).filter(|(index, slot)| *slot < project.tracks[*index].clips.len()).ok_or_else(|| format!("{operation} takes a MIDI clip like tracks/N/clips/K; nothing is at {at}"))?;
     let owner = &mut project.tracks[index];
     if owner.audio || owner.clips[slot].file.is_some() {
-        return Err(format!("{at} plays a wave; {operation} takes a MIDI clip"));
+        let instead = if operation == "reverse" { "; the reverse tool turns a wave back to front, as REV in the wave view" } else { "" };
+        return Err(format!("{at} plays a wave; {operation} takes a MIDI clip{instead}"));
     }
     let next = owner.clips.get(slot + 1).map(|next| next.start);
     let clip = &mut owner.clips[slot];

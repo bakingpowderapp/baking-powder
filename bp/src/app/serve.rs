@@ -1366,6 +1366,23 @@ impl Host for App {
         Ok(format!("Bouncing beats {} to {}", beats(start), beats(end)))
     }
 
+    fn reverse(&mut self, track: usize, index: usize) -> Result<String, String> {
+        let at = format!("tracks/{track}/clips/{index}");
+        let owner = self.project.tracks.get(track).ok_or_else(|| format!("There is no tracks/{track}: the song has {}", mcp::counted(self.project.tracks.len(), "track")))?;
+        let clip = owner.clips.get(index).ok_or_else(|| format!("There is no {at}: it holds {}", mcp::counted(owner.clips.len(), "clip")))?;
+        if !owner.audio {
+            return Err(format!("{at} is on a MIDI track; reverse takes an audio clip, as REV in the wave view, and write reverse true turns a MIDI clip's notes back to front"));
+        }
+        let was = clip.file.as_ref().map(|file| file.name.clone()).ok_or_else(|| format!("{at} holds no wave to turn back to front"))?;
+        if self.pool.wave(&was).is_none_or(|wave| wave.frames() == 0) {
+            return Err(format!("{at} plays {was}, which has no sound loaded, so the wave view offers no REV; set wave.path or wave.upload, or import it"));
+        }
+        let name = self.reverse_clip_at(track, index).map_err(|reason| if reason == TOO_LONG { format!("{at} is too long to turn as one wave: a wave holds {} s at most", crate::wav::LONGEST_SECONDS) } else { format!("{at} plays {was}, which could not be read") })?;
+        let level = self.project.tracks[track].clips[index].file.as_ref().map_or(0.0, |file| file.level);
+        let restored = if level > 0.0 { format!(", but levelDb {level:.1} gives back what the render lowered to stay under full scale") } else { String::new() };
+        Ok(format!("Reversed {at} as heard onto a wave of its own, {name}, in place of {was}: its trims, pitch, warp, level spans, ceilings and fades are in the sound, turned with it, and its wave keys are at their defaults{restored}; reverse it again to turn it back"))
+    }
+
     fn export_midi(&mut self, parts: &[(String, Vec<Json>)], bpm: Option<f64>, span: Option<(f64, f64)>, to: mcp::Sink) -> Result<String, String> {
         let bpm = match bpm {
             Some(bpm) if (LEAST_BPM..=MOST_BPM).contains(&bpm) => bpm,

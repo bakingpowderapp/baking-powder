@@ -310,6 +310,7 @@ pub(super) fn written(host: &mut dyn Host, args: &Json) -> Result<String, String
         path::ended(&mut at, &next);
         numbering.check(asked, &at, &next);
         for mut edit in edit(&*host, asked, at, &next, missing)? {
+            let seat = arrange::seat(&next, &edit.steps);
             match (edit.did.is_some(), edit.steps.as_slice()) {
                 (true, _) => shifts.iter_mut().for_each(|known| known.extend(edit.shifts.iter().filter(|moved| moved.list == ["tracks"]).map(|moved| moved.shift))),
                 (false, []) => shifts = None,
@@ -336,6 +337,7 @@ pub(super) fn written(host: &mut dyn Host, args: &Json) -> Result<String, String
                 path::opened(&mut next, &edit.steps, &manual);
                 numbering.follow(&edit, &next);
                 path::place(&mut next, &edit.steps, edit.sent.clone())?;
+                arrange::seated(&next, seat, &edit.steps)?;
             } else if edit.sent.get("kind").and_then(Json::as_str) == Some("project") {
                 numbering.follow(&edit, &next);
                 next = edit.sent.clone();

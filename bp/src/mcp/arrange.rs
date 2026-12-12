@@ -5,7 +5,7 @@ use crate::flatten::{self, Flattened};
 use crate::roll;
 use sdk::json::{Json, tidy};
 use crate::project::codec::clip_from_json;
-use crate::project::{Automation, Clip, Cores, Host, LONGEST_TICKS, Note, Project, RACK_ROWS, Row, SEND_COUNT, TICKS_PER_BAR, TRACKS, Track, beats, continues, joined, stacked, taken, ticks};
+use crate::project::{Automation, Clip, Cores, Host, LONGEST_TICKS, Note, Project, RACK_ROWS, Row, SEND_COUNT, TICKS_PER_BAR, TRACKS, Track, beats, continues, joined, settled_index, settling, stacked, taken, ticks, wanted};
 
 const MOST_COPIES: i32 = 1024;
 const MOST_LAID: usize = 4096;
@@ -606,6 +606,90 @@ pub(super) fn racked(row: &Json, document: &Json, steps: &[String]) -> Result<Ve
     let typed = Json::Object(vec![(String::from("rack"), Json::Array((0..=index).map(|slot| if slot == index { row.clone() } else { Json::Null }).collect()))]);
     let edits = vec![Edit { steps: owner.to_vec(), sent: landed, did: Some(format!("Inserted {what} at {at}: {said}")), arranged: true, said: Some(typed), shifts: Vec::new() }];
     Ok(renumbering(edits, &steps[..steps.len() - 1], vec![Shift::Insert(index)]))
+}
+
+pub(super) struct Seat {
+    at: Vec<String>,
+    cores: Cores,
+    was: Option<Row>,
+    midi: bool,
+    only: bool,
+    settled: (usize, bool, bool),
+}
+
+fn parsed(document: &Json, at: &[String]) -> Vec<Option<Row>> {
+    path::locate(document, &at[..at.len() - 1]).and_then(Json::as_array).map_or_else(Vec::new, |entries| entries.iter().map(Row::from_json).collect())
+}
+
+fn landed_at(cores: Cores, rows: &[Option<Row>], index: usize) -> Option<usize> {
+    let kept: Vec<Row> = rows.iter().flatten().copied().collect();
+    rows.get(index).copied().flatten().and_then(|_| settled_index(cores, &kept, rows[..index].iter().flatten().count()))
+}
+
+pub(super) fn seat(document: &Json, steps: &[String]) -> Option<Seat> {
+    let depth = (3..=4).find(|depth| steps.get(..*depth).and_then(presets::host_of).is_some())?;
+    let at = steps[..depth].to_vec();
+    let kind = path::locate(document, &at[..2]).and_then(|owner| owner.get("kind")).and_then(Json::as_str);
+    let cores = if at[0] == "tracks" && !matches!(kind, Some("audio" | "group")) { Cores::Required } else { Cores::Refused };
+    let index = at[depth - 1].parse::<usize>().ok()?;
+    let rows = parsed(document, &at);
+    let was = match rows.get(index) {
+        Some(entry) => Some((*entry)?),
+        None if index == rows.len() => None,
+        None => return None,
+    };
+    let landed = match was {
+        Some(_) => Some(landed_at(cores, &rows, index)?),
+        None => None,
+    };
+    let kept: Vec<Row> = rows.into_iter().flatten().collect();
+    let generates = cores == Cores::Required;
+    let only = generates && was.is_some_and(|was| was.is_core()) && kept.iter().filter(|row| row.is_core()).count() == 1;
+    let midi = generates && landed == Some(0) && was.is_some_and(|was| was.is_midi());
+    Some(Seat { at, cores, was, midi, only, settled: settling(cores, &kept) })
+}
+
+pub(super) fn seated(document: &Json, seat: Option<Seat>, steps: &[String]) -> Result<(), String> {
+    let Some(seat) = seat else {
+        return Ok(());
+    };
+    let depth = seat.at.len();
+    let at = steps.get(..depth).filter(|at| at[..depth - 1] == seat.at[..depth - 1]).unwrap_or(&seat.at);
+    let index = at[depth - 1].parse::<usize>().unwrap_or_default();
+    let rows = parsed(document, at);
+    let kept: Vec<Row> = rows.iter().flatten().copied().collect();
+    let (count, midiless, coreless) = settling(seat.cores, &kept);
+    let (held, was_midiless, was_coreless) = seat.settled;
+    let (gained_midi, gained_core) = (midiless && !was_midiless, coreless && !was_coreless);
+    let whole = count >= held + usize::from(seat.was.is_none());
+    if wanted(seat.cores, &kept) > RACK_ROWS || (landed_at(seat.cores, &rows, index).is_some() && !gained_midi && !gained_core && whole) {
+        return Ok(());
+    }
+    let (place, list) = (path::joined(at), path::joined(&at[..depth - 1]));
+    let key = seat.was.map_or("", |was| if was.is_midi() { "arp/on" } else { was.mix_key() });
+    let like = if key.is_empty() { String::new() } else { format!(", like {place}/{key}") };
+    let Some(now) = rows.get(index).copied().flatten() else {
+        return Err(match seat.was {
+            Some(_) if seat.midi => format!("{place} is the midi row's place, so a row written there is a midi row, kind midi; write one of its keys at its own path{like}"),
+            Some(was) => format!("{place} holds a {} row, and what is written there is no row, so the row would go; write a row whole, with its kind, or one of its keys at its own path{like}", presets::kind_of(&was).unwrap_or_default()),
+            None => format!("{place} takes no row there: what is written is no row; a row is written whole, with its kind"),
+        });
+    };
+    let kind = presets::kind_of(&now).unwrap_or_default();
+    let bus = rows.iter().enumerate().find(|(row, entry)| *row != index && entry.is_some_and(|entry| entry.is_bus())).map(|(row, _)| row);
+    Err(if gained_midi {
+        format!("{place} is the midi row's place; a MIDI track's other rows go in from row 1, so insert the {kind} row at {list}/1")
+    } else if gained_core && seat.only {
+        format!("{place} is the track's only Core, and a MIDI track keeps one; insert the {kind} row beside it")
+    } else if seat.cores == Cores::Refused && now.takes_notes() {
+        format!("{place} takes no {kind} row there: {} takes effects alone", path::joined(&at[..depth - 2]))
+    } else if let (true, Some(bus)) = (now.is_bus(), bus) {
+        format!("{place} takes no bus row there: a rack holds one bus row at most, and {list}/{bus} is one")
+    } else if now.is_bus() {
+        format!("{place} takes no bus row there: a bus row last at its default levels splits off nothing, so it goes")
+    } else {
+        format!("{place} takes no {kind} row there")
+    })
 }
 
 pub(super) fn added(document: &Json, steps: &[String]) -> bool {

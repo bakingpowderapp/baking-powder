@@ -427,6 +427,12 @@ pub fn settled_rack(cores: Cores, rows: Vec<Row>) -> Vec<Row> {
     rack
 }
 
+pub fn settling(cores: Cores, rows: &[Row]) -> (usize, bool, bool) {
+    let kept = settled(cores, rows);
+    let required = cores == Cores::Required;
+    (kept.len(), required && midiless(&kept), required && coreless(&kept))
+}
+
 pub fn settled_index(cores: Cores, rows: &[Row], index: usize) -> Option<usize> {
     let flags = kept(cores, rows);
     if !flags.get(index).is_some_and(|kept| *kept) {

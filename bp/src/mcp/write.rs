@@ -1445,7 +1445,7 @@ fn edit(host: &dyn Host, args: &Json, steps: Vec<String>, document: &Json, missi
         return arrange::matched(host, document, &steps);
     }
     if operation == "flatten" {
-        return arrange::flattened(host, document, &steps);
+        return arrange::reclipped(document, |document| arrange::flattened(host, document, &steps));
     }
     if operation == "join"
         && let Some(Json::Array(clips)) = args.get("join")

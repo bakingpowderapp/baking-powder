@@ -1292,33 +1292,69 @@ fn shifting(edits: Vec<Edit>, shifts: Vec<Shift>) -> Vec<Edit> {
 pub(super) fn reclipped(document: &Json, operation: impl FnOnce(&Json) -> Result<Vec<Edit>, String>) -> Result<Vec<Edit>, String> {
     let mut tagged = document.clone();
     if let Some(Json::Array(tracks)) = field_mut(&mut tagged, "tracks") {
-        for clips in tracks.iter_mut().filter_map(|track| field_mut(track, "clips")).filter_map(list_mut) {
-            clips.iter_mut().enumerate().for_each(|(index, clip)| tag(clip, index));
+        for (track, owner) in tracks.iter_mut().enumerate() {
+            if let Some(clips) = field_mut(owner, "clips").and_then(list_mut) {
+                clips.iter_mut().enumerate().for_each(|(index, clip)| tag(clip, track, index));
+            }
         }
     }
     let mut edits = operation(&tagged)?;
+    let held = document.get("tracks").and_then(Json::as_array).map_or(0, <[Json]>::len);
     let mut shifts = Vec::new();
     for edit in &mut edits {
-        let owners: Vec<(usize, &mut Json)> = match (edit.steps.as_slice(), &mut edit.sent) {
-            ([list], Json::Array(tracks)) if list == "tracks" => tracks.iter_mut().enumerate().collect(),
-            ([list, track], owner) if list == "tracks" => track.parse().ok().map(|track| (track, owner)).into_iter().collect(),
+        let moved: Vec<Shift> = edit.shifts.iter().filter(|shifted| shifted.list == ["tracks"]).map(|shifted| shifted.shift).collect();
+        let owners: Vec<(Option<usize>, &mut Json)> = match (edit.steps.as_slice(), &mut edit.sent) {
+            ([list], Json::Array(tracks)) if list == "tracks" => {
+                let was = placed(held, &moved);
+                tracks.iter_mut().enumerate().map(|(at, owner)| (was.get(at).copied().flatten(), owner)).collect()
+            }
+            ([list, track], owner) if list == "tracks" => track.parse().ok().map(|track| (Some(track), owner)).into_iter().collect(),
             _ => Vec::new(),
         };
         for (track, owner) in owners {
-            let before: Vec<Option<i32>> = document.get("tracks").and_then(Json::as_array).and_then(|tracks| tracks.get(track)).and_then(|owner| owner.get("clips")).and_then(Json::as_array).unwrap_or(&[]).iter().map(|clip| clip_from_json(clip).map(|clip| clip.start)).collect();
             let Some(clips) = field_mut(owner, "clips").and_then(list_mut) else {
                 continue;
             };
-            let tags: Vec<Option<usize>> = clips.iter_mut().map(untag).collect();
+            let tags: Vec<Option<(usize, usize)>> = clips.iter_mut().map(untag).collect();
+            let Some(track) = track else {
+                continue;
+            };
+            let before: Vec<Option<i32>> = document.get("tracks").and_then(Json::as_array).and_then(|tracks| tracks.get(track)).and_then(|owner| owner.get("clips")).and_then(Json::as_array).unwrap_or(&[]).iter().map(|clip| clip_from_json(clip).map(|clip| clip.start)).collect();
+            let mut own: Vec<Option<usize>> = tags.iter().map(|tag| tag.filter(|(from, _)| *from == track).map(|(_, index)| index)).collect();
             let starts: Vec<Option<i32>> = clips.iter().map(|clip| clip.get("startBeat").and_then(Json::as_f64).map(ticks)).collect();
+            for (at, tag) in tags.iter().enumerate() {
+                if tag.is_some_and(|(from, _)| from != track)
+                    && let Some(old) = (0..before.len()).find(|&old| before[old].is_some() && before[old] == starts[at] && !own.contains(&Some(old)))
+                {
+                    own[at] = Some(old);
+                }
+            }
             let list = vec![String::from("tracks"), track.to_string(), String::from("clips")];
-            shifts.extend(reshuffled(&origins(&tags, &starts, &before), before.len()).into_iter().map(|shift| Shifted { list: list.clone(), shift }));
+            shifts.extend(reshuffled(&origins(&own, &starts, &before), before.len()).into_iter().map(|shift| Shifted { list: list.clone(), shift }));
         }
     }
     if let Some(first) = edits.first_mut() {
-        first.shifts.extend(shifts);
+        first.shifts.splice(0..0, shifts);
     }
     Ok(edits)
+}
+
+fn placed(held: usize, moved: &[Shift]) -> Vec<Option<usize>> {
+    let mut order: Vec<Option<usize>> = (0..held).map(Some).collect();
+    for shift in moved {
+        match *shift {
+            Shift::Insert(at) => order.insert(at.min(order.len()), None),
+            Shift::Remove(gone) if gone < order.len() => {
+                order.remove(gone);
+            }
+            Shift::Move(from, to) if from < order.len() => {
+                let track = order.remove(from);
+                order.insert(to.min(order.len()), track);
+            }
+            Shift::Remove(_) | Shift::Move(..) => {}
+        }
+    }
+    order
 }
 
 fn field_mut<'a>(json: &'a mut Json, key: &str) -> Option<&'a mut Json> {
@@ -1335,31 +1371,32 @@ fn list_mut(json: &mut Json) -> Option<&mut Vec<Json>> {
     }
 }
 
-fn tag(clip: &mut Json, index: usize) {
+fn tag(clip: &mut Json, track: usize, index: usize) {
     let Json::Object(fields) = clip else {
         return;
     };
     let own = fields.iter().find(|(key, _)| key == "name").and_then(|(_, name)| name.as_str()).unwrap_or_default();
-    let tagged = Json::String(format!("{CLIP_TAG}{index}{CLIP_TAG}{own}"));
+    let tagged = Json::String(format!("{CLIP_TAG}{track}:{index}{CLIP_TAG}{own}"));
     match fields.iter_mut().find(|(key, _)| key == "name") {
         Some((_, name)) => *name = tagged,
         None => fields.push((String::from("name"), tagged)),
     }
 }
 
-fn untag(clip: &mut Json) -> Option<usize> {
+fn untag(clip: &mut Json) -> Option<(usize, usize)> {
     let Json::Object(fields) = clip else {
         return None;
     };
     let at = fields.iter().position(|(key, _)| key == "name")?;
-    let (index, own) = fields[at].1.as_str()?.strip_prefix(CLIP_TAG)?.split_once(CLIP_TAG)?;
-    let (index, own) = (index.parse().ok()?, String::from(own));
+    let (tagged, own) = fields[at].1.as_str()?.strip_prefix(CLIP_TAG)?.split_once(CLIP_TAG)?;
+    let (track, index) = tagged.split_once(':')?;
+    let (track, index, own) = (track.parse().ok()?, index.parse().ok()?, String::from(own));
     if own.is_empty() {
         fields.remove(at);
     } else {
         fields[at].1 = Json::String(own);
     }
-    Some(index)
+    Some((track, index))
 }
 
 fn origins(tags: &[Option<usize>], starts: &[Option<i32>], before: &[Option<i32>]) -> Vec<Option<usize>> {

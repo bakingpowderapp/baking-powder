@@ -620,10 +620,10 @@ impl Racks {
             let rows = path::locate(kept, &at).and_then(Json::as_array).unwrap_or(&[]);
             let landed = rack.landed.iter().enumerate().skip(rack.offset).map(|(index, row)| (index - rack.offset, *row));
             let (written, now): (Vec<String>, Vec<String>) = landed.filter_map(|(written, row)| row.filter(|row| *row != written && *row < rows.len()).map(|row| (written.to_string(), row.to_string()))).unzip();
-            if written.is_empty() && rack.offset == 0 {
+            let added: Vec<String> = (0..rows.len()).filter(|row| !rack.landed.contains(&Some(*row))).map(|row| format!("a default {} row at {row}", rows[row].get("kind").and_then(Json::as_str).unwrap_or_default())).collect();
+            if written.is_empty() && rack.offset == 0 && (added.is_empty() || !rack.shuffled) {
                 continue;
             }
-            let added: Vec<String> = (0..rows.len()).filter(|row| !rack.landed.contains(&Some(*row))).map(|row| format!("a {} row at {row}", rows[row].get("kind").and_then(Json::as_str).unwrap_or("default"))).collect();
             let (noun, sit) = if written.len() == 1 { ("row", "sits") } else { ("rows", "sit") };
             let keeping = (rack.offset > 0).then(|| String::from("the rack written has no midi row, so the track's own stays at 0"));
             let moved = (!written.is_empty()).then(|| format!("{noun} written {} {sit} at {}", written.join(", "), now.join(", ")));

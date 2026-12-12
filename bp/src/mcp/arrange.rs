@@ -701,29 +701,48 @@ pub(super) fn seated(document: &Json, seat: Option<Seat>, steps: &[String]) -> R
 }
 
 pub(super) fn kept_midi(document: &Json, steps: &[String], sent: &mut Json, preset_kind: &dyn Fn(&str) -> Option<String>) -> bool {
-    let [tracks, _, rack] = steps else {
-        return false;
-    };
-    let Some(owner) = path::locate(document, &steps[..2]).filter(|_| tracks == "tracks" && rack == "rack") else {
-        return false;
-    };
-    let written: Vec<Json> = match sent {
-        Json::Array(rows) => rows.clone(),
-        Json::Null => Vec::new(),
+    let whole = match steps {
+        [tracks, _, rack] if tracks == "tracks" && rack == "rack" => false,
+        [tracks, _] if tracks == "tracks" => true,
         _ => return false,
+    };
+    let Some(owner) = path::locate(document, &steps[..2]) else {
+        return false;
+    };
+    let effects = |track: &Json| matches!(track.get("kind").and_then(Json::as_str), Some("audio" | "group"));
+    let rack = match (whole, &*sent) {
+        (false, rack) => Some(rack),
+        (true, track @ Json::Object(_)) if track.get("preset").is_none() && !effects(track) => track.get("rack"),
+        (true, _) => return false,
+    };
+    let written: Vec<Json> = match rack {
+        Some(Json::Array(rows)) => rows.clone(),
+        None | Some(Json::Null) => Vec::new(),
+        Some(_) => return false,
     };
     let midi = |entry: &Json| match (entry.get("kind").and_then(Json::as_str), entry.get("preset").and_then(Json::as_str)) {
         (Some(kind), _) => kind == MidiRow::KIND,
         (None, Some(file)) => preset_kind(file).as_deref() == Some(MidiRow::KIND),
         (None, None) => false,
     };
-    let generates = !matches!(owner.get("kind").and_then(Json::as_str), Some("audio" | "group"));
     let own = owner.get("rack").and_then(Json::as_array).and_then(|rows| rows.iter().find(|entry| Row::from_json(entry).is_some())).filter(|entry| Row::from_json(entry).is_some_and(|row| row.is_midi()));
-    let Some(own) = own.filter(|_| generates && !written.iter().any(midi)) else {
+    let Some(own) = own.filter(|_| !effects(owner) && !written.iter().any(midi)).cloned() else {
         return false;
     };
-    *sent = Json::Array(std::iter::once(own.clone()).chain(written).collect());
-    true
+    let rows = Json::Array(std::iter::once(own).chain(written).collect());
+    if !whole {
+        *sent = rows;
+        return true;
+    }
+    for key in ["curves", "lfos"] {
+        let lanes = |track: &Json| track.get(key).and_then(Json::as_array).map(<[Json]>::to_vec).unwrap_or_default();
+        let on_midi = lanes(owner).into_iter().filter(|lane| lane.get("row").and_then(|row| row.as_index(RACK_ROWS)) == Some(0));
+        let moved: Vec<Json> = lanes(sent).iter().map(|lane| rerowed(lane, &|row| row + 1)).chain(on_midi).collect();
+        if !moved.is_empty() && path::place(sent, &[String::from(key)], Json::Array(moved)).is_err() {
+            return false;
+        }
+    }
+    path::place(sent, &[String::from("rack")], rows).is_ok()
 }
 
 pub(super) fn added(document: &Json, steps: &[String]) -> bool {

@@ -71,6 +71,7 @@ pub trait Host {
 
 const MOST_SPANS: usize = 64;
 const MOST_CHANGES: usize = 64;
+const MOST_HIDDEN: usize = 12;
 const FINE_PER_BEAT: f64 = 256.0;
 const MOST_FINE: f64 = 65536.0;
 const SAMPLES: usize = 32;
@@ -195,24 +196,9 @@ fn read(host: &mut dyn Host, args: &Json) -> Result<(String, Option<String>), St
     let beside = (!steps.is_empty()).then(|| format!("revision {revision}"));
     let at = path::joined(&steps);
     if path::locate(&document, &steps).is_some() {
-        let mut found = taken(document, &steps);
-        if outline || !notes {
-            path::fold(&mut found, &at, None, !notes, outline);
-        }
-        let written = found.write();
-        if outline || notes || written.len() <= MOST_REPLY_BYTES {
-            return Ok((written, beside));
-        }
-        path::fold(&mut found, &at, None, true, true);
-        let outlined = format!("{} bytes whole, past the {MOST_REPLY_BYTES} a reply holds; read a folded line's path for it whole", written.len());
-        return Ok(match (beside, &mut found) {
-            (Some(beside), _) => (found.write(), Some(format!("{beside}; outlined, {outlined}"))),
-            (None, Json::Object(fields)) => {
-                fields.insert(0, (String::from("outlined"), Json::String(outlined)));
-                (found.write(), None)
-            }
-            (None, _) => (found.write(), None),
-        });
+        let hidden = write::hidden_keys(&document, &steps);
+        let (text, beside) = whole(document, &steps, beside, outline, notes);
+        return Ok((text, marked(beside, &hidden)));
     }
     if past_list(&document, &steps) {
         return Err(path::missing(&document, &steps));
@@ -230,6 +216,37 @@ fn read(host: &mut dyn Host, args: &Json) -> Result<(String, Option<String>), St
         _ => fields.push(("about", Json::String(format!("not written; manual at {at} gives its shape")))),
     }
     Ok((object(fields).write(), None))
+}
+
+fn whole(document: Json, steps: &[String], beside: Option<String>, outline: bool, notes: bool) -> (String, Option<String>) {
+    let at = path::joined(steps);
+    let mut found = taken(document, steps);
+    if outline || !notes {
+        path::fold(&mut found, &at, None, !notes, outline);
+    }
+    let written = found.write();
+    if outline || notes || written.len() <= MOST_REPLY_BYTES {
+        return (written, beside);
+    }
+    path::fold(&mut found, &at, None, true, true);
+    let outlined = format!("{} bytes whole, past the {MOST_REPLY_BYTES} a reply holds; read a folded line's path for it whole", written.len());
+    match (beside, &mut found) {
+        (Some(beside), _) => (found.write(), Some(format!("{beside}; outlined, {outlined}"))),
+        (None, Json::Object(fields)) => {
+            fields.insert(0, (String::from("outlined"), Json::String(outlined)));
+            (found.write(), None)
+        }
+        (None, _) => (found.write(), None),
+    }
+}
+
+fn marked(beside: Option<String>, hidden: &[String]) -> Option<String> {
+    if hidden.is_empty() {
+        return beside;
+    }
+    let more = if hidden.len() > MOST_HIDDEN { format!(" and {} more", hidden.len() - MOST_HIDDEN) } else { String::new() };
+    let line = format!("hidden by their rows' faces, so not heard as the rows stand: {}{more}", hidden[..hidden.len().min(MOST_HIDDEN)].join(", "));
+    Some(beside.map_or_else(|| line.clone(), |beside| format!("{beside}; {line}")))
 }
 
 fn past_list(document: &Json, steps: &[String]) -> bool {

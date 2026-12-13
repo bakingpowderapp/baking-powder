@@ -15,6 +15,9 @@ const MOST_PLAYED: usize = 8;
 const MOST_STRAYED: usize = 12;
 const STRAYED: &str = "Paths and track numbers read in the numbering earlier edits left:";
 const DISPLACED: &str = "Dropped, one curve or LFO per lane:";
+const UNHEARD: &str = "Kept, but not heard:";
+const MOST_HIDDEN: usize = 12;
+const MOST_SHOWN: usize = 3;
 const LABELS: [&str; 3] = ["name", "kind", "param"];
 const TRACK_KEYS: [&str; 2] = ["sourceTrack", "follows"];
 const VALUE: &str = "value";
@@ -501,6 +504,13 @@ pub(super) fn written(host: &mut dyn Host, args: &Json) -> Result<String, String
         let displaced: Vec<String> = aim::displaced(asked, &after).into_iter().map(|(at, why)| format!("{at}: {why}")).collect();
         let mut out = previewed(revision, elsewhere, &edits, &current, &after, &strayed);
         listed(&mut out, DISPLACED, &displaced);
+        let (racks, clips) = (Racks::of(&next, &held), Lists::clips(&next));
+        let mut arps = Vec::new();
+        for (edit, typed) in edits.iter().zip(&typed).filter(|(edit, _)| path::locate(asked, &edit.steps).is_some()) {
+            arped(edit, typed, &racks, &mut arps);
+        }
+        let written: Vec<Vec<String>> = edits.iter().zip(&typed).flat_map(|(edit, typed)| typed_leaves(edit, typed)).filter_map(|at| racks.landed(&at).and_then(|at| clips.landed(&at))).collect();
+        listed(&mut out, UNHEARD, &unheard_lines(&after, &path::changes(&current, &after), &arps, &written, &clips));
         return Ok(out);
     }
     let imports = imported(host, &mut next, stopped.as_mut(), &waves)?;
@@ -548,18 +558,7 @@ pub(super) fn written(host: &mut dyn Host, args: &Json) -> Result<String, String
             (Some(None), Some(_)) if landed.is_none() => lines.push(format!("{}: not a key here, so it does nothing", path::joined(&steps))),
             (guide, Some(meant)) => {
                 path::differences(meant, landed, guide.flatten(), &path::joined(&steps), &own, &mut lines);
-                let mut found = Vec::new();
-                path::arps(typed, &mut edit.steps.clone(), &mut found);
-                for at in found {
-                    let said = chose(typed, &edit.steps, &at);
-                    let Some(at) = racks.landed(&at) else {
-                        continue;
-                    };
-                    match arps.iter_mut().find(|(_, known)| *known == at) {
-                        Some(known) => known.0 |= said,
-                        None => arps.push((said, at)),
-                    }
-                }
+                arped(edit, typed, &racks, &mut arps);
             }
         }
     }
@@ -574,13 +573,8 @@ pub(super) fn written(host: &mut dyn Host, args: &Json) -> Result<String, String
     }
     let differing = lines.iter().enumerate().filter(|(index, line)| !lines[..*index].contains(line) && !explained(line)).map(|(_, line)| line.clone());
     let lines: Vec<String> = settles.iter().flat_map(|settle| settle.dropped.iter().cloned()).chain(edits.iter().flat_map(|edit| edit.kept.iter().cloned())).chain(racks.dropped(&next, sent, &displaced)).chain(clips.dropped(&next, sent, &racks)).chain(inner.dropped(&next, sent, &racks)).chain(differing).collect();
-    let arped: Vec<(&Vec<String>, String)> = arps.iter().filter(|(_, at)| path::reached(&changes, at)).filter_map(|(chose, at)| unheard(&kept, at, *chose).map(|line| (at, line))).collect();
     let written: Vec<Vec<String>> = edits.iter().zip(&typed).flat_map(|(edit, typed)| typed_leaves(edit, typed)).filter_map(|at| racks.landed(&at).and_then(|at| clips.landed(&at)).and_then(|at| inner.landed(&at))).collect();
-    let told: Vec<&Vec<String>> = arped.iter().map(|(at, _)| *at).collect();
-    let mut unheard: Vec<String> = arped.iter().map(|(_, line)| line.clone()).collect();
-    unheard.extend(silent(&kept, &changes, &clips));
-    unheard.extend(unplayed(&kept, &changes));
-    unheard.extend(hidden(&kept, &written, &changes, &told));
+    let unheard = unheard_lines(&kept, &changes, &arps, &written, &clips);
     let relanded: Vec<String> = settles.iter().filter_map(|settle| settle.relanded.clone()).chain(racks.relanded(&kept)).collect();
     let overlaps = overlapping(&kept, &changes);
     let played = if edits.iter().any(|edit| edit.arranged) { Vec::new() } else { played(host, &current, &kept, &changes) };
@@ -617,7 +611,7 @@ pub(super) fn written(host: &mut dyn Host, args: &Json) -> Result<String, String
     listed(&mut out, "Preset pitch:", &sounds.pitch);
     listed(&mut out, DISPLACED, &displaced.into_iter().map(|(at, why)| format!("{at}: {why}")).collect::<Vec<_>>());
     listed(&mut out, "Kept differently, so read it back:", &lines);
-    listed(&mut out, "Kept, but not heard:", &unheard);
+    listed(&mut out, UNHEARD, &unheard);
     listed(&mut out, "Kept, overlapping on one track:", &overlaps);
     Ok(out)
 }
@@ -1530,26 +1524,58 @@ fn leaves(json: &Json, at: &mut Vec<String>, out: &mut Vec<Vec<String>>) {
     }
 }
 
-fn hidden(kept: &Json, written: &[Vec<String>], changes: &[path::Change], told: &[&Vec<String>]) -> Vec<String> {
+fn arped(edit: &Edit, typed: &Json, racks: &Racks, arps: &mut Vec<(bool, Vec<String>)>) {
+    let mut found = Vec::new();
+    path::arps(typed, &mut edit.steps.clone(), &mut found);
+    for at in found {
+        let said = chose(typed, &edit.steps, &at);
+        let Some(at) = racks.landed(&at) else {
+            continue;
+        };
+        match arps.iter_mut().find(|(_, known)| *known == at) {
+            Some(known) => known.0 |= said,
+            None => arps.push((said, at)),
+        }
+    }
+}
+
+fn unheard_lines(kept: &Json, changes: &[path::Change], arps: &[(bool, Vec<String>)], written: &[Vec<String>], clips: &Lists) -> Vec<String> {
+    let arped: Vec<(&Vec<String>, String)> = arps.iter().filter(|(_, at)| path::reached(changes, at)).filter_map(|(chose, at)| unheard(kept, at, *chose).map(|line| (at, line))).collect();
+    let told: Vec<&Vec<String>> = arped.iter().map(|(at, _)| *at).collect();
+    let mut out: Vec<String> = arped.iter().map(|(_, line)| line.clone()).collect();
+    out.extend(silent(kept, changes, clips));
+    out.extend(unplayed(kept, changes));
+    out.extend(hidden(kept, written, &told));
+    out
+}
+
+fn row_of(at: &[String]) -> Option<usize> {
+    [3, 4].into_iter().find(|&end| end < at.len() && presets::host_of(&at[..end]).is_some())
+}
+
+fn hidden(kept: &Json, written: &[Vec<String>], told: &[&Vec<String>]) -> Vec<String> {
     let mut rows: Vec<(&[String], Option<Row>)> = Vec::new();
     let mut out = Vec::new();
     for at in written {
-        let Some(end) = [3, 4].into_iter().find(|&end| end < at.len() && presets::host_of(&at[..end]).is_some()) else {
+        let Some(end) = row_of(at) else {
             continue;
         };
         let (owner, key) = at.split_at(end);
-        if !path::reached(changes, owner) || told.iter().any(|arp| at.starts_with(arp)) {
+        if told.iter().any(|arp| at.starts_with(arp)) {
             continue;
         }
+        let Some(entry) = path::locate(kept, owner) else {
+            continue;
+        };
         let row = match rows.iter().find(|(known, _)| *known == owner) {
             Some((_, row)) => *row,
             None => {
-                let row = path::locate(kept, owner).and_then(Row::from_json);
+                let row = Row::from_json(entry);
                 rows.push((owner, row));
                 row
             }
         };
-        let Some(shows) = row.and_then(|row| row.unheard(&aim::dotted(key))) else {
+        let Some(shows) = row.and_then(|row| shown_by(entry, row, key)) else {
             continue;
         };
         let owner = path::joined(owner);
@@ -1563,7 +1589,53 @@ fn hidden(kept: &Json, written: &[Vec<String>], changes: &[path::Change], told: 
             out.push(line);
         }
     }
+    if out.len() > MOST_HIDDEN {
+        let more = out.len() - MOST_HIDDEN;
+        out.truncate(MOST_HIDDEN);
+        out.push(format!("and {} their rows' faces hide", counted(more, "more key")));
+    }
     out
+}
+
+fn shown_by(entry: &Json, row: Row, key: &[String]) -> Option<Vec<(String, Json)>> {
+    let dotted = aim::dotted(key);
+    let mut shows = row.unheard(&dotted)?;
+    if let [bands, band, ..] = key
+        && bands == BANDS
+        && let Ok(band) = band.parse::<usize>()
+        && row.band_count().is_some_and(|count| count <= band)
+    {
+        let count = Json::Number((band + 1) as f64);
+        let mut raised = entry.clone();
+        if path::place(&mut raised, &[String::from("bandCount")], count.clone()).is_ok() && Row::from_json(&raised).is_some_and(|raised| raised.band_count().is_some_and(|count| count > band) && raised.unheard(&dotted).is_none()) {
+            shows.insert(0, (String::from("bandCount"), count));
+            shows.truncate(MOST_SHOWN);
+        }
+    }
+    Some(shows)
+}
+
+pub(super) fn hidden_keys(document: &Json, steps: &[String]) -> Vec<String> {
+    let mut keys = Vec::new();
+    let owners = document.get("tracks").and_then(Json::as_array).map_or(0, <[Json]>::len);
+    let owners = (0..owners).map(|track| vec![String::from("tracks"), track.to_string()]).chain((0..SEND_COUNT).map(|send| vec![String::from("returns"), send.to_string()])).chain(std::iter::once(vec![String::from("master")]));
+    for owner in owners {
+        let rack = [&owner[..], &[String::from(RACK)]].concat();
+        for (index, entry) in path::locate(document, &rack).and_then(Json::as_array).unwrap_or(&[]).iter().enumerate() {
+            let at = [&rack[..], &[index.to_string()]].concat();
+            if !(at.starts_with(steps) || steps.starts_with(&at)) {
+                continue;
+            }
+            let Some(row) = Row::from_json(entry) else {
+                continue;
+            };
+            let mut found = Vec::new();
+            leaves(entry, &mut at.clone(), &mut found);
+            let hides = |leaf: &Vec<String>| leaf.starts_with(steps) && row.unheard(&aim::dotted(&leaf[at.len()..])).is_some();
+            keys.extend(found.iter().filter(|leaf| hides(leaf)).map(|leaf| path::joined(leaf)));
+        }
+    }
+    keys
 }
 
 fn slashed(dotted: &str) -> String {

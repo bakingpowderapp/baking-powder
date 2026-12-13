@@ -7,7 +7,7 @@ const LEAD_BLOCKS: usize = 4;
 
 fn joining<'a>(notes: &'a [SongNote], note: &SongNote) -> Option<&'a SongNote> {
     let from = notes.partition_point(|other| other.start < note.end - JOIN_EPSILON);
-    notes[from..].iter().take_while(|other| other.start <= note.end + JOIN_EPSILON).find(|other| other.articulation.join != Join::Play)
+    notes[from..].iter().take_while(|other| other.start <= note.end + JOIN_EPSILON).find(|other| other.start > note.start && other.articulation.join != Join::Play)
 }
 
 fn ends_at(notes: &[SongNote], note: &SongNote) -> f64 {

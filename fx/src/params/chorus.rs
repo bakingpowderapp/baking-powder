@@ -1,29 +1,45 @@
 use super::*;
 use super::bands::{BandLevels, Bands, stage};
 
-choice!(pub ChorusMode { Standard = "Standard" / "standard", Ensemble = "Ensemble" / "ensemble", Classic = "Classic" / "classic" });
+choice!(pub ChorusMode { Standard = "Standard" / "standard", Ensemble = "Ensemble" / "ensemble", Classic = "Classic" / "classic", Vintage = "Vintage" / "vintage", Spatial = "Spatial" / "spatial" });
 
 choice!(pub ChorusShape { Triangle = "Triangle" / "triangle", Sine = "Sine" / "sine" });
 
-params!(LowCut {
-    flag on = false, "on";
-    number hz = 80.0, "cutoffHz", Filter::MIN_HZ..=Filter::MAX_HZ;
-    number q = Filter::FLAT_Q, "q", Filter::MIN_Q..=Filter::MAX_Q;
-});
-
-params!(HighCut {
-    number hz = 16_000.0, "cutoffHz", Filter::MIN_HZ..=Filter::MAX_HZ;
-});
-
-impl LowCut {
-    pub fn filter(&self) -> Filter {
-        Filter { on: self.on, pass: Pass::High, hz: self.hz, resonant: true, q: self.q, ..Filter::DEFAULT }
+impl ChorusMode {
+    pub fn reaches_far(self) -> bool {
+        !matches!(self, ChorusMode::Ensemble | ChorusMode::Spatial)
     }
 }
 
-impl HighCut {
+params!(WetFilter {
+    flag on = false, "on";
+    choice pass: Pass = Pass::High, "type";
+    choice slope: Slope = Slope::Twelve, "slopeDb";
+    number hz = 80.0, "cutoffHz", Filter::MIN_HZ..=Filter::MAX_HZ;
+    flag resonant = true, "resonant";
+    number q = Filter::FLAT_Q, "q", Filter::MIN_Q..=Filter::MAX_Q;
+});
+
+params!(LineFilter {
+    flag on = true, "on";
+    choice pass: Pass = Pass::Low, "type";
+    choice slope: Slope = Slope::Six, "slopeDb";
+    number hz = 16_000.0, "cutoffHz", Filter::MIN_HZ..=Filter::MAX_HZ;
+});
+
+impl WetFilter {
+    pub fn resonates(&self) -> bool {
+        self.pass != Pass::Band && self.slope == Slope::Twelve
+    }
+
     pub fn filter(&self) -> Filter {
-        Filter { on: true, slope: Slope::Six, hz: self.hz, ..Filter::DEFAULT }
+        Filter { on: self.on, pass: self.pass, slope: self.slope, hz: self.hz, resonant: self.resonant && self.resonates(), q: self.q }
+    }
+}
+
+impl LineFilter {
+    pub fn filter(&self) -> Filter {
+        Filter { on: self.on, pass: self.pass, slope: self.slope, hz: self.hz, ..Filter::DEFAULT }
     }
 }
 
@@ -47,8 +63,8 @@ params!(ChorusStage {
     number fast_floor_hz = 6.0, "fastFloorHz", 0.0..=ChorusStage::MAX_FAST_FLOOR_HZ;
     number spacing_ms = 3.0, "spacingMs", 0.0..=ChorusStage::MAX_SPACING_MS;
     number feedback = 0.0, "feedback", 0.0..=1.0;
-    nested filter1: LowCut = LowCut::DEFAULT, "filter1";
-    nested filter2: HighCut = HighCut::DEFAULT, "filter2";
+    nested filter1: WetFilter = WetFilter::DEFAULT, "filter1";
+    nested filter2: LineFilter = LineFilter::DEFAULT, "filter2";
     number width = 1.0, "width", 0.0..=1.5;
     number level = 0.85, "level", 0.0..=ChorusStage::MAX_LEVEL;
     number trim_db = 0.0, "trimDb", -24.0..=24.0;
@@ -74,7 +90,7 @@ impl ChorusStage {
     }
 
     pub fn far_tap(&self) -> bool {
-        self.mode != ChorusMode::Ensemble && self.far_center_ms > 0.0
+        self.mode.reaches_far() && self.far_center_ms > 0.0
     }
 
     pub fn paired(&self) -> bool {
@@ -88,15 +104,19 @@ impl ChorusStage {
 
 fn describe(key: &str) -> Option<&'static str> {
     Some(match key {
-        "filter1.on" => "filter on",
-        "filter1.cutoffHz" => "cutoff; a 12 dB high-pass on the wet",
-        "filter1.q" => "resonance; 0.71 is flat",
-        "filter2.cutoffHz" => "cutoff; a 6 dB low-pass on the wet and feedback",
-        "mode" => "chorus mode: standard sweeps one tap, classic sweeps it on a log curve, ensemble sweeps three taps spacingMs apart",
+        "filter1.on" | "filter2.on" => "filter on",
+        "filter1.type" => "low-pass, high-pass or band-pass",
+        "filter2.type" => "low-pass, high-pass or band-pass, never resonant; band-pass at q 0.71",
+        "filter1.slopeDb" | "filter2.slopeDb" => "slope in dB per octave",
+        "filter1.cutoffHz" => "cutoff; filters the wet",
+        "filter1.resonant" => "resonant cut shaped by q; needs slopeDb 12",
+        "filter1.q" => "resonance, or band width; 0.71 is flat",
+        "filter2.cutoffHz" => "cutoff; filters the wet and feedback",
+        "mode" => "chorus mode: standard sweeps one tap, classic sweeps it on a log curve, ensemble sweeps three taps spacingMs apart, vintage sweeps one through a bucket-brigade compander and a 6.6 kHz low-pass, spatial sweeps a 10 ms tap in opposite phase on each side into the sides only, high-passed at 80 Hz, without feedback",
         "shape" => "LFO shape",
         "depth" => "delay modulation depth",
-        "centerMs" => "modulation centre delay",
-        "farCenterMs" => "second tap delay on the same LFO; 0 is off, unused in ensemble",
+        "centerMs" => "modulation centre delay; spatial holds 10 ms",
+        "farCenterMs" => "second tap delay on the same LFO; 0 is off, unused in ensemble and spatial",
         "farPhase" => "far tap phase relative to the first",
         "pairLevel" => "level of each tap when two play, with dual or a far tap",
         "dualRatio" => "dual's second tap delay as a multiple of centerMs",
@@ -105,16 +125,16 @@ fn describe(key: &str) -> Option<&'static str> {
         "fastRatio" => "ensemble only: fast sine rate as a multiple of rateHz",
         "fastFloorHz" => "ensemble only: lowest fast sine rate",
         "spacingMs" => "ensemble only: delay between its three taps",
-        "feedback" => "wet feedback",
+        "feedback" => "wet feedback; none in spatial",
         "level" => "level of the swept copies in the wet",
         "trimDb" => "gain after the chorus mix",
         "crossfade" => "equal-power dry/wet crossfade",
-        "dual" => "second tap at dualRatio times centerMs; a far tap takes its place outside ensemble",
+        "dual" => "second tap at dualRatio times the centre delay; a far tap takes its place in standard, classic and vintage",
         _ => return None,
     })
 }
 
-stage!(ChorusStage, "chorus", |_| false, describe);
+stage!(ChorusStage, "chorus", |stage| stage.mode == ChorusMode::Vintage, describe);
 
 pub type Chorus = Bands<ChorusStage>;
 
@@ -134,9 +154,9 @@ impl Filtered for Chorus {
     fn set_filter(&mut self, unit: usize, filter: Filter) {
         let stage = &mut self.bands[unit / ChorusStage::FILTERS % SPLIT_BANDS].stage;
         if unit.is_multiple_of(ChorusStage::FILTERS) {
-            stage.filter1 = LowCut { on: filter.on, hz: filter.hz, q: filter.q };
+            stage.filter1 = WetFilter { on: filter.on, pass: filter.pass, slope: filter.slope, hz: filter.hz, q: filter.q, ..stage.filter1 };
         } else {
-            stage.filter2 = HighCut { hz: filter.hz };
+            stage.filter2 = LineFilter { on: filter.on, pass: filter.pass, slope: filter.slope, hz: filter.hz };
         }
     }
 }
@@ -168,14 +188,14 @@ macro_rules! chorus_band {
     };
 }
 
-bank!(pub ChorusFilters: Chorus { low_cut, low_q, high_cut });
+bank!(pub ChorusFilters: Chorus { first_freq, first_q, second_freq });
 
 macro_rules! chorus_filters {
     ($n:expr, $first:literal, $second:literal) => {
         ChorusFilters {
-            low_cut: Param::new($first, "FREQ", field!(bands[$n].stage.filter1.hz), log(Filter::MIN_HZ, Filter::MAX_HZ)),
-            low_q: Param::new($first, "Q", field!(bands[$n].stage.filter1.q), log(Filter::MIN_Q, Filter::MAX_Q)),
-            high_cut: Param::new($second, "FREQ", field!(bands[$n].stage.filter2.hz), log(Filter::MIN_HZ, Filter::MAX_HZ)),
+            first_freq: Param::new($first, "FREQ", field!(bands[$n].stage.filter1.hz), log(Filter::MIN_HZ, Filter::MAX_HZ)),
+            first_q: Param::new($first, "Q", field!(bands[$n].stage.filter1.q), log(Filter::MIN_Q, Filter::MAX_Q)),
+            second_freq: Param::new($second, "FREQ", field!(bands[$n].stage.filter2.hz), log(Filter::MIN_HZ, Filter::MAX_HZ)),
         }
     };
 }

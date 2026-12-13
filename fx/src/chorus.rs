@@ -1,9 +1,12 @@
 use sdk::dsp::filter::{Coeffs, Path, State, Tuned};
+use sdk::dsp::svf::Svf;
 use crate::lfo_shape::{Join, begun, seconds, turns};
 use crate::Clock;
 use crate::bands::{Engine, GLIDE_SECONDS, Multiband, widened};
-use sdk::dsp::{Mix, Ring, db_to_gain, finite, sanitize, sine, smoothing, triangle};
+use sdk::dsp::{Mix, Ring, db_to_gain, finite, lp_coeff, one_pole_lp, sanitize, sine, smoothing, triangle};
 use crate::params::{self, ChorusMode, ChorusShape};
+use std::convert::identity;
+use std::f64::consts::{PI, SQRT_2};
 
 const RING_SECONDS: f64 = 0.075;
 const RING_PAD: usize = 8;
@@ -11,6 +14,12 @@ const RING_MIN: usize = 256;
 const MIN_READ_DELAY_SAMPLES: f64 = 1.5;
 const DC_TICKLE: f32 = 1e-15;
 const MODE_GAIN_SECONDS: f64 = 0.005;
+const NYQUIST_GUARD: f64 = 0.45;
+const RECON_HZ: f64 = 6600.0;
+const BBD_COMPRESS_EPS: f32 = 1e-20;
+const SPATIAL_CENTER_MS: f64 = 10.0;
+const SPATIAL_MIN_READ_MS: f64 = 5.0;
+const SPATIAL_HP_HZ: f64 = 80.0;
 const FILTERS: usize = params::ChorusStage::FILTERS;
 const WET_CUT: usize = 0;
 const LINE_CUT: usize = 1;
@@ -21,15 +30,17 @@ const FAR_FLOOR: f64 = 0.5 * f64::EPSILON;
 impl ChorusMode {
     fn feedback_max(self) -> f32 {
         match self {
-            ChorusMode::Standard | ChorusMode::Classic => 0.30,
+            ChorusMode::Standard | ChorusMode::Vintage | ChorusMode::Classic => 0.30,
             ChorusMode::Ensemble => 0.15,
+            ChorusMode::Spatial => 0.0,
         }
     }
 
     fn excursion_ms(self) -> f64 {
         match self {
             ChorusMode::Ensemble => 6.0,
-            ChorusMode::Standard | ChorusMode::Classic => 5.0,
+            ChorusMode::Spatial => 2.5,
+            ChorusMode::Standard | ChorusMode::Vintage | ChorusMode::Classic => 5.0,
         }
     }
 }
@@ -55,6 +66,14 @@ fn fast_rate(params: &params::ChorusStage, rate: f64) -> f64 {
     (rate * params.fast_ratio).max(params.fast_floor_hz)
 }
 
+fn bbd_compress(x: f32) -> f32 {
+    (x.abs() + BBD_COMPRESS_EPS).sqrt().copysign(x)
+}
+
+fn bbd_expand(y: f32) -> f32 {
+    y * y.abs()
+}
+
 #[derive(Clone, Copy)]
 struct Reach {
     excursion: f64,
@@ -62,6 +81,7 @@ struct Reach {
     shape: ChorusShape,
     pair: f32,
     ratio: f64,
+    heard: fn(f32) -> f32,
 }
 
 impl Reach {
@@ -143,17 +163,21 @@ impl Knobs {
 struct Channel {
     ring: Ring,
     ap: [f32; 2 * TAPS],
+    lows: f32,
+    recon: Svf,
     cuts: [State; FILTERS],
 }
 
 impl Channel {
     fn new(samples: usize) -> Channel {
-        Channel { ring: Ring::new(samples), ap: [0.0; 2 * TAPS], cuts: [State::default(); FILTERS] }
+        Channel { ring: Ring::new(samples), ap: [0.0; 2 * TAPS], lows: 0.0, recon: Svf::default(), cuts: [State::default(); FILTERS] }
     }
 
     fn clear(&mut self) {
         self.ring.clear();
         self.ap = [0.0; 2 * TAPS];
+        self.lows = 0.0;
+        self.recon.reset();
         self.cuts = [State::default(); FILTERS];
     }
 
@@ -167,15 +191,19 @@ impl Channel {
         y
     }
 
+    fn hear(&mut self, tap: usize, delay: f64, reach: &Reach) -> f32 {
+        (reach.heard)(self.read(tap, delay))
+    }
+
     fn read_two(&mut self, tap: usize, center: f64, far: f64, reach: &Reach, (near_phase, far_phase): (f64, f64)) -> f32 {
-        let near = self.read(tap, center + reach.swing(near_phase));
-        let far = self.read(tap + TAPS, (far + reach.swing(far_phase)).min(reach.longest));
+        let near = self.hear(tap, center + reach.swing(near_phase), reach);
+        let far = self.hear(tap + TAPS, (far + reach.swing(far_phase)).min(reach.longest), reach);
         reach.pair * (near + far)
     }
 
     fn read_dual(&mut self, tap: usize, center: f64, reach: &Reach, lower: f64, upper: f64) -> f32 {
-        let near = self.read(tap, center + reach.excursion * reach.shape.at(lower));
-        let far = self.read(tap + TAPS, (reach.ratio * center + reach.excursion * reach.shape.at(upper)).min(reach.longest));
+        let near = self.hear(tap, center + reach.excursion * reach.shape.at(lower), reach);
+        let far = self.hear(tap + TAPS, (reach.ratio * center + reach.excursion * reach.shape.at(upper)).min(reach.longest), reach);
         reach.pair * (near + far)
     }
 
@@ -183,9 +211,19 @@ impl Channel {
         self.read(tap, (center * swing.exp()).min(longest))
     }
 
-    fn write(&mut self, x: f32, path: Path, coeffs: &Coeffs, tickle: f32) {
+    fn write(&mut self, x: f32, path: Path, coeffs: &Coeffs, bbd: bool, tickle: f32) {
         let toned = finite(self.cuts[LINE_CUT].tick(finite(x), path, coeffs));
-        self.ring.push(toned + tickle);
+        let stored = if bbd { bbd_compress(toned) } else { toned };
+        self.ring.push(stored + tickle);
+    }
+
+    fn reconstruct(&mut self, x: f32, g: f64) -> f32 {
+        self.recon.tick(f64::from(x), g, SQRT_2).lp as f32
+    }
+
+    fn high_passed(&mut self, x: f32, coeff: f32) -> f32 {
+        self.lows = one_pole_lp(x, coeff, self.lows);
+        x - self.lows
     }
 
     fn cut_wet(&mut self, x: f32, path: Path, coeffs: &Coeffs) -> f32 {
@@ -197,6 +235,7 @@ pub type Chorus = Multiband<ChorusEngine>;
 
 pub struct ChorusEngine {
     sample_rate: f64,
+    recon_g: f64,
     l: Channel,
     r: Channel,
     mode: Option<ChorusMode>,
@@ -217,6 +256,7 @@ impl Engine for ChorusEngine {
         let ring = ((RING_SECONDS * sample_rate).ceil() as usize + RING_PAD).max(RING_MIN);
         ChorusEngine {
             sample_rate,
+            recon_g: (PI * RECON_HZ.min(sample_rate * NYQUIST_GUARD) / sample_rate).tan(),
             l: Channel::new(ring),
             r: Channel::new(ring),
             mode: None,
@@ -279,6 +319,7 @@ impl Engine for ChorusEngine {
         self.joining = false;
         let mut mode_gain = self.mode_gain;
         let mut tickle = self.tickle;
+        let recon_g = self.recon_g;
         let (cl, cr) = (&mut self.l, &mut self.r);
 
         let spread = params.spread;
@@ -289,6 +330,11 @@ impl Engine for ChorusEngine {
         let mode_gain_coeff = smoothing(MODE_GAIN_SECONDS, sr) as f32;
         let max_excursion = samples(mode.excursion_ms(), sr);
         let longest = RING_SECONDS * sr;
+        let bbd = mode == ChorusMode::Vintage;
+        let heard: fn(f32) -> f32 = if bbd { bbd_expand } else { identity };
+        let spatial_center = samples(SPATIAL_CENTER_MS, sr);
+        let spatial_coeff = lp_coeff(SPATIAL_HP_HZ, sr);
+        let min_read = if mode == ChorusMode::Spatial { samples(SPATIAL_MIN_READ_MS, sr) } else { MIN_READ_DELAY_SAMPLES };
 
         for i in 0..n {
             tickle = -tickle;
@@ -296,10 +342,11 @@ impl Engine for ChorusEngine {
             mode_gain += mode_gain_coeff * (1.0 - mode_gain);
 
             let tap_below = if mode == ChorusMode::Ensemble { knobs.spacing } else { 0.0 };
-            let nearest = knobs.center - tap_below;
-            let available = (nearest - MIN_READ_DELAY_SAMPLES).max(0.0);
+            let center = if mode == ChorusMode::Spatial { spatial_center } else { knobs.center };
+            let nearest = center - tap_below;
+            let available = (nearest - min_read).max(0.0);
             let excursion = (f64::from(knobs.depth) * max_excursion).min(available);
-            let reach = Reach { excursion, longest, shape, pair: knobs.pair, ratio: knobs.ratio };
+            let reach = Reach { excursion, longest, shape, pair: knobs.pair, ratio: knobs.ratio, heard };
 
             let (slow_l, fast_l) = (self.joins[0].swept(phase_slow), self.joins[1].swept(phase_fast));
             let slow_r = frac(slow_l + 0.5 * spread);
@@ -308,7 +355,7 @@ impl Engine for ChorusEngine {
             phase_fast = frac(phase_fast + fast_rate(params, knobs.rate) / sr);
 
             let (mut wet_l, mut wet_r, fb_l, fb_r) = match mode {
-                ChorusMode::Standard | ChorusMode::Classic => {
+                ChorusMode::Standard | ChorusMode::Vintage | ChorusMode::Classic => {
                     let (t_l, t_r) = if knobs.far > 0.0 {
                         (cl.read_two(0, knobs.center, knobs.far, &reach, (slow_l, slow_l + far_phase)), cr.read_two(0, knobs.center, knobs.far, &reach, (slow_r, slow_r + far_phase)))
                     } else if dual {
@@ -317,9 +364,9 @@ impl Engine for ChorusEngine {
                         let swing = |phase: f64| CLASSIC_LOG_SWING * f64::from(knobs.depth) * shape.at(phase);
                         (cl.read_log(0, knobs.center, swing(slow_l), longest), cr.read_log(0, knobs.center, swing(slow_r), longest))
                     } else {
-                        (cl.read(0, knobs.center + reach.swing(slow_l)), cr.read(0, knobs.center + reach.swing(slow_r)))
+                        (cl.hear(0, knobs.center + reach.swing(slow_l), &reach), cr.hear(0, knobs.center + reach.swing(slow_r), &reach))
                     };
-                    (t_l, t_r, t_l, t_r)
+                    if bbd { (cl.reconstruct(t_l, recon_g), cr.reconstruct(t_r, recon_g), t_l, t_r) } else { (t_l, t_r, t_l, t_r) }
                 }
                 ChorusMode::Ensemble => {
                     let (mut sum_l, mut sum_r) = (0.0, 0.0);
@@ -340,12 +387,22 @@ impl Engine for ChorusEngine {
                     }
                     (sum_l * (1.0 / 3.0), sum_r * (1.0 / 3.0), first_l, first_r)
                 }
+                ChorusMode::Spatial => {
+                    let (t_l, t_r) = if dual {
+                        dual_pair(cl, cr, 0, spatial_center, &reach, (slow_l + 0.5, slow_l), knobs.lag)
+                    } else {
+                        let swing = reach.swing(slow_l);
+                        (cl.read(0, spatial_center - swing), cr.read(0, spatial_center + swing))
+                    };
+                    let (h_l, h_r) = (cl.high_passed(t_l, spatial_coeff), cr.high_passed(t_r, spatial_coeff));
+                    (0.5 * (h_l - h_r), 0.5 * (h_r - h_l), 0.0, 0.0)
+                }
             };
 
             let (x_l, x_r) = (l[i], r[i]);
             let fb_gain = knobs.feedback * mode_gain;
-            cl.write(x_l + fb_gain * fb_l, paths[LINE_CUT], &knobs.filters[LINE_CUT], tickle);
-            cr.write(x_r + fb_gain * fb_r, paths[LINE_CUT], &knobs.filters[LINE_CUT], -tickle);
+            cl.write(x_l + fb_gain * fb_l, paths[LINE_CUT], &knobs.filters[LINE_CUT], bbd, tickle);
+            cr.write(x_r + fb_gain * fb_r, paths[LINE_CUT], &knobs.filters[LINE_CUT], bbd, -tickle);
 
             let wet_gain = mode_gain * knobs.level;
             wet_l = cl.cut_wet(wet_l * wet_gain, paths[WET_CUT], &knobs.filters[WET_CUT]);

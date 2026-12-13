@@ -1113,15 +1113,33 @@ impl Runner {
                 Cue::On { .. } => {}
             }
         }
-        offs[..offs_len].sort_unstable_by_key(|index| due[*index].midi());
-        ons[..ons_len].sort_unstable_by_key(|index| due[*index].midi());
+        let pitch = |index: &usize| due[*index].midi();
+        let (offs, ons) = (&mut offs[..offs_len], &mut ons[..ons_len]);
+        offs.sort_unstable_by_key(pitch);
+        ons.sort_unstable_by_key(pitch);
         let mut pairs = [(0usize, 0usize); CUES];
         let mut paired = 0;
-        for (&off, &on) in offs[..offs_len].iter().zip(&ons[..ons_len]) {
-            taken[off] = true;
-            taken[on] = true;
+        for &off in offs.iter() {
+            if let Some(&on) = ons.iter().find(|&&on| !taken[on] && pitch(&on) == pitch(&off)) {
+                taken[on] = true;
+                pairs[paired] = (off, on);
+                paired += 1;
+            }
+        }
+        let tied = ons.iter().fold(0, |tied, on| tied | key(pitch(on)));
+        let moving = offs.iter().filter(|&&off| tied & key(pitch(&off)) == 0);
+        let landing = ons.iter().filter(|&&on| !taken[on]);
+        for (&off, &on) in moving.zip(landing) {
             pairs[paired] = (off, on);
             paired += 1;
+        }
+        let mut handed = 0;
+        for &(off, on) in &pairs[..paired] {
+            taken[on] = true;
+            handed |= key(pitch(&off));
+        }
+        for &off in offs.iter() {
+            taken[off] |= handed & key(pitch(&off)) != 0;
         }
         (pairs, paired)
     }

@@ -51,6 +51,7 @@ pub trait Sink {
     fn note_on(&mut self, midi: u8, velocity: u8);
     fn note_off(&mut self, midi: u8);
     fn strike(&mut self, midi: u8, velocity: u8, articulation: Articulation);
+    fn restrike(&mut self, midi: u8, velocity: u8, articulation: Articulation);
     fn legato(&mut self, from: u8, to: u8, velocity: u8, articulation: Articulation);
     fn at(&mut self, _: i64) {}
 }

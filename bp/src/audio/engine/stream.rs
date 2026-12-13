@@ -13,6 +13,7 @@ enum Event {
     On { midi: u8, velocity: u8 },
     Off { midi: u8 },
     Strike { midi: u8, velocity: u8, articulation: Articulation },
+    Restrike { midi: u8, velocity: u8, articulation: Articulation },
     Legato { from: u8, to: u8, velocity: u8, articulation: Articulation },
 }
 
@@ -20,10 +21,11 @@ impl Event {
     fn play(self, sink: &mut impl Sink, deaf: bool) {
         match self {
             Event::On { .. } | Event::Strike { .. } if deaf => {}
-            Event::Legato { from, .. } if deaf => sink.note_off(from),
+            Event::Legato { from: midi, .. } | Event::Restrike { midi, .. } if deaf => sink.note_off(midi),
             Event::On { midi, velocity } => sink.note_on(midi, velocity),
             Event::Off { midi } => sink.note_off(midi),
             Event::Strike { midi, velocity, articulation } => sink.strike(midi, velocity, articulation),
+            Event::Restrike { midi, velocity, articulation } => sink.restrike(midi, velocity, articulation),
             Event::Legato { from, to, velocity, articulation } => sink.legato(from, to, velocity, articulation),
         }
     }
@@ -34,6 +36,7 @@ impl Event {
             Event::On { midi, velocity } => runner.feed_on(midi, scaled(velocity), Articulation::PLAIN, at, sink),
             Event::Off { midi } => runner.feed_off(midi, at, sink),
             Event::Strike { midi, velocity, articulation } => runner.feed_on(midi, scaled(velocity), articulation, at, sink),
+            Event::Restrike { midi, velocity, articulation } => runner.feed_restrike(midi, scaled(velocity), articulation, at, sink),
             Event::Legato { from, to, velocity, articulation } => {
                 runner.feed_off(from, at, sink);
                 runner.feed_on(to, scaled(velocity), articulation, at, sink);
@@ -102,6 +105,11 @@ impl Onsets {
                     self.note(at, self.heard == 0);
                     self.heard |= note(midi);
                 }
+                Event::Restrike { midi, .. } => {
+                    self.heard &= !note(midi);
+                    self.note(at, self.heard == 0);
+                    self.heard |= note(midi);
+                }
                 Event::Off { midi } => self.heard &= !note(midi),
                 Event::Legato { from, to, .. } => self.heard = (self.heard & !note(from)) | note(to),
             }
@@ -156,7 +164,7 @@ impl Printer {
             let beat = line.beat_at(at);
             match event {
                 Event::On { midi, velocity } => self.start(midi, beat, velocity, Articulation::PLAIN),
-                Event::Strike { midi, velocity, articulation } => self.start(midi, beat, velocity, articulation),
+                Event::Strike { midi, velocity, articulation } | Event::Restrike { midi, velocity, articulation } => self.start(midi, beat, velocity, articulation),
                 Event::Off { midi } => self.end_all(midi, beat),
                 Event::Legato { from, to, velocity, articulation } => {
                     self.end(from, beat);
@@ -204,11 +212,11 @@ impl Stream {
         let spare = self.events.capacity() - self.events.len();
         let event = match event {
             _ if spare > KEYS => event,
-            Event::Off { midi } | Event::Legato { from: midi, .. } if self.sounding & note(midi) != 0 => Event::Off { midi },
+            Event::Off { midi } | Event::Restrike { midi, .. } | Event::Legato { from: midi, .. } if self.sounding & note(midi) != 0 => Event::Off { midi },
             _ => return,
         };
         match event {
-            Event::On { midi, .. } | Event::Strike { midi, .. } => self.sounding |= note(midi),
+            Event::On { midi, .. } | Event::Strike { midi, .. } | Event::Restrike { midi, .. } => self.sounding |= note(midi),
             Event::Off { midi } => self.sounding &= !note(midi),
             Event::Legato { from, to, .. } => self.sounding = (self.sounding & !note(from)) | note(to),
         }
@@ -269,7 +277,7 @@ impl Stream {
         let mut latest = [usize::MAX; KEYS];
         for (index, (_, event)) in self.events.iter().enumerate().skip(opened) {
             let (gone, struck) = match *event {
-                Event::On { midi, .. } | Event::Strike { midi, .. } => (None, Some(midi)),
+                Event::On { midi, .. } | Event::Strike { midi, .. } | Event::Restrike { midi, .. } => (None, Some(midi)),
                 Event::Off { midi } => (Some(midi), None),
                 Event::Legato { from, to, .. } => (Some(from), Some(to)),
             };
@@ -284,7 +292,7 @@ impl Stream {
             let (at, event) = self.events[index];
             let held = match event {
                 Event::On { midi, .. } => Some((midi, event)),
-                Event::Strike { midi, velocity, articulation } => Some((midi, Event::Strike { midi, velocity, articulation: Articulation { join: Join::Play, ..articulation } })),
+                Event::Strike { midi, velocity, articulation } | Event::Restrike { midi, velocity, articulation } => Some((midi, Event::Strike { midi, velocity, articulation: Articulation { join: Join::Play, ..articulation } })),
                 Event::Legato { to, velocity, articulation, .. } => Some((to, Event::Strike { midi: to, velocity, articulation: Articulation { join: Join::Play, ..articulation } })),
                 Event::Off { .. } => None,
             };
@@ -334,7 +342,7 @@ impl Stream {
         for &(_, event) in self.events[primed..].iter().take_while(|(at, _)| *at == now) {
             let (midi, lets_go) = match event {
                 Event::Off { midi } => (midi, true),
-                Event::On { midi, .. } | Event::Strike { midi, .. } | Event::Legato { from: midi, .. } => (midi, false),
+                Event::On { midi, .. } | Event::Strike { midi, .. } | Event::Restrike { midi, .. } | Event::Legato { from: midi, .. } => (midi, false),
             };
             if touched & note(midi) == 0 && lets_go {
                 released |= note(midi);
@@ -410,6 +418,10 @@ impl Sink for Stream {
 
     fn strike(&mut self, midi: u8, velocity: u8, articulation: Articulation) {
         self.push(Event::Strike { midi, velocity, articulation });
+    }
+
+    fn restrike(&mut self, midi: u8, velocity: u8, articulation: Articulation) {
+        self.push(Event::Restrike { midi, velocity, articulation });
     }
 
     fn legato(&mut self, from: u8, to: u8, velocity: u8, articulation: Articulation) {

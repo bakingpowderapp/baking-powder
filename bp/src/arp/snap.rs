@@ -56,6 +56,13 @@ fn slot(midi: u8) -> usize {
     usize::from(midi.min(TOP))
 }
 
+fn let_go_and_strike(sink: &mut impl Sink, lifted: Option<u8>, out: u8, again: bool, velocity: u8, articulation: Articulation) {
+    for midi in lifted.into_iter().chain(again.then_some(out)) {
+        sink.note_off(midi);
+    }
+    sink.strike(out, velocity, articulation);
+}
+
 pub(super) struct Snapper {
     snap: Option<Snap>,
     sent: [u8; PITCHES],
@@ -167,18 +174,23 @@ impl Snapper {
         }
     }
 
+    pub(super) fn restrike(&mut self, sink: &mut impl Sink, midi: u8, velocity: u8, articulation: Articulation) {
+        let lifted = self.lift(midi);
+        let (out, again) = self.hold(midi);
+        let articulation = self.rebased(articulation, midi, out);
+        match lifted {
+            Some(from) if from == out && !again => sink.restrike(out, velocity, articulation),
+            _ => let_go_and_strike(sink, lifted, out, again, velocity, articulation),
+        }
+    }
+
     pub(super) fn legato(&mut self, sink: &mut impl Sink, from: u8, to: u8, velocity: u8, articulation: Articulation) {
         let lifted = self.lift(from);
         let (out, again) = self.hold(to);
         let articulation = self.rebased(articulation, to, out);
         match lifted {
             Some(from) if !again => sink.legato(from, out, velocity, articulation),
-            _ => {
-                for midi in lifted.into_iter().chain(again.then_some(out)) {
-                    sink.note_off(midi);
-                }
-                sink.strike(out, velocity, articulation);
-            }
+            _ => let_go_and_strike(sink, lifted, out, again, velocity, articulation),
         }
     }
 

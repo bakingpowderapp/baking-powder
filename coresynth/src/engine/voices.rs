@@ -284,7 +284,7 @@ impl Core {
         self.mono.stack.push(Held { midi, velocity, cents, modulation, transpose });
         self.mono.gated = true;
         let winner = self.mono_winner();
-        if was_gated && winner.midi == self.mono.target_midi && self.voices[0].sounding() {
+        if was_gated && winner.midi == self.mono.target_midi && self.voices[0].sounding() && !self.params.mono.retrigger {
             return;
         }
         let glide_on = self.params.mono.glide_ms > 0.0 && self.mono.has_reference;
@@ -580,6 +580,10 @@ impl Sink for Core {
     fn strike(&mut self, midi: u8, velocity: u8, articulation: Articulation) {
         self.struck = Some(articulation);
         Core::note_on(self, midi, velocity);
+    }
+
+    fn restrike(&mut self, midi: u8, velocity: u8, articulation: Articulation) {
+        Sink::strike(self, midi, velocity, articulation);
     }
 
     fn legato(&mut self, from: u8, to: u8, velocity: u8, articulation: Articulation) {

@@ -631,7 +631,7 @@ impl Transport {
 #[derive(Clone, Copy)]
 enum Cue {
     On { at: i64, midi: u8, velocity: u8, articulation: Articulation },
-    Off { at: i64, midi: u8 },
+    Off { at: i64, midi: u8, again: bool },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -739,7 +739,7 @@ impl Runner {
             pool_len: 0,
             pending: [(0, 0.0); PENDING],
             pending_len: 0,
-            cues: [Cue::Off { at: 0, midi: 0 }; CUES],
+            cues: [Cue::Off { at: 0, midi: 0, again: false }; CUES],
             cues_len: 0,
             step: 0,
             last: -1,
@@ -929,12 +929,23 @@ impl Runner {
             sink.note_off(midi);
         }
         let (stale, entered) = self.enter(midi);
+        if let Some(midi) = entered.filter(|entered| !self.arp.on && articulation.join == Join::Play && stale == Some(*entered)) {
+            self.restrike(midi, velocity, articulation, sink);
+            return;
+        }
         if let Some(stale) = stale {
             self.lift(stale, sink);
         }
         if let Some(midi) = entered {
             self.press(midi, velocity, articulation, sink, now);
         }
+    }
+
+    fn restrike(&mut self, midi: u8, velocity: u8, articulation: Articulation, sink: &mut impl Sink) {
+        self.unhold(midi);
+        self.hold(midi, velocity);
+        self.repool();
+        self.snapper.restrike(sink, midi, velocity, articulation);
     }
 
     fn press(&mut self, midi: u8, velocity: u8, articulation: Articulation, sink: &mut impl Sink, now: i64) {
@@ -981,12 +992,20 @@ impl Runner {
     }
 
     pub fn cue_off(&mut self, midi: u8, at: i64, sink: &mut impl Sink) {
-        self.cue(Cue::Off { at, midi }, sink);
+        self.cue(Cue::Off { at, midi, again: false }, sink);
     }
 
     pub fn feed_on(&mut self, midi: u8, velocity: u8, articulation: Articulation, at: i64, sink: &mut impl Sink) {
         if self.fed & key(midi) != 0 {
             self.cue_off(midi, at, sink);
+        }
+        self.fed |= key(midi);
+        self.cue_on(midi, velocity, articulation, at, sink);
+    }
+
+    pub fn feed_restrike(&mut self, midi: u8, velocity: u8, articulation: Articulation, at: i64, sink: &mut impl Sink) {
+        if self.fed & key(midi) != 0 {
+            self.cue(Cue::Off { at, midi, again: true }, sink);
         }
         self.fed |= key(midi);
         self.cue_on(midi, velocity, articulation, at, sink);
@@ -1030,7 +1049,7 @@ impl Runner {
     }
 
     fn play_due(&mut self, sink: &mut impl Sink, now: i64) {
-        let mut due = [Cue::Off { at: 0, midi: 0 }; CUES];
+        let mut due = [Cue::Off { at: 0, midi: 0, again: false }; CUES];
         let (mut due_len, mut kept, mut index) = (0, 0, 0);
         while index < self.cues_len {
             let cue = self.cues[index];
@@ -1127,6 +1146,11 @@ impl Runner {
                 fates[off] = Fate::Unheard;
             } else {
                 fates[off] = Fate::AfterStrikes;
+            }
+        }
+        for (fate, cue) in fates.iter_mut().zip(due) {
+            if *fate == Fate::Usual && !self.leaving && matches!(cue, Cue::Off { again: true, .. }) {
+                *fate = Fate::AfterStrikes;
             }
         }
         fates

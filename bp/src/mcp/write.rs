@@ -17,7 +17,6 @@ const STRAYED: &str = "Paths and track numbers read in the numbering earlier edi
 const DISPLACED: &str = "Dropped, one curve or LFO per lane:";
 const UNHEARD: &str = "Kept, but not heard:";
 const MOST_HIDDEN: usize = 12;
-const MOST_SHOWN: usize = 3;
 const LABELS: [&str; 3] = ["name", "kind", "param"];
 const TRACK_KEYS: [&str; 2] = ["sourceTrack", "follows"];
 const VALUE: &str = "value";
@@ -1599,20 +1598,18 @@ fn hidden(kept: &Json, written: &[Vec<String>], told: &[&Vec<String>]) -> Vec<St
 
 fn shown_by(entry: &Json, row: Row, key: &[String]) -> Option<Vec<(String, Json)>> {
     let dotted = aim::dotted(key);
-    let mut shows = row.unheard(&dotted)?;
-    if let [bands, band, ..] = key
-        && bands == BANDS
-        && let Ok(band) = band.parse::<usize>()
-        && row.band_count().is_some_and(|count| count <= band)
-    {
-        let count = Json::Number((band + 1) as f64);
-        let mut raised = entry.clone();
-        if path::place(&mut raised, &[String::from("bandCount")], count.clone()).is_ok() && Row::from_json(&raised).is_some_and(|raised| raised.band_count().is_some_and(|count| count > band) && raised.unheard(&dotted).is_none()) {
-            shows.insert(0, (String::from("bandCount"), count));
-            shows.truncate(MOST_SHOWN);
-        }
-    }
-    Some(shows)
+    let past = match key {
+        [bands, band, ..] if bands == BANDS => band.parse::<usize>().ok().filter(|band| row.band_count().is_some_and(|count| count <= *band)),
+        _ => None,
+    };
+    let Some(band) = past else {
+        return row.unheard(&dotted);
+    };
+    let count = Json::Number((band + 1) as f64);
+    let mut raised = entry.clone();
+    path::place(&mut raised, &[String::from("bandCount")], count.clone()).ok()?;
+    let raised = Row::from_json(&raised).filter(|raised| raised.band_count().is_some_and(|count| count > band))?;
+    Some(if raised.unheard(&dotted).is_none() { vec![(String::from("bandCount"), count)] } else { Vec::new() })
 }
 
 pub(super) fn hidden_keys(document: &Json, steps: &[String]) -> Vec<String> {
@@ -1631,7 +1628,7 @@ pub(super) fn hidden_keys(document: &Json, steps: &[String]) -> Vec<String> {
             };
             let mut found = Vec::new();
             leaves(entry, &mut at.clone(), &mut found);
-            let hides = |leaf: &Vec<String>| leaf.starts_with(steps) && row.unheard(&aim::dotted(&leaf[at.len()..])).is_some();
+            let hides = |leaf: &Vec<String>| leaf.starts_with(steps) && shown_by(entry, row, &leaf[at.len()..]).is_some();
             keys.extend(found.iter().filter(|leaf| hides(leaf)).map(|leaf| path::joined(leaf)));
         }
     }

@@ -25,6 +25,10 @@ fn aligned<const N: usize>(p: &Phaser) -> bool {
     beyond_band::<N>(p) || p.bands[N].stage.stage_spread <= 0.0
 }
 
+fn not_vintage<const N: usize>(p: &Phaser) -> bool {
+    beyond_band::<N>(p) || !p.bands[N].stage.vintage
+}
+
 fn single<const N: usize>(p: &Phaser) -> bool {
     beyond_band::<N>(p) || p.bands[N].stage.routing == Routing::Single
 }
@@ -42,15 +46,20 @@ macro_rules! band_view {
                 desc(unless(wide(value(Rise, 1, 7, "RATE", $phaser.rate, LfoHertz), 3), synced::<$n>), "LFO rate, up to 400 Hz"),
                 desc(unless(toggle(1, 10, "SYNC", $band, "SYNC", flag!(bands[$n].stage.sync)), beyond_band::<$n>), "Use tempo division instead of RATE"),
                 desc(unless(wide(value(Rise, 1, 11, "PHASE", $phaser.phase, Degrees), 2), beyond_band::<$n>), "LFO phase at playback start"),
+                desc(unless(pick(1, 13, 3, $band, "SHAPE", choose!(PhaserShape::ALL, bands[$n].stage.shape), PhaserShape::LABELS), beyond_band::<$n>), "LFO shape"),
                 title(2, 0, "STEREO"),
                 desc(unless(wide(value(Rise, 3, 0, "SPREAD", $phaser.spread, Spread), 3), beyond_band::<$n>), "Left/right LFO phase offset"),
+                desc(unless(wide(value(Rise, 3, 3, "WIDTH", $phaser.width, Percent), 3), beyond_band::<$n>), "Wet width"),
                 title(2, 7, "SWEEP"),
                 desc(unless(wide(value(Rise, 3, 7, "CENTER", $phaser.center, Hertz), 3), beyond_band::<$n>), "Sweep center frequency"),
                 desc(unless(wide(value(Rise, 3, 10, "DEPTH", $phaser.depth, Octaves), 3), beyond_band::<$n>), "Sweep depth, up to 24 octaves"),
+                desc(unless(wide(value(Centre, 3, 13, "RIGHT OFFSET", $phaser.right_offset, Octaves), 3), beyond_band::<$n>), "Right-channel frequency offset in octaves"),
                 title(4, 0, "FEEDBACK"),
                 desc(unless(wide(value(Centre, 5, 0, "AMOUNT", $phaser.feedback, SignedPercent), 2), beyond_band::<$n>), "Feedback, either polarity"),
-                desc(unless(wide(value(Rise, 5, 2, "LOW CUT", $phaser.low_cut, Hertz), 2), beyond_band::<$n>), "Low cut in the feedback"),
-                desc(unless(wide(value(Rise, 5, 4, "HIGH CUT", $phaser.high_cut, HertzOffAt20k), 2), beyond_band::<$n>), "High cut in the feedback; off at the top"),
+                desc(unless(wide(toggle(5, 2, "VINTAGE", $band, "VINTAGE", flag!(bands[$n].stage.vintage)), 2), beyond_band::<$n>), "Vintage feedback coloration"),
+                desc(unless(wide(value(Rise, 5, 4, "DRIVE", $phaser.drive, Times), 2), not_vintage::<$n>), "Vintage feedback saturation"),
+                desc(unless(wide(value(Rise, 5, 6, "LOW CUT", $phaser.low_cut, Hertz), 2), beyond_band::<$n>), "Low cut in the feedback"),
+                desc(unless(wide(value(Rise, 5, 8, "HIGH CUT", $phaser.high_cut, HertzOffAt20k), 2), beyond_band::<$n>), "High cut in the feedback; off at the top"),
                 title(4, 10, "SECOND PHASER"),
                 desc(unless(wide(value(Rise, 5, 10, "RATE RATIO", $phaser.rate_ratio, Times), 3), single::<$n>), "Second-phaser rate multiplier"),
                 desc(unless(wide(value(Centre, 5, 13, "STAGE OFFSET", $phaser.stage_offset, SignedInteger), 3), single::<$n>), "Second-phaser stage offset"),
@@ -70,12 +79,12 @@ macro_rules! band_view {
     };
 }
 
-static PHASER1: [Cell<Phaser>; 31] = band_view!(0, "PHASER 1", params::phaser::PHASER1);
+static PHASER1: [Cell<Phaser>; 36] = band_view!(0, "PHASER 1", params::phaser::PHASER1);
 
-static PHASER2: [Cell<Phaser>; 31] = band_view!(1, "PHASER 2", params::phaser::PHASER2);
+static PHASER2: [Cell<Phaser>; 36] = band_view!(1, "PHASER 2", params::phaser::PHASER2);
 
-static PHASER3: [Cell<Phaser>; 31] = band_view!(2, "PHASER 3", params::phaser::PHASER3);
+static PHASER3: [Cell<Phaser>; 36] = band_view!(2, "PHASER 3", params::phaser::PHASER3);
 
-static PHASER4: [Cell<Phaser>; 31] = band_view!(3, "PHASER 4", params::phaser::PHASER4);
+static PHASER4: [Cell<Phaser>; 36] = band_view!(3, "PHASER 4", params::phaser::PHASER4);
 
-pub(crate) static CELLS: [Cell<Phaser>; 124] = flat(&[&PHASER1, &PHASER2, &PHASER3, &PHASER4]);
+pub(crate) static CELLS: [Cell<Phaser>; 144] = flat(&[&PHASER1, &PHASER2, &PHASER3, &PHASER4]);

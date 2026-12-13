@@ -1,15 +1,19 @@
 use crate::lfo_shape::{begun, turns};
 use crate::Clock;
-use crate::bands::{Engine, GLIDE_SECONDS, Multiband, kept};
+use crate::bands::{Engine, GLIDE_SECONDS, Multiband, kept, widened};
 use sdk::dsp::{self, Mix, OnePoleHp};
-use crate::params::{self, Routing, STAGES};
+use crate::params::{self, PhaserShape, Routing, STAGES};
 use std::f64::consts::PI;
 
 const MAX_STAGES: usize = 16;
+const SQUARE_SECONDS: f64 = 0.002;
 const FADE_SECONDS: f64 = 0.010;
 const FADE_MIN_FRAMES: usize = 64;
 const NYQUIST_GUARD_HZ: f64 = 1000.0;
+const VINTAGE_DC_OFFSET: f32 = 0.04;
 const TICKLE: f32 = 1e-25;
+const SEED_A: u64 = 0x9E37_79B9;
+const SEED_B: u64 = 0x85EB_CA77;
 const SPREAD_SETTLE: f64 = 1e-6;
 const TWIN_SECONDS: f64 = 0.010;
 const TWIN_STRIDE: usize = 8;
@@ -46,8 +50,13 @@ struct Knobs {
     center: f64,
     range: f64,
     feedback: f32,
+    drive: f32,
+    offset: f32,
+    vintage: f32,
     spread: f32,
+    width: f32,
     stage_spread: f64,
+    right_offset: f64,
     floor: f64,
     ceiling: f64,
     low_cut: f32,
@@ -66,8 +75,13 @@ impl Knobs {
             floor: params.sweep_floor_hz,
             ceiling: params.sweep_ceiling_hz.min(sample_rate * 0.5 - NYQUIST_GUARD_HZ),
             feedback: dsp::shaped_feedback(params.feedback),
+            drive: if params.vintage { params.drive as f32 } else { 1.0 },
+            offset: if params.vintage { VINTAGE_DC_OFFSET } else { 0.0 },
+            vintage: if params.vintage { 1.0 } else { 0.0 },
             spread: params.spread as f32,
+            width: params.width as f32,
             stage_spread: params.stage_spread,
+            right_offset: params.right_offset,
             low_cut: dsp::lp_coeff(params.feedback_low_cut_hz, sample_rate),
             high_cut: if open { 0.0 } else { dsp::lp_coeff(params.feedback_high_cut_hz, sample_rate) },
             blend: params.blend as f32,
@@ -81,11 +95,16 @@ impl Knobs {
         self.center += glide * (target.center - self.center);
         self.range += glide * (target.range - self.range);
         self.feedback += g * (target.feedback - self.feedback);
+        self.drive += g * (target.drive - self.drive);
+        self.offset += g * (target.offset - self.offset);
+        self.vintage += g * (target.vintage - self.vintage);
         self.spread += g * (target.spread - self.spread);
+        self.width += g * (target.width - self.width);
         self.stage_spread += glide * (target.stage_spread - self.stage_spread);
         if (target.stage_spread - self.stage_spread).abs() < SPREAD_SETTLE {
             self.stage_spread = target.stage_spread;
         }
+        self.right_offset += glide * (target.right_offset - self.right_offset);
         self.floor += glide * (target.floor - self.floor);
         self.ceiling += glide * (target.ceiling - self.ceiling);
         self.low_cut += g * (target.low_cut - self.low_cut);
@@ -96,15 +115,51 @@ impl Knobs {
 
 #[derive(Clone, Copy)]
 struct Block {
+    shape: PhaserShape,
     inv_sr: f64,
+    square_alpha: f32,
     clamp_stages: bool,
     twin_frames: usize,
     ease: f32,
 }
 
+fn lfo(shape: PhaserShape, phase: f64, cycle: i64, seed: u64, square: &mut f32, square_alpha: f32) -> f64 {
+    match shape {
+        PhaserShape::Sine => dsp::sine(phase),
+        PhaserShape::Triangle => dsp::triangle(phase - 0.25),
+        PhaserShape::Arc => 2.0 * arc(phase) - 1.0,
+        PhaserShape::Round => 2.0 * arc(phase).powi(2) - 1.0,
+        PhaserShape::Square => {
+            *square += square_alpha * (dsp::square(phase) as f32 - *square);
+            f64::from(*square)
+        }
+        PhaserShape::Step4 => steps(phase, 4),
+        PhaserShape::Step8 => steps(phase, 8),
+        PhaserShape::SampleHold => dsp::sample_hold(cycle, seed),
+    }
+}
+
+fn arc(phase: f64) -> f64 {
+    let rise = 0.5 * (dsp::triangle(phase - 0.25) + 1.0);
+    rise * (2.0 - rise)
+}
+
+fn steps(phase: f64, count: usize) -> f64 {
+    let p = phase - phase.floor();
+    let level = ((p * count as f64) as usize).min(count - 1);
+    level as f64 / (count - 1) as f64 * 2.0 - 1.0
+}
+
 fn allpass_coeff(hz: f64, inv_sr: f64) -> f32 {
     let t = (PI * hz * inv_sr).tan();
     ((t - 1.0) / (t + 1.0)) as f32
+}
+
+fn saturate(x: f32, drive: f32, offset: f32, vintage: f32) -> f32 {
+    let lift = (drive * offset).tanh();
+    let denom = drive * (1.0 - lift * lift);
+    let warm = if denom != 0.0 { ((drive * (x + offset)).tanh() - lift) / denom } else { x };
+    (1.0 - vintage) * x + vintage * warm
 }
 
 fn capped(x: f32, knee: f32, room: f32) -> f32 {
@@ -234,6 +289,7 @@ struct Line {
     feedback: f32,
     tone: f32,
     hp: OnePoleHp,
+    square: f32,
     twin: Twin,
 }
 
@@ -255,7 +311,7 @@ impl Line {
         }
         self.twin.ring(&coeffs[..count], knobs, block.ease);
         self.tone = dsp::one_pole_lp(s, knobs.high_cut, self.tone);
-        self.feedback = self.hp.tick(self.tone, knobs.low_cut);
+        self.feedback = self.hp.tick(saturate(self.tone, knobs.drive, knobs.offset, knobs.vintage), knobs.low_cut);
         s
     }
 }
@@ -263,24 +319,33 @@ impl Line {
 #[derive(Clone, Copy, Default)]
 struct Cascade {
     phase: f64,
+    cycle: i64,
     lines: [Line; 2],
 }
 
 impl Cascade {
-    fn run(&mut self, input: [f32; 2], count: usize, turn: f64, knobs: &Knobs, block: &Block) -> [f32; 2] {
+    fn run(&mut self, input: [f32; 2], count: usize, turn: f64, seed: u64, knobs: &Knobs, block: &Block) -> [f32; 2] {
         let mut phase = [self.phase, self.phase + 0.5 * f64::from(knobs.spread)];
+        let mut cycle = [self.cycle; 2];
         if phase[1] >= 1.0 {
             phase[1] -= 1.0;
+            cycle[1] += 1;
         }
         self.phase += turn;
         let turned = self.phase >= 1.0;
         if turned {
             self.phase -= self.phase.floor();
+            self.cycle += 1;
         }
         let mut output = [0.0; 2];
         for ch in 0..2 {
             let line = &mut self.lines[ch];
-            let swept = knobs.center * (dsp::sine(phase[ch]) * knobs.range * 0.5).exp2();
+            let lfo = lfo(block.shape, phase[ch], cycle[ch], seed, &mut line.square, block.square_alpha);
+            let mut octaves = lfo * knobs.range * 0.5;
+            if ch == 1 {
+                octaves += knobs.right_offset;
+            }
+            let swept = knobs.center * octaves.exp2();
             let hz = if block.clamp_stages { swept } else { swept.clamp(knobs.floor, knobs.ceiling) };
             output[ch] = line.run(input[ch], count, hz, knobs, block);
             if turned {
@@ -290,8 +355,12 @@ impl Cascade {
         output
     }
 
-    fn restart(&mut self, phase: f64) {
+    fn restart(&mut self, (cycle, phase): (i64, f64)) {
         self.phase = phase;
+        self.cycle = cycle;
+        for line in &mut self.lines {
+            line.square = 0.0;
+        }
     }
 }
 
@@ -317,23 +386,23 @@ impl Circuit {
             }
         }
         if old.routing == Routing::Single && topology.routing == Routing::Series {
-            self.b = Cascade { phase: self.a.phase, ..Cascade::default() };
+            self.b = Cascade { phase: self.a.phase, cycle: self.a.cycle, ..Cascade::default() };
         }
         self.topology = topology;
     }
 
-    fn restart(&mut self, a: f64, b: f64) {
+    fn restart(&mut self, a: (i64, f64), b: (i64, f64)) {
         self.a.restart(a);
         self.b.restart(b);
     }
 
     fn run(&mut self, input: [f32; 2], knobs: &Knobs, block: &Block) -> [f32; 2] {
         let topology = self.topology;
-        let a = self.a.run(input, topology.stages_a, knobs.rate * block.inv_sr, knobs, block);
+        let a = self.a.run(input, topology.stages_a, knobs.rate * block.inv_sr, SEED_A, knobs, block);
         if topology.routing == Routing::Single {
             return blend(input, a, knobs.blend);
         }
-        let b = self.b.run(a, topology.stages_b, knobs.rate * knobs.ratio * block.inv_sr, knobs, block);
+        let b = self.b.run(a, topology.stages_b, knobs.rate * knobs.ratio * block.inv_sr, SEED_B, knobs, block);
         blend(input, b, knobs.blend)
     }
 }
@@ -363,7 +432,9 @@ impl Engine for PhaserEngine {
         PhaserEngine {
             sample_rate,
             block: Block {
+                shape: PhaserShape::Sine,
                 inv_sr: 1.0 / sample_rate,
+                square_alpha: dsp::smoothing(SQUARE_SECONDS, sample_rate) as f32,
                 clamp_stages: false,
                 twin_frames: (TWIN_SECONDS * sample_rate) as usize,
                 ease: dsp::smoothing(EASE_SECONDS, sample_rate) as f32,
@@ -415,7 +486,7 @@ impl Engine for PhaserEngine {
         if self.restarting {
             self.restarting = false;
             let turned = turns(clock, params.sync, params.division, params.rate_hz);
-            let (a, b) = (begun(params.start_phase, turned).1, begun(params.start_phase, turned * params.rate_ratio).1);
+            let (a, b) = (begun(params.start_phase, turned), begun(params.start_phase, turned * params.rate_ratio));
             if self.joining && self.knobs.is_some() && self.fade_left == 0 {
                 self.outgoing = self.circuit;
                 self.fade_left = self.fade_len;
@@ -425,7 +496,7 @@ impl Engine for PhaserEngine {
             self.circuit.restart(a, b);
         }
         self.joining = false;
-        let block = Block { clamp_stages: params.stage_clamp, ..self.block };
+        let block = Block { shape: params.shape, clamp_stages: params.stage_clamp, ..self.block };
         let (glide, fade_len) = (self.glide, self.fade_len);
         let (mut tickle, mut fade_left) = (self.tickle, self.fade_left);
         for i in 0..l.len().min(r.len()) {
@@ -446,10 +517,11 @@ impl Engine for PhaserEngine {
                 }
                 fade_left -= 1;
             }
+            let (left, right) = widened(phased[0], phased[1], knobs.width);
             let mix = self.mix.tick(wet);
             let held = kept(mix, params.dry);
-            l[i] = dsp::finite(held * dry[0] + mix * phased[0]);
-            r[i] = dsp::finite(held * dry[1] + mix * phased[1]);
+            l[i] = dsp::finite(held * dry[0] + mix * left);
+            r[i] = dsp::finite(held * dry[1] + mix * right);
         }
         self.knobs = Some(knobs);
         self.tickle = tickle;

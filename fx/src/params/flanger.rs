@@ -39,7 +39,7 @@ fn describe(key: &str) -> Option<&'static str> {
         "centerMs" => "modulation centre delay",
         "feedback" => "feedback; negative inverts polarity",
         "feedbackLowCutHz" => "low cut in the feedback",
-        "feedbackHighCutHz" => "high cut in the feedback; in vintage it caps the bucket-brigade low-pass that follows centerMs",
+        "feedbackHighCutHz" => "high cut in the feedback; in vintage it caps the bucket-brigade low-pass that follows centerMs, and in tape it sets the tone filter, held at or under 12 kHz",
         _ => return None,
     })
 }

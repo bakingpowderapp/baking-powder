@@ -1,6 +1,7 @@
 use crate::lfo_shape::{Join, begun, turns};
 use crate::Clock;
 use crate::bands::{Engine, GLIDE_SECONDS, Multiband, kept, widened};
+use crate::bound::Guard;
 use sdk::dsp::{self, DcBlock, Mix, Ring};
 use crate::params::{FlangerMode, FlangerShape, FlangerStage};
 use std::f64::consts::PI;
@@ -12,6 +13,7 @@ const LFO_START_OFFSET: f64 = 0.25;
 const MAX_EXCURSION_MS_STANDARD: f64 = 4.0;
 const MAX_EXCURSION_MS_THRU_ZERO: f64 = 10.0;
 const MIN_READ_DELAY: f64 = 1.5;
+const MAX_SWEEP: f64 = 0.8;
 const ALLPASS_INTEGER_EPS: f32 = 1e-4;
 const THRU_ZERO_BLEND_SAMPLES: f64 = 2.0;
 const NYQUIST_GUARD: f64 = 0.45;
@@ -25,6 +27,7 @@ const TAPE_DRIVE: f32 = 1.6;
 const VINTAGE_DRIVE: f32 = 1.3;
 const VINTAGE_ASYMMETRY: f32 = 0.05;
 const TAPE_LOOP_CEILING: f32 = 0.997;
+const TAPE_TONE_MAX_HZ: f64 = 12_000.0;
 const PEAK_SCAN: usize = 512;
 const TICKLE: f32 = 1e-25;
 
@@ -67,6 +70,7 @@ struct Color {
 
 struct Channel {
     ring: Ring,
+    reading: Option<(f64, f64)>,
     allpass_a: f32,
     allpass_b: f32,
     feedback_lp: f32,
@@ -77,11 +81,12 @@ struct Channel {
 
 impl Channel {
     fn new(samples: usize) -> Channel {
-        Channel { ring: Ring::new(samples), allpass_a: 0.0, allpass_b: 0.0, feedback_lp: 0.0, tilt_lp: 0.0, dc: DcBlock::default(), blown: false }
+        Channel { ring: Ring::new(samples), reading: None, allpass_a: 0.0, allpass_b: 0.0, feedback_lp: 0.0, tilt_lp: 0.0, dc: DcBlock::default(), blown: false }
     }
 
     fn flush(&mut self) {
         self.ring.clear();
+        self.reading = None;
         self.allpass_a = 0.0;
         self.allpass_b = 0.0;
         self.feedback_lp = 0.0;
@@ -90,7 +95,15 @@ impl Channel {
         self.blown = false;
     }
 
+    fn reads(&mut self, to: (f64, f64)) -> (f64, f64) {
+        let (a, b) = self.reading.unwrap_or(to);
+        let reading = (slewed(a, to.0), slewed(b, to.1));
+        self.reading = Some(reading);
+        reading
+    }
+
     fn tick(&mut self, x: f32, delays: (f64, f64), s: &Smoothed, color: Color, tickle: f32) -> f32 {
+        let delays = self.reads(delays);
         let tap_a = allpass_tap(&self.ring, delays.0, &mut self.allpass_a);
         let tap_b = allpass_tap(&self.ring, delays.1, &mut self.allpass_b);
         let flange = tap_a + s.polarity * (s.thru_zero * tap_b);
@@ -117,6 +130,10 @@ impl Channel {
         self.ring.push(dsp::finite(write));
         flange
     }
+}
+
+fn slewed(from: f64, to: f64) -> f64 {
+    if (to - from).abs() <= MAX_SWEEP { to } else { from + MAX_SWEEP.copysign(to - from) }
 }
 
 fn allpass_tap(ring: &Ring, delay: f64, state: &mut f32) -> f32 {
@@ -234,7 +251,8 @@ impl Engine for FlangerEngine {
         let reach_ms = if standard { MAX_EXCURSION_MS_STANDARD } else { MAX_EXCURSION_MS_THRU_ZERO };
         let excursion = params.depth * (reach_ms * 0.001 * sr).min(center - MIN_READ_DELAY).max(0.0);
         let blend = (excursion / THRU_ZERO_BLEND_SAMPLES).clamp(0.0, 1.0) as f32;
-        let high_cut_hz = params.feedback_high_cut_hz.min(sr * NYQUIST_GUARD);
+        let tone_top = if params.mode == FlangerMode::Tape { TAPE_TONE_MAX_HZ } else { f64::INFINITY };
+        let high_cut_hz = params.feedback_high_cut_hz.min(sr * NYQUIST_GUARD).min(tone_top);
         let (mode, shape, spread) = (params.mode, params.shape, params.spread);
         let (smooth, tilt_coeff) = (self.smooth, self.tilt_coeff);
         let (low_cut, high_cut) = (dsp::lp_coeff(params.feedback_low_cut_hz, sr), dsp::lp_coeff(high_cut_hz, sr));
@@ -299,5 +317,9 @@ impl Engine for FlangerEngine {
         self.smoothed = Some(s);
         self.phase = Some(phase);
         self.tickle = tickle;
+    }
+
+    fn bounded(out: [f32; 2], input: [f32; 2], guard: &mut Guard) -> [f32; 2] {
+        guard.held(out, input)
     }
 }

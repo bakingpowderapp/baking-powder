@@ -1,6 +1,7 @@
 use crate::lfo_shape::{begun, turns};
 use crate::Clock;
 use crate::bands::{Engine, GLIDE_SECONDS, Multiband, kept, widened};
+use crate::bound::Guard;
 use sdk::dsp::{self, Mix, OnePoleHp};
 use crate::params::{self, PhaserShape, Routing, STAGES};
 use std::f64::consts::PI;
@@ -528,7 +529,7 @@ impl Engine for PhaserEngine {
         self.fade_left = fade_left;
     }
 
-    fn bounded(out: [f32; 2]) -> [f32; 2] {
+    fn bounded(out: [f32; 2], _: [f32; 2], _: &mut Guard) -> [f32; 2] {
         let knee = dsp::db_to_gain(CAP_KNEE_DB) as f32;
         let room = (dsp::db_to_gain(CAP_TOP_DB) - dsp::db_to_gain(CAP_KNEE_DB)) as f32;
         out.map(|x| capped(x, knee, room))

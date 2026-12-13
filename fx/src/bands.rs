@@ -1,4 +1,5 @@
 use super::split::{Split, Voicing};
+use crate::bound::Guard;
 use sdk::dsp::crossover;
 use sdk::dsp::{Ring, WIDTH_UNITY_EPS, db_to_gain, sanitize, settle, smoothing, widen};
 use crate::params::bands::{Band, Bands, Stage};
@@ -22,7 +23,7 @@ pub trait Engine {
 
     fn process(&mut self, l: &mut [f32], r: &mut [f32], stage: &Self::Stage, wet: f32, clock: &Clock);
 
-    fn bounded(out: [f32; 2]) -> [f32; 2] {
+    fn bounded(out: [f32; 2], _: [f32; 2], _: &mut Guard) -> [f32; 2] {
         out
     }
 }
@@ -103,6 +104,7 @@ pub struct Multiband<E> {
     running: [bool; BANDS],
     plain_fade: Option<usize>,
     line: [Ring; 2],
+    guard: Guard,
     strips: [[f32; 2]; BANDS],
     silence: Silence,
 }
@@ -178,14 +180,15 @@ impl<E: Engine> Multiband<E> {
                 sum[1] += signal[1][i];
             }
             plain_fade = if engaged { (plain_fade + 1).min(plain_len) } else { plain_fade.saturating_sub(1) };
-            let out = E::bounded(if plain_fade >= plain_len {
+            let mixed = if plain_fade >= plain_len {
                 sum
             } else if plain_fade == 0 {
                 plain
             } else {
                 let m = plain_fade as f32 / plain_len as f32;
                 [plain[0] + m * (sum[0] - plain[0]), plain[1] + m * (sum[1] - plain[1])]
-            });
+            };
+            let out = E::bounded(mixed, plain, &mut self.guard);
             l[i] = out[0];
             r[i] = out[1];
         }
@@ -212,6 +215,7 @@ impl<E: Engine> Unit for Multiband<E> {
             running: [false; BANDS],
             plain_fade: None,
             line: std::array::from_fn(|_| Ring::new(crossover::half(sample_rate) + 1)),
+            guard: Guard::new(sample_rate),
             strips: [[0.0; 2]; BANDS],
             silence: Silence::default(),
         }
@@ -226,6 +230,7 @@ impl<E: Engine> Unit for Multiband<E> {
             for line in &mut self.line {
                 line.clear();
             }
+            self.guard.clear();
             (self.level, self.level_settled_for, self.plain_fade) = (None, None, None);
             self.running = [false; BANDS];
         }

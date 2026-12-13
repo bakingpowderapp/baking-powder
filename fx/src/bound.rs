@@ -10,6 +10,8 @@ const RIDE_RELEASE_SECONDS: f64 = 0.200;
 const RIDE_SMOOTH_SECONDS: f64 = 0.010;
 const FALL_DB_PER_SECOND: f64 = 3.0;
 const STRIDE: usize = 64;
+const GUARD_HOLD_SECONDS: f64 = 0.030;
+const GUARD_FLOOR: f32 = 1e-6;
 
 pub(crate) fn shouldered(x: f32, cap: f32) -> f32 {
     let over = x.abs() - cap;
@@ -45,6 +47,10 @@ impl Pace {
 
     pub(crate) fn ceiling(&self, peak: f32) -> f32 {
         (self.headroom * peak).max(self.floor)
+    }
+
+    pub(crate) fn over(&self, peak: f32) -> f32 {
+        (self.headroom * peak).max(GUARD_FLOOR)
     }
 
     pub(crate) fn loop_ceiling(&self, peak: f32) -> f32 {
@@ -117,5 +123,29 @@ impl Peak {
         }
         self.level = loudest.max(self.level * pace.fall);
         self.level
+    }
+}
+
+pub struct Guard {
+    pace: Pace,
+    peak: Peak,
+    reach: usize,
+    rider: Rider,
+}
+
+impl Guard {
+    pub(crate) fn new(sample_rate: f64) -> Guard {
+        let reach = (GUARD_HOLD_SECONDS * sample_rate).ceil() as usize;
+        Guard { pace: Pace::at(sample_rate), peak: Peak::new(reach), reach, rider: Rider::OPEN }
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.peak.clear();
+        self.rider = Rider::OPEN;
+    }
+
+    pub(crate) fn held(&mut self, out: [f32; 2], input: [f32; 2]) -> [f32; 2] {
+        let level = self.peak.hear(input[0].abs().max(input[1].abs()), self.reach, &self.pace);
+        self.rider.held_pair(out, self.pace.over(level), &self.pace)
     }
 }

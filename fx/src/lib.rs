@@ -149,6 +149,13 @@ macro_rules! effects {
                 &spelled[self as usize]
             }
 
+            fn faced(self) -> &'static [Knob] {
+                static FACED: [OnceLock<Vec<Knob>>; Kind::COUNT] = [const { OnceLock::new() }; Kind::COUNT];
+                FACED[self as usize].get_or_init(|| match self {
+                    $(Kind::$kind => sdk::face::knobs_of(<params::$kind as face::Cells>::CELLS, params::$kind::DEFAULT, spelled::<params::$kind>),)+
+                })
+            }
+
             pub(crate) fn manual(self, fields: &mut Fields) {
                 match self {
                     $(Kind::$kind => {
@@ -203,6 +210,13 @@ macro_rules! effects {
             pub fn automatable(&self, band: &str, name: &str) -> bool {
                 match self {
                     $(Params::$kind(_) => face::param_of::<params::$kind>(params::$module::PARAMS, band, name).is_some(),)+
+                }
+            }
+
+            pub fn unheard(&self, path: &str) -> Option<Vec<(String, Json)>> {
+                let knobs = self.kind().faced();
+                match self {
+                    $(Params::$kind(p) => sdk::face::unheard(<params::$kind as face::Cells>::CELLS, knobs, p, path, spelled::<params::$kind>),)+
                 }
             }
 

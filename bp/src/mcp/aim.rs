@@ -156,7 +156,7 @@ fn index_of(step: &str, most: usize) -> Option<usize> {
     step.parse().ok().filter(|index| *index < most)
 }
 
-fn dotted(steps: &[String]) -> String {
+pub(super) fn dotted(steps: &[String]) -> String {
     steps.iter().fold(String::new(), |mut path, step| {
         match step.parse::<usize>() {
             Ok(index) => path.push_str(&format!("[{index}]")),

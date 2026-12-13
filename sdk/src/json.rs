@@ -59,6 +59,13 @@ impl Json {
         }
     }
 
+    pub fn at(&self, path: &str) -> Option<&Json> {
+        path.split(['.', '[']).filter(|step| !step.is_empty()).try_fold(self, |json, step| match step.strip_suffix(']') {
+            Some(index) => json.as_array()?.get(index.parse::<usize>().ok()?),
+            None => json.get(step),
+        })
+    }
+
     pub fn write(&self) -> String {
         let mut out = self.write_at(0);
         out.push('\n');

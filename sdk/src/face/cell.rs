@@ -1,8 +1,10 @@
 use super::*;
 use crate::json::Json;
-use crate::param::{Scale, joined, knobs};
+use crate::param::{Knob, Scale, joined, knobs};
 use Format::*;
 use Kind::*;
+
+const MOST_SHOWING: usize = 3;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
@@ -290,9 +292,57 @@ pub fn switches<P>(cells: &[Cell<P>]) -> impl Iterator<Item = Param<P>> + '_ {
     (0..cells.len()).filter(|&index| switching(&cells[index]) && !earlier_named(cells, index, switching)).map(|index| cells[index].param)
 }
 
-pub fn described<P: Copy>(cells: &[Cell<P>], default: P, spell: impl Fn(&P, &P) -> Json) -> Vec<(String, String)> {
+pub fn knobs_of<P: Copy>(cells: &[Cell<P>], default: P, spell: impl Fn(&P, &P) -> Json) -> Vec<Knob> {
     let params: Vec<Param<P>> = (0..cells.len()).filter(|&index| knob(&cells[index]) && !earlier_named(cells, index, knob)).map(|index| cells[index].param).collect();
-    let found = knobs(&params, default, spell).into_iter().filter(|knob| !knob.path.contains('[')).filter_map(|knob| {
+    knobs(&params, default, spell)
+}
+
+fn hides<P>(cells: &[Cell<P>], cell: &Cell<P>, patch: &P) -> bool {
+    let closed = |tray: usize| {
+        let mut openers = cells.iter().filter(|other| matches!(other.kind, Open(first, count) if (first..first + count).contains(&tray))).peekable();
+        openers.peek().is_some() && openers.all(|opener| (opener.inert)(patch))
+    };
+    (cell.inert)(patch) || (cell.row < 0 && cell.tray.is_some_and(closed))
+}
+
+fn tries<P>(cell: &Cell<P>, factory: &P, patch: &P) -> Vec<f64> {
+    let others: Vec<f64> = match cell.kind {
+        Toggle | Switch => (0..words(cell) as usize).map(|step| step as f64).collect(),
+        Pick => (0..cell.options.len()).map(|step| step as f64).collect(),
+        _ => [0.0, 1.0].into_iter().map(|end| cell.scale_of(patch).value(end)).collect(),
+    };
+    std::iter::once((cell.param.get)(factory)).chain(others).collect()
+}
+
+pub fn unheard<P: Copy + Patch>(cells: &[Cell<P>], knobs: &[Knob], patch: &P, path: &str, spell: impl Fn(&P, &P) -> Json) -> Option<Vec<(String, Json)>> {
+    let named: Vec<(&str, &str)> = knobs.iter().filter(|knob| knob.path == path).map(|knob| (knob.band, knob.name)).collect();
+    let owns = |cell: &Cell<P>| named.contains(&(cell.param.band, cell.param.name));
+    let carrying: Vec<&Cell<P>> = cells.iter().filter(|cell| knob(cell) && owns(cell)).collect();
+    let hidden = |patch: &P| carrying.iter().all(|cell| hides(cells, cell, patch));
+    if carrying.is_empty() || !hidden(patch) {
+        return None;
+    }
+    let factory = patch.factory();
+    let shows = |index: usize| {
+        let cell = &cells[index];
+        let now = (cell.param.get)(patch);
+        let tried = tries(cell, &factory, patch).into_iter().filter(|value| *value != now).find_map(|value| {
+            let mut tried = *patch;
+            assign(cell, &mut tried, value);
+            (!hidden(&tried)).then_some(tried)
+        })?;
+        let (after, before) = (spell(&tried, patch), spell(patch, &tried));
+        let own = knobs.iter().find(|knob| knob.band == cell.param.band && knob.name == cell.param.name).map(|knob| knob.path.clone());
+        let key = own.filter(|key| after.at(key).is_some()).or_else(|| after.changed(&before))?;
+        let value = after.at(&key)?.clone();
+        Some((key, value))
+    };
+    let others = (0..cells.len()).filter(|&index| knob(&cells[index]) && !owns(&cells[index]) && !earlier_named(cells, index, knob));
+    Some(others.filter_map(shows).take(MOST_SHOWING).collect())
+}
+
+pub fn described<P: Copy>(cells: &[Cell<P>], default: P, spell: impl Fn(&P, &P) -> Json) -> Vec<(String, String)> {
+    let found = knobs_of(cells, default, spell).into_iter().filter(|knob| !knob.path.contains('[')).filter_map(|knob| {
         let cell = cells.iter().find(|cell| cell.param.band == knob.band && cell.param.name == knob.name)?;
         let text = if cell.desc.is_empty() { format!("{} {}", cell.param.band, cell.param.name) } else { String::from(cell.desc) };
         Some((knob.path, text))

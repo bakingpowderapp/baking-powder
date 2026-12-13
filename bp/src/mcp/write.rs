@@ -574,9 +574,13 @@ pub(super) fn written(host: &mut dyn Host, args: &Json) -> Result<String, String
     }
     let differing = lines.iter().enumerate().filter(|(index, line)| !lines[..*index].contains(line) && !explained(line)).map(|(_, line)| line.clone());
     let lines: Vec<String> = settles.iter().flat_map(|settle| settle.dropped.iter().cloned()).chain(edits.iter().flat_map(|edit| edit.kept.iter().cloned())).chain(racks.dropped(&next, sent, &displaced)).chain(clips.dropped(&next, sent, &racks)).chain(inner.dropped(&next, sent, &racks)).chain(differing).collect();
-    let mut unheard: Vec<String> = arps.iter().filter(|(_, at)| path::reached(&changes, at)).filter_map(|(chose, at)| unheard(&kept, at, *chose)).collect();
+    let arped: Vec<(&Vec<String>, String)> = arps.iter().filter(|(_, at)| path::reached(&changes, at)).filter_map(|(chose, at)| unheard(&kept, at, *chose).map(|line| (at, line))).collect();
+    let written: Vec<Vec<String>> = edits.iter().zip(&typed).flat_map(|(edit, typed)| typed_leaves(edit, typed)).filter_map(|at| racks.landed(&at).and_then(|at| clips.landed(&at)).and_then(|at| inner.landed(&at))).collect();
+    let told: Vec<&Vec<String>> = arped.iter().map(|(at, _)| *at).collect();
+    let mut unheard: Vec<String> = arped.iter().map(|(_, line)| line.clone()).collect();
     unheard.extend(silent(&kept, &changes, &clips));
     unheard.extend(unplayed(&kept, &changes));
+    unheard.extend(hidden(&kept, &written, &changes, &told));
     let relanded: Vec<String> = settles.iter().filter_map(|settle| settle.relanded.clone()).chain(racks.relanded(&kept)).collect();
     let overlaps = overlapping(&kept, &changes);
     let played = if edits.iter().any(|edit| edit.arranged) { Vec::new() } else { played(host, &current, &kept, &changes) };
@@ -1499,6 +1503,71 @@ fn unplayed(kept: &Json, changes: &[path::Change]) -> Vec<String> {
         out.extend(silent.map(|row| format!("{}/{row}: a midi row with no Core below it in its bus plays none; move it above the Cores it should play", path::joined(&at))));
     }
     out
+}
+
+fn typed_leaves(edit: &Edit, typed: &Json) -> Vec<Vec<String>> {
+    let own = match (&edit.did, &edit.said) {
+        (None, _) => typed,
+        (Some(_), Some(said)) => said,
+        (Some(_), None) => return Vec::new(),
+    };
+    let mut out = Vec::new();
+    leaves(own, &mut edit.steps.clone(), &mut out);
+    out
+}
+
+fn leaves(json: &Json, at: &mut Vec<String>, out: &mut Vec<Vec<String>>) {
+    let children: Vec<(String, &Json)> = match json {
+        Json::Null => return,
+        Json::Object(fields) => fields.iter().map(|(key, value)| (key.clone(), value)).collect(),
+        Json::Array(items) => items.iter().enumerate().map(|(index, item)| (index.to_string(), item)).collect(),
+        _ => return out.push(at.clone()),
+    };
+    for (step, child) in children {
+        at.push(step);
+        leaves(child, at, out);
+        at.pop();
+    }
+}
+
+fn hidden(kept: &Json, written: &[Vec<String>], changes: &[path::Change], told: &[&Vec<String>]) -> Vec<String> {
+    let mut rows: Vec<(&[String], Option<Row>)> = Vec::new();
+    let mut out = Vec::new();
+    for at in written {
+        let Some(end) = [3, 4].into_iter().find(|&end| end < at.len() && presets::host_of(&at[..end]).is_some()) else {
+            continue;
+        };
+        let (owner, key) = at.split_at(end);
+        if !path::reached(changes, owner) || told.iter().any(|arp| at.starts_with(arp)) {
+            continue;
+        }
+        let row = match rows.iter().find(|(known, _)| *known == owner) {
+            Some((_, row)) => *row,
+            None => {
+                let row = path::locate(kept, owner).and_then(Row::from_json);
+                rows.push((owner, row));
+                row
+            }
+        };
+        let Some(shows) = row.and_then(|row| row.unheard(&aim::dotted(key))) else {
+            continue;
+        };
+        let owner = path::joined(owner);
+        let shows: Vec<String> = shows.iter().map(|(key, value)| format!("{owner}/{} {}", slashed(key), value.as_str().map_or_else(|| value.write_at(0), String::from))).collect();
+        let line = match shows.split_last() {
+            None => format!("{}: the row's face hides it as the row stands", path::joined(at)),
+            Some((last, [])) => format!("{}: the row's face hides it as the row stands; {last} shows it", path::joined(at)),
+            Some((last, rest)) => format!("{}: the row's face hides it as the row stands; {} or {last} shows it", path::joined(at), rest.join(", ")),
+        };
+        if !out.contains(&line) {
+            out.push(line);
+        }
+    }
+    out
+}
+
+fn slashed(dotted: &str) -> String {
+    dotted.split(['.', '[']).filter(|step| !step.is_empty()).map(|step| step.trim_end_matches(']')).collect::<Vec<_>>().join("/")
 }
 
 fn overlapping(kept: &Json, changes: &[path::Change]) -> Vec<String> {

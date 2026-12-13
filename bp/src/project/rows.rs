@@ -3,6 +3,7 @@ use crate::arp::{Arp, MidiRow, Ties};
 use coresynth::Params;
 use fx::Slot;
 use sdk::face::Blank;
+use sdk::json::Json;
 use sdk::param::Knob;
 use sdk::spectrum::Target;
 
@@ -188,6 +189,15 @@ impl Row {
             Row::Core(_) => coresynth::params::knobs(),
             Row::Effect(slot) => slot.kind().knobs(),
             Row::Bus(_) => &[],
+        }
+    }
+
+    pub fn unheard(&self, key: &str) -> Option<Vec<(String, Json)>> {
+        match self {
+            Row::Midi(midi) => midi.unheard(key),
+            Row::Core(layer) => layer.patch.unheard(key),
+            Row::Effect(slot) => slot.params.unheard(key),
+            Row::Bus(_) => None,
         }
     }
 

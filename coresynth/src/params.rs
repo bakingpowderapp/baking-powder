@@ -603,6 +603,11 @@ impl Params {
         param_of(band, name).is_some()
     }
 
+    pub fn unheard(&self, path: &str) -> Option<Vec<(String, Json)>> {
+        static FACED: OnceLock<Vec<Knob>> = OnceLock::new();
+        face::unheard(&CORE, FACED.get_or_init(|| face::knobs_of(&CORE, Params::DEFAULT, spelled)), self, path, spelled)
+    }
+
     pub fn steps(band: &str, name: &str) -> &'static [&'static str] {
         param_of(band, name).map(|param| param.scale.words()).unwrap_or_default()
     }

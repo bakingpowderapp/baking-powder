@@ -10,7 +10,7 @@ To bring a control back, read its file at the archive, e.g. `git show d442659:fx
 - 6758deb, 2026-12-12: the Phaser trim. SHAPE, Parallel routing, RIGHT OFFSET, WIDTH, DRY and VINTAGE went; the fixed ceiling became CEILING. 0a04bd5 and a34b6d1 restored all but Parallel routing.
 - 5bd54e0, 2026-12-12: the Phaser's soft cap moved from each band onto the band sum, so bands can no longer add past it.
 - 78c6fc9, 2026-12-12: the Chorus resonance runaway fix. The Chorus trim removed its guards, as no 24 dB or line filter could ring; a1230fc keeps it so. Restore them from here with any filter that rings again.
-- d77a8cb, 2026-12-12: CLAUDE.md's History rule, now rule 26, naming the three trims, the archive and this file.
+- d77a8cb, 2026-12-12: CLAUDE.md's History rule, now rule 27, naming the three trims, the archive and this file.
 - 0a04bd5, 2026-12-13: the Phaser's DRY restored, with the bands' shared kept-dry mix.
 - a34b6d1, 2026-12-13: the Phaser's eight SHAPEs, VINTAGE with DRIVE, RIGHT OFFSET and WIDTH restored.
 - 46912b1, 2026-12-13: the Flanger's MODE, with Standard, Thru-zero, Vintage and Tape, POLARITY, DRY, Triangle and Log restored; LOW CUT and HIGH CUT now also shape the Vintage and Tape loops.

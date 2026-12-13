@@ -24,6 +24,8 @@ const TAPE_TILT: f32 = 0.4;
 const TAPE_DRIVE: f32 = 1.6;
 const VINTAGE_DRIVE: f32 = 1.3;
 const VINTAGE_ASYMMETRY: f32 = 0.05;
+const TAPE_LOOP_CEILING: f32 = 0.997;
+const PEAK_SCAN: usize = 512;
 const TICKLE: f32 = 1e-25;
 
 #[derive(Clone, Copy)]
@@ -154,6 +156,26 @@ fn delays(s: &Smoothed, lfo: f64, log: bool) -> (f64, f64) {
     }
 }
 
+fn tape_peak(tilt: f32, tone: f32, dc: f32) -> f32 {
+    let (t, c, p, k) = (tilt as f64, tone as f64, dc as f64, TAPE_TILT as f64);
+    let (a, b) = (1.0 + k * t, (1.0 + k) * t);
+    let power = |u: f64| {
+        let shelf = (a * a + b * b - 2.0 * a * b * u) / (1.0 + t * t - 2.0 * t * u);
+        let lowpass = (1.0 - c) * (1.0 - c) / (1.0 + c * c - 2.0 * c * u);
+        let block = (2.0 - 2.0 * u) / (1.0 + p * p - 2.0 * p * u);
+        shelf * lowpass * block
+    };
+    (0..=PEAK_SCAN).map(|i| power((PI * i as f64 / PEAK_SCAN as f64).cos())).fold(0.0, f64::max).sqrt() as f32
+}
+
+fn looped(mode: FlangerMode, feedback: f32, tilt: f32, tone: f32, dc: f32) -> f32 {
+    if mode != FlangerMode::Tape {
+        return feedback;
+    }
+    let most = TAPE_LOOP_CEILING / tape_peak(tilt, tone, dc);
+    feedback.clamp(-most, most)
+}
+
 pub type Flanger = Multiband<FlangerEngine>;
 
 pub struct FlangerEngine {
@@ -213,22 +235,23 @@ impl Engine for FlangerEngine {
         let excursion = params.depth * (reach_ms * 0.001 * sr).min(center - MIN_READ_DELAY).max(0.0);
         let blend = (excursion / THRU_ZERO_BLEND_SAMPLES).clamp(0.0, 1.0) as f32;
         let high_cut_hz = params.feedback_high_cut_hz.min(sr * NYQUIST_GUARD);
+        let (mode, shape, spread) = (params.mode, params.shape, params.spread);
+        let (smooth, tilt_coeff) = (self.smooth, self.tilt_coeff);
+        let (low_cut, high_cut) = (dsp::lp_coeff(params.feedback_low_cut_hz, sr), dsp::lp_coeff(high_cut_hz, sr));
         let target = Smoothed {
             rate: clock.rate(params.sync, params.division, params.rate_hz),
             center,
             excursion,
             high_cut_hz,
-            feedback: dsp::shaped_feedback(params.feedback),
+            feedback: looped(mode, dsp::shaped_feedback(params.feedback), tilt_coeff, high_cut, low_cut),
             width: params.width as f32,
             thru_zero: if standard { 0.0 } else { blend * blend * (3.0 - 2.0 * blend) },
             polarity: if params.peak { 1.0 } else { -1.0 },
-            low_cut: dsp::lp_coeff(params.feedback_low_cut_hz, sr),
-            high_cut: dsp::lp_coeff(high_cut_hz, sr),
+            low_cut,
+            high_cut,
         };
-        let (mode, shape, spread) = (params.mode, params.shape, params.spread);
         let log = shape == FlangerShape::Log;
         let bbd_track = BBD_STAGES * sr / BBD_DIVISOR;
-        let (smooth, tilt_coeff) = (self.smooth, self.tilt_coeff);
         let wet = wet.clamp(0.0, 1.0);
         let mut s = self.smoothed.unwrap_or(target);
         let mut phase = match self.phase {

@@ -15,7 +15,6 @@ const MASTER_Y: i32 = PITCH;
 const ARM: i32 = 4;
 const THROW: f64 = 100.0;
 const SEARCH: &str = "Search";
-const LEAST: usize = 6;
 const PICKS: [(Pick, &str); Kind::ALL.len() + 3] = {
     let mut picks = [(Pick::Paste, "PASTE"); Kind::ALL.len() + 3];
     picks[1] = (Pick::Midi, MidiRow::LABEL);
@@ -379,25 +378,20 @@ impl Rack {
         self.panel.as_ref().map_or("", |panel| panel.text.as_str())
     }
 
-    fn search_row(&self) -> usize {
-        (self.add_slot().unwrap_or(0) + self.lead + 1).min(self.rows.saturating_sub(1 + LEAST))
-    }
-
     fn search_cell(&self) -> Rect {
-        self.row_rect(self.search_row() as i32 * PITCH)
+        self.row_rect(0)
     }
 
     fn menu_rect(&self) -> Rect {
-        let top = self.search_row() as i32 * PITCH;
-        Rect::new(0, top, self.w, self.bounds().h - top)
+        self.bounds()
     }
 
     fn sight(&self) -> usize {
-        self.rows - 1 - self.search_row()
+        self.rows - 1
     }
 
     fn option_cell(&self, place: usize) -> Rect {
-        self.row_rect((self.search_row() + 1 + place) as i32 * PITCH)
+        self.row_rect((1 + place) as i32 * PITCH)
     }
 
     pub fn typing(&self) -> bool {
@@ -409,7 +403,6 @@ impl Rack {
         if !self.room {
             return false;
         }
-        self.scroll_to(self.listed.len());
         self.panel = Some(Panel::new());
         true
     }

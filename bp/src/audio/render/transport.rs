@@ -189,7 +189,7 @@ impl Renderer {
         self.seek_cursors();
         self.keys = [None; TRACKS];
         for track in 0..self.count {
-            each_runner(&self.table, self.count, track, |runner| runner.place(line));
+            each_runner(&self.table, self.count, track, |runner| runner.seek(line));
         }
         self.lead();
         self.start_notes_under_playhead();

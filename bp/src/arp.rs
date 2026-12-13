@@ -712,12 +712,17 @@ pub struct Runner {
     transpose: i8,
     entered: [u8; 128],
     open: [u8; 128],
+    fed: u128,
     passed: u128,
     leaving: bool,
 }
 
 fn key(midi: u8) -> u128 {
     1u128.checked_shl(u32::from(midi)).unwrap_or(0)
+}
+
+fn pitches(mask: u128) -> impl Iterator<Item = u8> {
+    (0..=u8::MAX).filter(move |midi| mask & key(*midi) != 0)
 }
 
 impl Runner {
@@ -750,6 +755,7 @@ impl Runner {
             transpose: 0,
             entered: [UNENTERED; 128],
             open: [0; 128],
+            fed: 0,
             passed: 0,
             leaving: false,
         }
@@ -757,6 +763,10 @@ impl Runner {
 
     pub fn join(&mut self, sounding: u128) {
         self.passed = sounding;
+        for midi in pitches(sounding & !self.fed) {
+            self.opened(midi);
+        }
+        self.fed |= sounding;
     }
 
     pub fn retire(&mut self, leaving: bool) {
@@ -797,14 +807,12 @@ impl Runner {
     fn enter(&mut self, midi: u8) -> (Option<u8>, Option<u8>) {
         let entered = transposed(midi, self.transpose);
         let before = std::mem::replace(&mut self.entered[usize::from(midi)], entered.unwrap_or(UNENTERED));
-        ((before != UNENTERED && Some(before) != entered).then_some(before), entered)
+        ((before != UNENTERED && (Some(before) != entered || !self.arp.on)).then_some(before), entered)
     }
 
     fn leave(&mut self, midi: u8) -> Option<u8> {
-        match std::mem::replace(&mut self.entered[usize::from(midi)], UNENTERED) {
-            UNENTERED => transposed(midi, self.transpose),
-            entered => Some(entered),
-        }
+        let entered = std::mem::replace(&mut self.entered[usize::from(midi)], UNENTERED);
+        (entered != UNENTERED).then_some(entered)
     }
 
     pub fn expect(&mut self, arriving: Option<u8>) {
@@ -815,6 +823,11 @@ impl Runner {
         self.placed = Some(line);
         self.due = None;
         self.snapper.restart();
+    }
+
+    pub fn seek(&mut self, line: Transport) {
+        self.place(line);
+        self.open = std::array::from_fn(|midi| u8::from(self.fed & key(midi as u8) != 0));
     }
 
     pub fn holding(&self) -> bool {
@@ -872,14 +885,14 @@ impl Runner {
             }
         }
         self.snapper.release(sink);
-        let passed = std::mem::take(&mut self.passed);
-        for midi in (0..=u8::MAX).filter(|midi| passed & key(*midi) != 0) {
+        for midi in pitches(std::mem::take(&mut self.passed)) {
             sink.note_off(midi);
         }
         self.held_len = 0;
         self.cues_len = 0;
         self.entered = [UNENTERED; 128];
         self.open = [0; 128];
+        self.fed = 0;
         self.repool();
     }
 
@@ -893,14 +906,25 @@ impl Runner {
         *open = open.saturating_sub(1);
     }
 
+    fn holds(&self, midi: u8) -> bool {
+        self.open[usize::from(midi)] > 0
+    }
+
     pub fn note_on(&mut self, midi: u8, velocity: u8, articulation: Articulation, sink: &mut impl Sink, now: i64) {
         sink.at(now);
         self.opened(midi);
         if self.leaving {
+            if self.passes(midi) {
+                sink.note_off(midi);
+            }
             self.passed |= key(midi);
             sink.strike(midi, velocity, articulation);
             return;
         }
+        self.strike(midi, velocity, articulation, sink, now);
+    }
+
+    fn strike(&mut self, midi: u8, velocity: u8, articulation: Articulation, sink: &mut impl Sink, now: i64) {
         if self.unpass(midi) {
             sink.note_off(midi);
         }
@@ -928,7 +952,9 @@ impl Runner {
         self.closed(midi);
         if self.unpass(midi) {
             sink.note_off(midi);
-        } else if let Some(midi) = self.leave(midi) {
+        } else if !self.holds(midi)
+            && let Some(midi) = self.leave(midi)
+        {
             self.lift(midi, sink);
         }
     }
@@ -956,6 +982,28 @@ impl Runner {
 
     pub fn cue_off(&mut self, midi: u8, at: i64, sink: &mut impl Sink) {
         self.cue(Cue::Off { at, midi }, sink);
+    }
+
+    pub fn feed_on(&mut self, midi: u8, velocity: u8, articulation: Articulation, at: i64, sink: &mut impl Sink) {
+        if self.fed & key(midi) != 0 {
+            self.cue_off(midi, at, sink);
+        }
+        self.fed |= key(midi);
+        self.cue_on(midi, velocity, articulation, at, sink);
+    }
+
+    pub fn feed_off(&mut self, midi: u8, at: i64, sink: &mut impl Sink) {
+        if self.fed & key(midi) != 0 {
+            self.fed &= !key(midi);
+            self.cue_off(midi, at, sink);
+        }
+    }
+
+    pub fn unfeed(&mut self, sounding: u128, sink: &mut impl Sink) {
+        for midi in pitches(self.fed & !sounding) {
+            self.fed &= !key(midi);
+            self.note_off(midi, sink);
+        }
     }
 
     fn cue(&mut self, cue: Cue, sink: &mut impl Sink) {
@@ -1007,6 +1055,7 @@ impl Runner {
             let fates = self.fates(due);
             self.expect(due.iter().zip(&fates).filter(|(cue, fate)| **fate != Fate::Unheard && matches!(cue, Cue::On { .. })).map(|(cue, _)| cue.midi()).min());
             let open = self.counted(due);
+            let outlasting = self.outlasting(due);
             let mut taken = fates.map(|fate| fate != Fate::Usual);
             let (pairs, paired) = self.pair_due(due, &mut taken);
             for (cue, _) in due.iter().zip(taken).filter(|(cue, taken)| !taken && matches!(cue, Cue::Off { .. })) {
@@ -1023,7 +1072,7 @@ impl Runner {
                     self.passed = (self.passed & !key(from)) | key(to);
                     sink.legato(from, to, velocity, articulation);
                 } else {
-                    self.legato(from, to, velocity, articulation, sink, at);
+                    self.legato(from, to, outlasting & key(from) != 0, velocity, articulation, sink, at);
                 }
             }
             for (cue, _) in due.iter().zip(taken).filter(|(cue, taken)| !taken && matches!(cue, Cue::On { .. })) {
@@ -1095,6 +1144,17 @@ impl Runner {
         open
     }
 
+    fn outlasting(&self, due: &[Cue]) -> u128 {
+        let mut left = self.open;
+        for cue in due {
+            if let Cue::Off { midi, .. } = cue {
+                let left = &mut left[usize::from(*midi)];
+                *left = left.saturating_sub(1);
+            }
+        }
+        pitches(u128::MAX).filter(|midi| left[usize::from(*midi)] > 0).fold(0, |mask, midi| mask | key(midi))
+    }
+
     fn pair_due(&self, due: &[Cue], taken: &mut [bool; CUES]) -> ([(usize, usize); CUES], usize) {
         let (mut offs, mut ons) = ([0usize; CUES], [0usize; CUES]);
         let (mut offs_len, mut ons_len) = (0, 0);
@@ -1144,7 +1204,16 @@ impl Runner {
         (pairs, paired)
     }
 
-    fn legato(&mut self, from: u8, to: u8, velocity: u8, articulation: Articulation, sink: &mut impl Sink, now: i64) {
+    fn legato(&mut self, from: u8, to: u8, kept: bool, velocity: u8, articulation: Articulation, sink: &mut impl Sink, now: i64) {
+        self.closed(from);
+        self.opened(to);
+        if kept && from != to {
+            self.strike(to, velocity, articulation, sink, now);
+            return;
+        }
+        if self.unpass(to) {
+            sink.note_off(to);
+        }
         let left = self.leave(from);
         let (stale, entered) = self.enter(to);
         match (left, entered, stale) {

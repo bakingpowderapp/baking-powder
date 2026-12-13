@@ -31,12 +31,12 @@ impl Event {
     fn cue(self, runner: &mut Runner, at: i64, sink: &mut impl Sink, struck: Option<&MidiRow>) {
         let scaled = |velocity: u8| struck.map_or(velocity, |row| row.struck(velocity));
         match self {
-            Event::On { midi, velocity } => runner.cue_on(midi, scaled(velocity), Articulation::PLAIN, at, sink),
-            Event::Off { midi } => runner.cue_off(midi, at, sink),
-            Event::Strike { midi, velocity, articulation } => runner.cue_on(midi, scaled(velocity), articulation, at, sink),
+            Event::On { midi, velocity } => runner.feed_on(midi, scaled(velocity), Articulation::PLAIN, at, sink),
+            Event::Off { midi } => runner.feed_off(midi, at, sink),
+            Event::Strike { midi, velocity, articulation } => runner.feed_on(midi, scaled(velocity), articulation, at, sink),
             Event::Legato { from, to, velocity, articulation } => {
-                runner.cue_off(from, at, sink);
-                runner.cue_on(to, scaled(velocity), articulation, at, sink);
+                runner.feed_off(from, at, sink);
+                runner.feed_on(to, scaled(velocity), articulation, at, sink);
             }
         }
     }
@@ -300,6 +300,7 @@ impl Stream {
 
     pub(super) fn render(&mut self, runner: &mut Runner, fed: Option<&Stream>, struck: Option<&MidiRow>, d: &Dispatch) {
         self.now = d.now;
+        let above = fed.map_or(0, |fed| fed.sounding);
         let fed = fed.map_or(&[][..], |fed| &fed.events[if struck.is_some() { 0 } else { fed.primed.min(fed.events.len()) }..]);
         let mut cued = self.cue(runner, fed, 0, d.now, false, struck);
         runner.settle(self, d.now);
@@ -317,6 +318,7 @@ impl Stream {
             self.now = d.now + done as i64;
             cued = self.cue(runner, fed, cued, self.now, done >= d.frames, struck);
         }
+        runner.unfeed(above, self);
         self.spare_released(d.now);
         let scanned = self.scanned.min(self.events.len());
         self.onsets.hear(&self.events[scanned..]);

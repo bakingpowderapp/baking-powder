@@ -30,32 +30,33 @@ A multi-platform DAW in Rust. Every rule here is 35 words at most.
 15. Playback must be flawless; live playing and recording are low priority.
 16. Core aims for warm analogue hardware sound; CPU cost is not a primary concern.
 17. No effect runs away: at any setting, an input at or below full scale never grows into unbounded or extreme level. Hard pushing and clipping a few dB over are fine.
+18. Sound targets 48 kHz, 24-bit: playback, stored sounds and export. Keep full depth everywhere; higher sample rates aren't a goal.
 
 ## Text
 
-18. Preset descriptions: twelve words at most, what the sound is.
+19. Preset descriptions: twelve words at most, what the sound is.
 
 ## Map
 
-19. Nothing outside this tree is this repo's job: never check, read, edit or plan for it unless asked. [index.md](index.md) lists those folders.
+20. Nothing outside this tree is this repo's job: never check, read, edit or plan for it unless asked. [index.md](index.md) lists those folders.
 
 ## Songs
 
-20. A saved song holds every sound it uses, so it opens on any platform without a sample library; disk files never change it.
+21. A saved song holds every sound it uses, so it opens on any platform without a sample library; disk files never change it.
 
 ## Behaviour
 
-21. No sometimes behaviour: an action always works or is never offered.
+22. No sometimes behaviour: an action always works or is never offered.
 
 ## Repos
 
-22. A new repo the owner asks you to push is always created private.
+23. A new repo the owner asks you to push is always created private.
 
 ## MCP
 
-23. Agent tooling stays in `mcp/` and `serve.rs`; agents use the same features people do.
-24. Agents are the MCP's users: act freely on their feedback, and fix every MCP misreport, false warning or silent drop you find rather than leaving it.
+24. Agent tooling stays in `mcp/` and `serve.rs`; agents use the same features people do.
+25. Agents are the MCP's users: act freely on their feedback, and fix every MCP misreport, false warning or silent drop you find rather than leaving it.
 
 ## History
 
-25. [docs/notable-commits.md](docs/notable-commits.md) lists notable commits, including where to restore controls trimmed from Chorus, Flanger and Phaser.
+26. [docs/notable-commits.md](docs/notable-commits.md) lists notable commits, including where to restore controls trimmed from Chorus, Flanger and Phaser.

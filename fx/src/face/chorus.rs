@@ -51,7 +51,7 @@ macro_rules! band_view {
         viewed(
             [
                 title(0, 0, "MODE"),
-                desc(unless(pick(1, 0, 2, $band, "MODE", choose!(ChorusMode::ALL, bands[$n].stage.mode), ChorusMode::LABELS), beyond_band::<$n>), "Standard sweeps one tap, Classic sweeps it on a log curve, Ensemble sweeps three"),
+                desc(unless(pick(1, 0, 4, $band, "MODE", choose!(ChorusMode::ALL, bands[$n].stage.mode), ChorusMode::LABELS), beyond_band::<$n>), "Standard sweeps one tap, Classic sweeps it on a log curve, Ensemble sweeps three"),
                 title(0, 4, "CROSSOVER"),
                 slope::<ChorusStage>(),
                 title(0, 7, "LFO"),

@@ -634,6 +634,13 @@ enum Cue {
     Off { at: i64, midi: u8 },
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Fate {
+    Usual,
+    AfterStrikes,
+    Unheard,
+}
+
 impl Cue {
     fn at(self) -> i64 {
         match self {
@@ -704,6 +711,7 @@ pub struct Runner {
     snapper: Snapper,
     transpose: i8,
     entered: [u8; 128],
+    open: [u8; 128],
     passed: u128,
     leaving: bool,
 }
@@ -741,6 +749,7 @@ impl Runner {
             snapper: Snapper::new(),
             transpose: 0,
             entered: [UNENTERED; 128],
+            open: [0; 128],
             passed: 0,
             leaving: false,
         }
@@ -870,11 +879,23 @@ impl Runner {
         self.held_len = 0;
         self.cues_len = 0;
         self.entered = [UNENTERED; 128];
+        self.open = [0; 128];
         self.repool();
+    }
+
+    fn opened(&mut self, midi: u8) {
+        let open = &mut self.open[usize::from(midi)];
+        *open = open.saturating_add(1);
+    }
+
+    fn closed(&mut self, midi: u8) {
+        let open = &mut self.open[usize::from(midi)];
+        *open = open.saturating_sub(1);
     }
 
     pub fn note_on(&mut self, midi: u8, velocity: u8, articulation: Articulation, sink: &mut impl Sink, now: i64) {
         sink.at(now);
+        self.opened(midi);
         if self.leaving {
             self.passed |= key(midi);
             sink.strike(midi, velocity, articulation);
@@ -904,6 +925,7 @@ impl Runner {
     }
 
     pub fn note_off(&mut self, midi: u8, sink: &mut impl Sink) {
+        self.closed(midi);
         if self.unpass(midi) {
             sink.note_off(midi);
         } else if let Some(midi) = self.leave(midi) {
@@ -937,9 +959,10 @@ impl Runner {
     }
 
     fn cue(&mut self, cue: Cue, sink: &mut impl Sink) {
-        for now in [cue.at() - 1, cue.at()] {
-            if self.cues_len == CUES {
-                self.play_due(sink, now);
+        if self.cues_len == CUES {
+            let first = self.cues[..self.cues_len].iter().map(|queued| queued.at()).min().unwrap_or(cue.at());
+            if first <= cue.at() {
+                self.play_due(sink, first);
             }
         }
         if self.cues_len < CUES {
@@ -974,14 +997,17 @@ impl Runner {
         }
         self.cues_len = kept;
         let due = &due[..due_len];
-        self.expect(due.iter().filter(|cue| matches!(cue, Cue::On { .. })).map(|cue| cue.midi()).min());
         if self.arp.on {
+            self.expect(due.iter().filter(|cue| matches!(cue, Cue::On { .. })).map(|cue| cue.midi()).min());
             for cue in due {
                 sink.at(cue.at());
                 self.play(*cue, sink);
             }
         } else {
-            let mut taken = [false; CUES];
+            let fates = self.fates(due);
+            self.expect(due.iter().zip(&fates).filter(|(cue, fate)| **fate != Fate::Unheard && matches!(cue, Cue::On { .. })).map(|(cue, _)| cue.midi()).min());
+            let open = self.counted(due);
+            let mut taken = fates.map(|fate| fate != Fate::Usual);
             let (pairs, paired) = self.pair_due(due, &mut taken);
             for (cue, _) in due.iter().zip(taken).filter(|(cue, taken)| !taken && matches!(cue, Cue::Off { .. })) {
                 sink.at(cue.at());
@@ -1004,9 +1030,69 @@ impl Runner {
                 sink.at(cue.at());
                 self.play(*cue, sink);
             }
+            for (cue, _) in due.iter().zip(fates).filter(|(_, fate)| *fate == Fate::AfterStrikes) {
+                sink.at(cue.at());
+                self.play(*cue, sink);
+            }
+            self.open = open;
         }
         self.expect(None);
         sink.at(now);
+    }
+
+    fn fates(&self, due: &[Cue]) -> [Fate; CUES] {
+        let mut fates = [Fate::Usual; CUES];
+        let (mut ended, mut matched, mut kept) = ([0u8; 128], [false; CUES], [false; CUES]);
+        let (mut shorts, mut shorts_len) = ([(0usize, 0usize); CUES], 0);
+        for (index, cue) in due.iter().enumerate() {
+            let Cue::Off { midi, .. } = *cue else {
+                continue;
+            };
+            let pitch = usize::from(midi);
+            if ended[pitch] < self.open[pitch].max(u8::from(self.passes(midi))) {
+                ended[pitch] += 1;
+                continue;
+            }
+            if let Some(on) = (0..index).rev().find(|&at| !matched[at] && matches!(due[at], Cue::On { .. }) && due[at].midi() == midi) {
+                matched[on] = true;
+                shorts[shorts_len] = (on, index);
+                shorts_len += 1;
+            }
+        }
+        let still_struck = |midi: u8| due.iter().zip(&matched).any(|(cue, matched)| !matched && matches!(cue, Cue::On { .. }) && cue.midi() == midi);
+        let joins = |cue: &Cue| matches!(cue, Cue::On { articulation, .. } if articulation.join != Join::Play);
+        for &(on, off) in shorts[..shorts_len].iter().rev() {
+            let midi = due[off].midi();
+            if still_struck(midi) {
+                kept[on] = true;
+                continue;
+            }
+            let heard_later = || (off + 1..due.len()).filter(|&later| fates[later] != Fate::Unheard);
+            let restruck = heard_later().any(|later| matches!(due[later], Cue::On { .. }) && due[later].midi() == midi);
+            let handed_over = joins(&due[on]) && heard_later().any(|later| (!matched[later] || kept[later]) && joins(&due[later]));
+            let instant = due[on].at() == due[off].at();
+            if instant && (restruck || handed_over) {
+                fates[on] = Fate::Unheard;
+                fates[off] = Fate::Unheard;
+            } else if restruck {
+                fates[off] = Fate::Unheard;
+            } else {
+                fates[off] = Fate::AfterStrikes;
+            }
+        }
+        fates
+    }
+
+    fn counted(&self, due: &[Cue]) -> [u8; 128] {
+        let mut open = self.open;
+        for cue in due {
+            let open = &mut open[usize::from(cue.midi())];
+            *open = match cue {
+                Cue::On { .. } => open.saturating_add(1),
+                Cue::Off { .. } => open.saturating_sub(1),
+            };
+        }
+        open
     }
 
     fn pair_due(&self, due: &[Cue], taken: &mut [bool; CUES]) -> ([(usize, usize); CUES], usize) {
@@ -1014,11 +1100,12 @@ impl Runner {
         let (mut offs_len, mut ons_len) = (0, 0);
         for (index, cue) in due.iter().enumerate() {
             match cue {
-                Cue::Off { midi, .. } if self.passes(*midi) != self.leaving => {}
+                Cue::Off { midi, .. } if taken[index] || self.passes(*midi) != self.leaving => {}
                 Cue::Off { .. } => {
                     offs[offs_len] = index;
                     offs_len += 1;
                 }
+                Cue::On { .. } if taken[index] => {}
                 Cue::On { articulation, .. } if articulation.join != Join::Play => {
                     ons[ons_len] = index;
                     ons_len += 1;

@@ -219,9 +219,12 @@ impl Stream {
         self.sounding
     }
 
-    pub(in crate::audio) fn join(&mut self, sounding: u128) {
-        self.sounding = sounding;
-        self.onsets.heard = sounding;
+    pub(in crate::audio) fn join(&mut self, above: &mut Stream) {
+        std::mem::swap(&mut self.events, &mut above.events);
+        (self.now, self.clocked, self.sounding, self.opened, self.primed, self.scanned, self.spared) = (above.now, above.clocked, above.sounding, above.opened, above.primed, above.scanned, above.spared);
+        self.onsets.heard = above.onsets.heard;
+        above.onsets.hear(&self.events[self.scanned.min(self.events.len())..]);
+        above.clear();
     }
 
     pub(super) fn copy_from(&mut self, other: &Stream) {

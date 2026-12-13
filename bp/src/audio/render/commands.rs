@@ -655,11 +655,11 @@ fn takes_notes(insert: &Insert) -> bool {
 }
 
 fn join(above: &Mutex<Option<Insert>>, insert: &mut Insert) -> bool {
-    match (grab(above).as_deref(), insert) {
+    match (grab(above).as_deref_mut(), insert) {
         (Some(Some(Insert::Core { .. })), Insert::Core { .. }) => true,
         (Some(Some(Insert::Midi { stream: fed, .. })), Insert::Midi { runner, stream, .. }) => {
             runner.join(fed.sounding());
-            stream.join(fed.sounding());
+            stream.join(fed);
             true
         }
         _ => false,

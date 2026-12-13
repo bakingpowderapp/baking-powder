@@ -13,7 +13,6 @@ const GUARD_HOPS: usize = 20;
 const LOUDER_DB: f64 = 3.0;
 const BACK_HOPS: usize = 1;
 const FLOOR: f64 = 1e-10;
-const FULL_SCALE: f64 = 32_768.0;
 const PRE_ROLL_SECONDS: f64 = 0.010;
 const FADE_SECONDS: f64 = 0.0015;
 const CROSSING_SECONDS: f64 = 0.010;
@@ -88,7 +87,7 @@ fn hop_powers(wave: &Wave, hop: usize) -> (Vec<f64>, Vec<f64>) {
     for h in 0..hops {
         let (mut sum, mut rise) = (0.0, 0.0);
         for frame in h * hop..(h + 1) * hop {
-            let x = wave.mono(frame) / FULL_SCALE;
+            let x = wave.mono(frame);
             sum += x * x;
             rise += (x - last) * (x - last);
             last = x;

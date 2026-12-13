@@ -6,7 +6,6 @@ const KNOT: usize = 16;
 const ATTACK_SECONDS: f64 = 0.003;
 const RELEASE_SECONDS: f64 = 0.012;
 const ROUNDING_ROOM: f64 = 1e-5;
-const FULL_SCALE: f64 = 32_768.0;
 const KNOTS_BETWEEN_LOOKS: usize = 1 << 12;
 const REST: Duration = Duration::from_millis(40);
 const SWAP_SECONDS: f64 = 0.005;
@@ -80,9 +79,9 @@ impl Lid {
         let (smear, most) = (Span::RAMP * rate, ceiling.gain() * (1.0 - ROUNDING_ROOM));
         let allowed = |frame: usize| {
             let at = frame * channels;
-            let loudest = wave.pcm[at..at + channels].iter().map(|sample| sample.unsigned_abs()).max().unwrap_or(0);
+            let loudest = wave.samples[at..at + channels].iter().fold(0.0f32, |loudest, sample| loudest.max(sample.abs()));
             let level = gain * shaped(regions, smear, frame as f64) * fades.gain(frame as f64 / rate) as f32;
-            let heard = f64::from(loudest) / FULL_SCALE * f64::from(level);
+            let heard = f64::from(loudest) * f64::from(level);
             if heard > most { most / heard } else { 1.0 }
         };
         let (attack, release) = (ATTACK_SECONDS * rate, RELEASE_SECONDS * rate);

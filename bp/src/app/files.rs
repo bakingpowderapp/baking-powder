@@ -86,7 +86,7 @@ pub(super) const EXPORT_ITEMS: [(Export, &str); 4] = [
 ];
 
 const VERSIONS_MANUAL: &str = "a save file's snapshots of the document, each with savedAt; an export may drop them";
-const WAVES_MANUAL: &str = "wave pool: name, sampleRateHz, channels, sourcePath, pcm16Base64. Unloaded waves keep name/sourcePath; reads and audio-free exports give seconds in place of samples. Missing samples load from sourcePath or a matching WAV in browser folders; resaving embeds them.";
+const WAVES_MANUAL: &str = "wave pool: name, sampleRateHz, channels, sourcePath, and the samples, little-endian and interleaved, at their source's depth: pcm16Base64 for 8- or 16-bit, pcm24Base64 for 24, float32Base64 for float or 32-bit. Unloaded waves keep name/sourcePath; reads and audio-free exports give seconds and sampleFormat, pcm16, pcm24 or float32, in place of samples. Missing samples load from sourcePath or a matching WAV in browser folders; resaving embeds them.";
 const FOLDERS_MANUAL: &str = "read only: absolute paths of the browser's folders, in order; left out for none; library with add true asks the user to add one";
 const FOLDER_PROMPT_MANUAL: &str = "read only: the app's folder prompts, asked by library with add true or the user's own add, oldest first: the last 8, and every unanswered one. Each holds asked, the folder it named, left out when it named none; state, waiting behind an earlier prompt, open while it waits for the user, picked once they chose a folder or cancelled once they closed it; and folder, the one picked, which joins folders and may differ from asked. Left out until one is asked";
 pub(super) type Fresh = fn() -> Track;
@@ -210,13 +210,12 @@ fn silenced(track: &Track) -> Track {
 }
 
 pub(super) fn trimmed(wave: Wave, least: usize) -> Wave {
-    let floor = wav::quantized(FLATTEN_SILENCE).unsigned_abs();
     let channels = wave.channels.max(1);
-    let sounding = wave.pcm.iter().rposition(|sample| sample.unsigned_abs() > floor).map_or(0, |at| at / channels + 1);
+    let sounding = wave.samples.iter().rposition(|sample| sample.abs() > FLATTEN_SILENCE).map_or(0, |at| at / channels + 1);
     let frames = sounding.max(least).min(wave.frames());
-    let Wave { name, rate, mut pcm, .. } = wave;
-    pcm.truncate(frames * channels);
-    Wave::sound(name, rate, channels, pcm)
+    let Wave { name, rate, depth, mut samples, .. } = wave;
+    samples.truncate(frames * channels);
+    Wave::sound(name, rate, channels, depth, samples)
 }
 
 pub(super) enum Rendering {

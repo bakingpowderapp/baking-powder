@@ -77,8 +77,10 @@ const FORMAT_FLOAT: u16 = 3;
 const RATE_LEAST: u32 = 8_000;
 const RATE_MOST: u32 = 384_000;
 pub const LONGEST_SECONDS: usize = 600;
-const PEAK_SCALE: u32 = 32_768;
+const PEAK_STEPS: f32 = 255.0;
 const SCALE_16: f32 = 32_768.0;
+const SCALE_24: f32 = SCALE;
+const SCALE_32: f32 = 2_147_483_648.0;
 pub const FINE: usize = 64;
 pub const COARSE: usize = 4096;
 const ZEROS: usize = 32;
@@ -137,12 +139,101 @@ pub enum Refusal {
     TooLong,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub enum Depth {
+    Pcm16,
+    Pcm24,
+    Float32,
+}
+
+impl Depth {
+    const ALL: [Depth; 3] = [Depth::Pcm16, Depth::Pcm24, Depth::Float32];
+
+    fn name(self) -> &'static str {
+        match self {
+            Depth::Pcm16 => "pcm16",
+            Depth::Pcm24 => "pcm24",
+            Depth::Float32 => "float32",
+        }
+    }
+
+    fn key(self) -> String {
+        format!("{}Base64", self.name())
+    }
+
+    fn width(self) -> usize {
+        match self {
+            Depth::Pcm16 => 2,
+            Depth::Pcm24 => 3,
+            Depth::Float32 => 4,
+        }
+    }
+
+    fn steps(self, sample: f32) -> i32 {
+        let scale = if self == Depth::Pcm16 { SCALE_16 } else { SCALE_24 };
+        (sample * scale).round().clamp(-scale, scale - 1.0) as i32
+    }
+
+    pub fn quantized(self, sample: f32) -> f32 {
+        match self {
+            Depth::Pcm16 => self.steps(sample) as f32 / SCALE_16,
+            Depth::Pcm24 => self.steps(sample) as f32 / SCALE_24,
+            Depth::Float32 => finite(sample),
+        }
+    }
+
+    fn put(self, sample: f32, bytes: &mut Vec<u8>) {
+        match self {
+            Depth::Pcm16 => bytes.extend_from_slice(&self.steps(sample).to_le_bytes()[..2]),
+            Depth::Pcm24 => bytes.extend_from_slice(&self.steps(sample).to_le_bytes()[..3]),
+            Depth::Float32 => bytes.extend_from_slice(&sample.to_le_bytes()),
+        }
+    }
+
+    fn read(self, b: &[u8]) -> f32 {
+        match self {
+            Depth::Pcm16 => pcm16(b),
+            Depth::Pcm24 => pcm24(b),
+            Depth::Float32 => float32(b),
+        }
+    }
+}
+
+fn finite(sample: f32) -> f32 {
+    if sample.is_finite() { sample } else { 0.0 }
+}
+
+fn pcm8(b: &[u8]) -> f32 {
+    f32::from(i16::from(b[0]) - 128) / 128.0
+}
+
+fn pcm16(b: &[u8]) -> f32 {
+    f32::from(i16::from_le_bytes([b[0], b[1]])) / SCALE_16
+}
+
+fn pcm24(b: &[u8]) -> f32 {
+    (i32::from_le_bytes([0, b[0], b[1], b[2]]) >> 8) as f32 / SCALE_24
+}
+
+fn pcm32(b: &[u8]) -> f32 {
+    i32::from_le_bytes([b[0], b[1], b[2], b[3]]) as f32 / SCALE_32
+}
+
+fn float32(b: &[u8]) -> f32 {
+    finite(f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+}
+
+fn float64(b: &[u8]) -> f32 {
+    finite(f64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]) as f32)
+}
+
 pub struct Wave {
     pub name: String,
     pub path: Option<String>,
     pub rate: f64,
     pub channels: usize,
-    pub pcm: Vec<i16>,
+    pub depth: Depth,
+    pub samples: Vec<f32>,
     pub fine: Vec<u8>,
     pub coarse: Vec<u8>,
     written: OnceLock<(usize, Arc<str>)>,
@@ -153,6 +244,7 @@ struct Format {
     channels: usize,
     rate: u32,
     bits: u16,
+    valid: u16,
 }
 
 fn u16_at(bytes: &[u8], at: usize) -> Option<u16> {
@@ -166,31 +258,33 @@ fn u32_at(bytes: &[u8], at: usize) -> Option<u32> {
 impl Format {
     fn parse(body: &[u8]) -> Option<Format> {
         let mut tag = u16_at(body, 0)?;
+        let bits = u16_at(body, 14)?;
+        let mut valid = bits;
         if tag == FORMAT_EXTENSIBLE {
             tag = u16_at(body, 24)?;
+            valid = u16_at(body, 18).filter(|&valid| valid > 0).map_or(bits, |valid| valid.min(bits));
         }
         let channels = usize::from(u16_at(body, 2)?);
         let rate = u32_at(body, 4)?;
-        let bits = u16_at(body, 14)?;
-        (channels > 0 && (RATE_LEAST..=RATE_MOST).contains(&rate)).then_some(Format { tag, channels, rate, bits })
+        (channels > 0 && (RATE_LEAST..=RATE_MOST).contains(&rate)).then_some(Format { tag, channels, rate, bits, valid })
     }
 
-    fn decoder(&self) -> Option<fn(&[u8]) -> i16> {
+    fn decoder(&self) -> Option<(Depth, fn(&[u8]) -> f32)> {
         Some(match (self.tag, self.bits) {
-            (FORMAT_PCM, 8) => |b| (i16::from(b[0]) - 128) << 8,
-            (FORMAT_PCM, 16) => |b| i16::from_le_bytes([b[0], b[1]]),
-            (FORMAT_PCM, 24) => |b| i16::from_le_bytes([b[1], b[2]]),
-            (FORMAT_PCM, 32) => |b| i16::from_le_bytes([b[2], b[3]]),
-            (FORMAT_FLOAT, 32) => |b| (f32::from_le_bytes([b[0], b[1], b[2], b[3]]).clamp(-1.0, 1.0) * (SCALE_16 - 1.0)).round() as i16,
-            (FORMAT_FLOAT, 64) => |b| (f64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]).clamp(-1.0, 1.0) * f64::from(SCALE_16 - 1.0)).round() as i16,
+            (FORMAT_PCM, 8) => (Depth::Pcm16, pcm8),
+            (FORMAT_PCM, 16) => (Depth::Pcm16, pcm16),
+            (FORMAT_PCM, 24) => (Depth::Pcm24, pcm24),
+            (FORMAT_PCM, 32) => (if self.valid <= 24 { Depth::Pcm24 } else { Depth::Float32 }, pcm32),
+            (FORMAT_FLOAT, 32) => (Depth::Float32, float32),
+            (FORMAT_FLOAT, 64) => (Depth::Float32, float64),
             _ => return None,
         })
     }
 }
 
-fn loudest(pcm: &[i16]) -> u8 {
-    let peak = pcm.iter().map(|sample| sample.unsigned_abs()).max().unwrap_or(0);
-    ((u32::from(peak) * 255 + PEAK_SCALE / 2) / PEAK_SCALE).min(255) as u8
+fn loudest(samples: &[f32]) -> u8 {
+    let peak = samples.iter().fold(0.0f32, |peak, sample| peak.max(sample.abs()));
+    (peak * PEAK_STEPS).round().min(PEAK_STEPS) as u8
 }
 
 pub fn quantized(sample: f32) -> i16 {
@@ -199,18 +293,18 @@ pub fn quantized(sample: f32) -> i16 {
 
 impl Wave {
     pub fn missing(name: String, path: Option<String>) -> Wave {
-        Wave { name, path, rate: f64::from(SAMPLE_RATE), channels: 1, pcm: Vec::new(), fine: Vec::new(), coarse: Vec::new(), written: OnceLock::new() }
+        Wave { name, path, rate: f64::from(SAMPLE_RATE), channels: 1, depth: Depth::Pcm16, samples: Vec::new(), fine: Vec::new(), coarse: Vec::new(), written: OnceLock::new() }
     }
 
     pub fn renamed(&self, name: &str) -> Wave {
-        Wave { name: String::from(name), path: self.path.clone(), rate: self.rate, channels: self.channels, pcm: self.pcm.clone(), fine: self.fine.clone(), coarse: self.coarse.clone(), written: OnceLock::new() }
+        Wave { name: String::from(name), path: self.path.clone(), rate: self.rate, channels: self.channels, depth: self.depth, samples: self.samples.clone(), fine: self.fine.clone(), coarse: self.coarse.clone(), written: OnceLock::new() }
     }
 
-    pub fn sound(name: String, rate: f64, channels: usize, pcm: Vec<i16>) -> Wave {
-        let fine: Vec<u8> = pcm.chunks(FINE * channels).map(loudest).collect();
+    pub fn sound(name: String, rate: f64, channels: usize, depth: Depth, samples: Vec<f32>) -> Wave {
+        let fine: Vec<u8> = samples.chunks(FINE * channels).map(loudest).collect();
         let coarse = fine.chunks(COARSE / FINE).map(|run| run.iter().copied().max().unwrap_or(0)).collect();
         LazyLock::force(&KERNEL);
-        Wave { name, path: None, rate, channels, pcm, fine, coarse, written: OnceLock::new() }
+        Wave { name, path: None, rate, channels, depth, samples, fine, coarse, written: OnceLock::new() }
     }
 
     fn header(&self) -> Vec<(String, Json)> {
@@ -226,6 +320,7 @@ impl Wave {
     pub fn summary(&self) -> Json {
         let mut fields = self.header();
         fields.push((String::from("seconds"), Json::Number(self.frames() as f64 / self.rate)));
+        fields.push((String::from("sampleFormat"), Json::from(self.depth.name())));
         self.sourced(&mut fields);
         Json::Object(fields)
     }
@@ -233,8 +328,21 @@ impl Wave {
     pub fn to_json(&self) -> Json {
         let mut fields = self.header();
         self.sourced(&mut fields);
-        fields.push((String::from("pcm16Base64"), Json::Array(base64::lines(&self.pcm).into_iter().map(Json::String).collect())));
+        fields.push((self.depth.key(), Json::Array(self.encoded())));
         Json::Object(fields)
+    }
+
+    fn encoded(&self) -> Vec<Json> {
+        let mut bytes = Vec::with_capacity(base64::BYTES_PER_LINE);
+        self.samples.chunks(base64::BYTES_PER_LINE / self.depth.width()).map(|line| {
+            bytes.clear();
+            line.iter().for_each(|&sample| self.depth.put(sample, &mut bytes));
+            Json::String(base64::encode(&bytes))
+        }).collect()
+    }
+
+    pub fn encoded_in(json: &Json) -> bool {
+        Depth::ALL.iter().any(|depth| json.get(&depth.key()).is_some())
     }
 
     pub fn to_json_at(&self, depth: usize) -> Json {
@@ -249,12 +357,14 @@ impl Wave {
         let name = String::from(json.get("name").and_then(Json::as_str)?);
         let rate = json.get("sampleRateHz").and_then(Json::as_f64).filter(|rate| (f64::from(RATE_LEAST)..=f64::from(RATE_MOST)).contains(rate))?;
         let channels = json.get("channels").and_then(Json::as_i64).map_or(1, |channels| channels.clamp(1, 2) as usize);
-        let mut pcm = base64::words(json.get("pcm16Base64").and_then(Json::as_array)?.iter().filter_map(Json::as_str))?;
-        pcm.truncate(pcm.len() / channels * channels);
-        if pcm.len() / channels > rate as usize * LONGEST_SECONDS {
+        let (depth, lines) = Depth::ALL.iter().find_map(|&depth| Some((depth, json.get(&depth.key())?.as_array()?)))?;
+        let bytes = base64::bytes(lines.iter().filter_map(Json::as_str))?;
+        let stride = depth.width() * channels;
+        if bytes.len() / stride > rate as usize * LONGEST_SECONDS {
             return None;
         }
-        let mut wave = Wave::sound(name, rate, channels, pcm);
+        let samples = bytes[..bytes.len() / stride * stride].chunks_exact(depth.width()).map(|sample| depth.read(sample)).collect();
+        let mut wave = Wave::sound(name, rate, channels, depth, samples);
         wave.path = json.get("sourcePath").and_then(Json::as_str).map(String::from);
         Some(wave)
     }
@@ -278,7 +388,7 @@ impl Wave {
         let (Some(format), Some(data)) = (format, data) else {
             return Err(Refusal::Unreadable);
         };
-        let decode = format.decoder().ok_or(Refusal::Unreadable)?;
+        let (depth, decode) = format.decoder().ok_or(Refusal::Unreadable)?;
         let width = usize::from(format.bits / 8);
         let stride = width * format.channels;
         let frames = data.len() / stride;
@@ -286,13 +396,13 @@ impl Wave {
             return Err(Refusal::TooLong);
         }
         let channels = format.channels.min(2);
-        let mut pcm = Vec::with_capacity(frames * channels);
+        let mut samples = Vec::with_capacity(frames * channels);
         for frame in data.chunks_exact(stride) {
             for channel in 0..channels {
-                pcm.push(decode(&frame[channel * width..(channel + 1) * width]));
+                samples.push(depth.quantized(decode(&frame[channel * width..(channel + 1) * width])));
             }
         }
-        let mut wave = Wave::sound(name, f64::from(format.rate), channels, pcm);
+        let mut wave = Wave::sound(name, f64::from(format.rate), channels, depth, samples);
         wave.path = Some(path);
         Ok(wave)
     }
@@ -303,25 +413,25 @@ impl Wave {
 
     pub fn wav_headed(&self, plain: bool) -> Vec<u8> {
         let mut file = Wav::headed(self.rate.round() as u32, self.frames(), plain);
-        for frame in self.pcm.chunks(self.channels) {
-            file.append(&[f32::from(frame[0]) / SCALE_16], &[f32::from(frame[self.channels - 1]) / SCALE_16]);
+        for frame in self.samples.chunks(self.channels) {
+            file.append(&frame[..1], &frame[self.channels - 1..]);
         }
         file.finish()
     }
 
     pub fn reversed(self) -> Wave {
-        let pcm: Vec<i16> = self.pcm.chunks(self.channels).rev().flatten().copied().collect();
-        Wave::sound(self.name, self.rate, self.channels, pcm)
+        let samples = self.samples.chunks(self.channels).rev().flatten().copied().collect();
+        Wave::sound(self.name, self.rate, self.channels, self.depth, samples)
     }
 
     pub fn frames(&self) -> usize {
-        self.pcm.len() / self.channels
+        self.samples.len() / self.channels
     }
 
     pub fn mono(&self, frame: usize) -> f64 {
         let at = frame * self.channels;
-        let left = f64::from(self.pcm[at]);
-        if self.channels == 2 { (left + f64::from(self.pcm[at + 1])) * 0.5 } else { left }
+        let left = f64::from(self.samples[at]);
+        if self.channels == 2 { (left + f64::from(self.samples[at + 1])) * 0.5 } else { left }
     }
 
     pub fn likeness(&self, from: f64, seconds: f64) -> Likeness {
@@ -346,7 +456,7 @@ impl Wave {
     }
 
     pub fn same_sound(&self, other: &Wave) -> bool {
-        self.rate == other.rate && self.channels == other.channels && self.pcm == other.pcm
+        self.rate == other.rate && self.channels == other.channels && self.depth == other.depth && self.samples == other.samples
     }
 
     pub fn seconds(&self) -> f64 {
@@ -369,12 +479,12 @@ impl Wave {
             let i = t as usize;
             let weight = table[i] + (table[i + 1] - table[i]) * (t - i as f64) as f32;
             let at = k as usize * self.channels;
-            let l = f32::from(self.pcm[at]);
-            let r = if self.channels == 2 { f32::from(self.pcm[at + 1]) } else { l };
+            let l = self.samples[at];
+            let r = if self.channels == 2 { self.samples[at + 1] } else { l };
             left += l * weight;
             right += r * weight;
         }
-        let gain = 1.0 / (SCALE_16 * stretch as f32);
+        let gain = 1.0 / stretch as f32;
         (left * gain, right * gain)
     }
 
@@ -385,7 +495,7 @@ impl Wave {
         if to - from < FINE as f64 {
             let first = (from.max(0.0) as usize).min(self.frames());
             let last = (to.ceil() as usize).clamp(first, self.frames());
-            return loudest(&self.pcm[first * self.channels..last * self.channels]);
+            return loudest(&self.samples[first * self.channels..last * self.channels]);
         }
         let (rung, bucket) = if to - from >= COARSE as f64 { (&self.coarse, COARSE) } else { (&self.fine, FINE) };
         let last = ((to / bucket as f64).ceil() as usize).min(rung.len());

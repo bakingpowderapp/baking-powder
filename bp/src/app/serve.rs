@@ -1782,7 +1782,7 @@ struct Preview {
 }
 
 struct Previewing {
-    mono: Vec<i16>,
+    mono: Vec<f32>,
     most: usize,
     cut: bool,
 }
@@ -1796,11 +1796,11 @@ impl Previewing {
     fn hear(&mut self, left: &[f32], right: &[f32]) {
         let room = self.most - self.mono.len();
         self.cut |= left.len() > room;
-        self.mono.extend(left.iter().zip(right).take(room).map(|(l, r)| crate::wav::quantized((l + r) * 0.5)));
+        self.mono.extend(left.iter().zip(right).take(room).map(|(l, r)| (l + r) * 0.5));
     }
 
     fn finish(self) -> Preview {
-        let wave = Wave::sound(String::new(), EXPORT_SAMPLE_RATE, 1, self.mono);
+        let wave = Wave::sound(String::new(), EXPORT_SAMPLE_RATE, 1, crate::wav::Depth::Float32, self.mono);
         let step = EXPORT_SAMPLE_RATE / f64::from(PREVIEW_RATE);
         let frames = (wave.frames() as f64 / step).floor() as usize;
         let data = (frames * 2) as u32;
@@ -1817,9 +1817,9 @@ impl Previewing {
         header.extend_from_slice(&16u16.to_le_bytes());
         header.extend_from_slice(b"data");
         header.extend_from_slice(&data.to_le_bytes());
-        let samples = (0..frames).map(|frame| crate::wav::quantized(wave.at(frame as f64 * step, step).0));
-        let words: Vec<i16> = header.as_chunks::<2>().0.iter().map(|pair| i16::from_le_bytes(*pair)).chain(samples).collect();
-        Preview { wav: crate::base64::lines(&words).concat(), cut: self.cut }
+        let mut bytes = header;
+        bytes.extend((0..frames).flat_map(|frame| crate::wav::quantized(wave.at(frame as f64 * step, step).0).to_le_bytes()));
+        Preview { wav: crate::base64::encode(&bytes), cut: self.cut }
     }
 }
 

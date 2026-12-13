@@ -420,7 +420,7 @@ impl App {
                 self.pool.sources.retain(|(known, _)| known != name);
                 self.pool.sources.push((String::from(name), String::from(source)));
             }
-            let encoded = entry.get("pcm16Base64").is_some();
+            let encoded = Wave::encoded_in(entry);
             let wave = if encoded { Wave::from_json(entry) } else { None };
             let lost = Lost { shown: String::from(name), path: None, forget: true };
             match wave {

@@ -13,9 +13,9 @@ fn turned(wave: Wave, cut: i64) -> Wave {
     let wave = trimmed(wave, 0);
     let channels = wave.channels.max(1);
     let from = usize::try_from(cut).unwrap_or(0).min(wave.frames());
-    let Wave { name, rate, pcm, .. } = wave;
-    let pcm = pcm[from * channels..].chunks_exact(channels).rev().flatten().copied().collect();
-    Wave::sound(name, rate, channels, pcm)
+    let Wave { name, rate, depth, samples, .. } = wave;
+    let samples = samples[from * channels..].chunks_exact(channels).rev().flatten().copied().collect();
+    Wave::sound(name, rate, channels, depth, samples)
 }
 
 impl App {

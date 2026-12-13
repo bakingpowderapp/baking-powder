@@ -850,6 +850,7 @@ pub fn bounce(name: String, clips: &[Clip], waves: &[Arc<Wave>], bpm: f64, start
     let plays = control::plays(0, &track, waves, bpm, &mut Vec::new(), &mut Lids::default());
     let rate = plays.first()?.wave.rate;
     let channels = if plays.iter().any(|play| play.wave.channels == 2) { 2 } else { 1 };
+    let depth = plays.iter().map(|play| play.wave.depth).fold(wav::Depth::Pcm24, Ord::max);
     let frames_per_beat = frames_per_beat(rate, bpm);
     let frames = (beats(end - start) * frames_per_beat).round() as usize;
     if frames == 0 || frames > rate as usize * wav::LONGEST_SECONDS {
@@ -870,7 +871,7 @@ pub fn bounce(name: String, clips: &[Clip], waves: &[Arc<Wave>], bpm: f64, start
     let (mut left, mut right) = (vec![0.0; EXPORT_BLOCK], vec![0.0; EXPORT_BLOCK]);
     let mut scale = 1.0f32;
     loop {
-        let mut pcm = Vec::with_capacity(frames * channels);
+        let mut samples = Vec::with_capacity(frames * channels);
         let mut peak = 0.0f32;
         let mut done = 0;
         while done < frames {
@@ -882,16 +883,16 @@ pub fn bounce(name: String, clips: &[Clip], waves: &[Arc<Wave>], bpm: f64, start
                 let fade = faded(done + at);
                 let (l, r) = (l / fade * scale, r / fade * scale);
                 peak = peak.max(l.abs()).max(r.abs());
-                pcm.push(wav::quantized(l));
+                samples.push(depth.quantized(l));
                 if channels == 2 {
-                    pcm.push(wav::quantized(r));
+                    samples.push(depth.quantized(r));
                 }
             }
             done += n;
         }
         if peak <= 1.0 || scale < 1.0 {
             let level = if scale < 1.0 { (-20.0 * f64::from(scale).log10()).min(File::DECIBELS) } else { 0.0 };
-            return Some((Wave::sound(name, rate, channels, pcm), level));
+            return Some((Wave::sound(name, rate, channels, depth, samples), level));
         }
         scale = 1.0 / peak;
     }

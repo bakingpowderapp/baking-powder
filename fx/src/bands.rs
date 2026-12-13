@@ -31,6 +31,10 @@ pub(crate) fn widened(l: f32, r: f32, width: f32) -> (f32, f32) {
     if (width - 1.0).abs() > WIDTH_UNITY_EPS { widen(l, r, width) } else { (l, r) }
 }
 
+pub(crate) fn kept(mix: f32, dry: f64) -> f32 {
+    1.0 - mix + dry as f32 * mix
+}
+
 fn level_of(peak: f32) -> f32 {
     (20.0 * peak.log10()).clamp(LEVEL_FLOOR_DB, 0.0)
 }

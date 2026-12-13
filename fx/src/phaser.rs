@@ -1,6 +1,6 @@
 use crate::lfo_shape::{begun, turns};
 use crate::Clock;
-use crate::bands::{Engine, GLIDE_SECONDS, Multiband};
+use crate::bands::{Engine, GLIDE_SECONDS, Multiband, kept};
 use sdk::dsp::{self, Mix, OnePoleHp};
 use crate::params::{self, Routing, STAGES};
 use std::f64::consts::PI;
@@ -447,7 +447,7 @@ impl Engine for PhaserEngine {
                 fade_left -= 1;
             }
             let mix = self.mix.tick(wet);
-            let held = 1.0 - mix;
+            let held = kept(mix, params.dry);
             l[i] = dsp::finite(held * dry[0] + mix * phased[0]);
             r[i] = dsp::finite(held * dry[1] + mix * phased[1]);
         }

@@ -30,6 +30,7 @@ params!(PhaserStage {
     lead feedback = 0.3, "feedback", -1.0..=1.0;
     number feedback_low_cut_hz = 120.0, "feedbackLowCutHz", PhaserStage::MIN_LOW_CUT_HZ..=PhaserStage::MAX_LOW_CUT_HZ;
     number feedback_high_cut_hz = 8000.0, "feedbackHighCutHz", PhaserStage::MIN_HIGH_CUT_HZ..=PhaserStage::HIGH_CUT_OFF_HZ;
+    number dry = 0.0, "dry", 0.0..=1.0;
     number blend = 0.5, "blend", 0.0..=1.0;
 });
 
@@ -73,12 +74,13 @@ stage!(PhaserStage, "phaser", |_| true, describe);
 
 pub type Phaser = Bands<PhaserStage>;
 
-bank!(pub PhaserKnobs: Phaser { rate_ratio, stage_offset, rate, depth, center, sweep_floor, sweep_ceiling, spread, stage_spread, phase, feedback, blend, low_cut, high_cut });
+bank!(pub PhaserKnobs: Phaser { rate_ratio, dry, stage_offset, rate, depth, center, sweep_floor, sweep_ceiling, spread, stage_spread, phase, feedback, blend, low_cut, high_cut });
 
 macro_rules! phaser_band {
     ($n:expr, $band:literal) => {
         PhaserKnobs {
             rate_ratio: Param::new($band, "RATE RATIO", field!(bands[$n].stage.rate_ratio), log(0.25, 4.0)),
+            dry: Param::new($band, "DRY", field!(bands[$n].stage.dry), UNIT),
             stage_offset: Param::new($band, "STAGE OFFSET", int!(bands[$n].stage.stage_offset), linear(-4.0, 4.0)),
             rate: Param::new($band, "RATE", field!(|p: &Phaser| p.bands[$n].stage.rate_hz, |p: &mut Phaser, v| p.bands[$n].stage.rate_hz = v), log(PhaserStage::MIN_RATE_HZ, PhaserStage::MAX_RATE_HZ)),
             depth: Param::new($band, "DEPTH", field!(bands[$n].stage.depth_octaves), skewed(0.0, PhaserStage::MAX_DEPTH_OCTAVES, 2.0)),
@@ -103,5 +105,5 @@ pub const PHASER4: PhaserKnobs = phaser_band!(3, "PHASER 4");
 
 const LEVELS: [BandLevels<Phaser>; SPLIT_BANDS] = Phaser::LEVELS;
 
-static FLAT: [Param<Phaser>; 71] = flat(&[&PHASER1.all(), &PHASER2.all(), &PHASER3.all(), &PHASER4.all(), &LEVELS[0].all(), &LEVELS[1].all(), &LEVELS[2].all(), &LEVELS[3].all(), &Phaser::CROSSOVERS]);
+static FLAT: [Param<Phaser>; 75] = flat(&[&PHASER1.all(), &PHASER2.all(), &PHASER3.all(), &PHASER4.all(), &LEVELS[0].all(), &LEVELS[1].all(), &LEVELS[2].all(), &LEVELS[3].all(), &Phaser::CROSSOVERS]);
 pub static PARAMS: &[Param<Phaser>] = &FLAT;

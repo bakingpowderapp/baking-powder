@@ -239,6 +239,8 @@ pub struct Wave {
     written: OnceLock<(usize, Arc<str>)>,
 }
 
+type Decode = fn(&[u8]) -> f32;
+
 struct Format {
     tag: u16,
     channels: usize,
@@ -269,7 +271,7 @@ impl Format {
         (channels > 0 && (RATE_LEAST..=RATE_MOST).contains(&rate)).then_some(Format { tag, channels, rate, bits, valid })
     }
 
-    fn decoder(&self) -> Option<(Depth, fn(&[u8]) -> f32)> {
+    fn decoder(&self) -> Option<(Depth, Decode)> {
         Some(match (self.tag, self.bits) {
             (FORMAT_PCM, 8) => (Depth::Pcm16, pcm8),
             (FORMAT_PCM, 16) => (Depth::Pcm16, pcm16),

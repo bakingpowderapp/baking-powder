@@ -927,6 +927,7 @@ fn clip_name(clip: &Json) -> String {
 pub struct Listening {
     pub span: Option<(f64, f64)>,
     pub lineup: Lineup,
+    pub unmuted: Vec<usize>,
     pub alone: Option<usize>,
     pub spans: Vec<(f64, f64)>,
     pub path: Option<Sink>,
@@ -939,6 +940,7 @@ pub fn listening(host: &mut dyn Host, args: &Json) -> Result<Listening, String> 
     let span = beats_arg(args, "fromBeat and untilBeat go together, untilBeat after fromBeat; or leave both out")?;
     let document = host.document();
     let lineup = Lineup::of(args, &document)?;
+    let unmuted = tracks_arg(args, "unmute", &document)?.unwrap_or_default();
     let alone = index_arg(args, "return", SEND_COUNT, &format!("return is a whole number from 0 to {}", SEND_COUNT - 1))?;
     if lineup.kept().is_some() && alone.is_some() {
         return Err(String::from("track and return each solo one thing; pass one of them"));
@@ -966,7 +968,7 @@ pub fn listening(host: &mut dyn Host, args: &Json) -> Result<Listening, String> 
         kept.free(&shelves)?;
     }
     let revision = host.revisions().mark(&document);
-    Ok(Listening { span, lineup, alone, spans, path, difference, against, revision })
+    Ok(Listening { span, lineup, unmuted, alone, spans, path, difference, against, revision })
 }
 
 fn index_arg(args: &Json, name: &str, most: usize, shape: &str) -> Result<Option<usize>, String> {

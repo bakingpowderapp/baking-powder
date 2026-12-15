@@ -82,6 +82,7 @@ struct Asked {
     span: (f64, f64),
     bpm: f64,
     lineup: mcp::Lineup,
+    unmuted: Vec<usize>,
     alone: Option<usize>,
     core: Option<CoreSolo>,
     against: Option<u64>,
@@ -680,11 +681,14 @@ impl App {
         if let Some(index) = spans.iter().position(|(from, until)| until <= from) {
             return Err(format!("spans {index}, beats {} to {}, lies outside beats {} to {}; pass fromBeat and untilBeat around it", asked.spans[index].0, asked.spans[index].1, span.0, span.1));
         }
-        let project = lined(self.project.clone(), &asked.lineup).map_err(absent)?;
+        let project = lined(self.project.clone(), &asked.lineup, &asked.unmuted).map_err(absent)?;
+        if let Some(refusal) = unmute_refused(&self.project, &asked.lineup, &asked.unmuted) {
+            return Err(refusal);
+        }
         let against = match &asked.against {
             Some((revision, document)) => {
                 let reference = Project::from_json(document).ok_or_else(|| format!("Revision {revision} would not read as a project"))?;
-                Some(lined(reference, &asked.lineup).map_err(|(track, count)| format!("Revision {revision} has no tracks/{track}: it had {}", mcp::counted(count, "track")))?)
+                Some(lined(reference, &asked.lineup, &asked.unmuted).map_err(|(track, count)| format!("Revision {revision} has no tracks/{track}: it had {}", mcp::counted(count, "track")))?)
             }
             None => None,
         };
@@ -707,15 +711,15 @@ impl App {
             }
         };
         let mut hasher = DefaultHasher::new();
-        (self.project.to_json().write(), start, end, &asked.lineup, asked.alone, core.map(|core| (core.row, core.effects)), revision, self.pool.kept).hash(&mut hasher);
+        (self.project.to_json().write(), start, end, &asked.lineup, &asked.unmuted, asked.alone, core.map(|core| (core.row, core.effects)), revision, self.pool.kept).hash(&mut hasher);
         let heard = audio::heard(&project);
         let scheduled = project.tracks.iter().zip(&heard).map(|(track, heard)| *heard && track.clips.iter().any(|clip| clip.start < end && clip.start + clip.length > start)).collect();
         let (hosts, dynamics) = dynamics_of(&project, span);
         let names = project.tracks.iter().map(|track| track.name.clone()).collect();
         let kept = asked.path.clone().map(|path| (path, false)).or_else(|| asked.difference.clone().map(|path| (path, true)));
-        let muted = muted_told(&project, &asked.lineup, asked.alone);
+        let muted = muted_told(&self.project, &project, &asked.lineup, asked.alone, &asked.unmuted);
         let keyed = still_keyed(&project, &asked.lineup, asked.alone);
-        Ok((Asked { key: hasher.finish(), revision: asked.revision, ticks: (start, end), span, bpm: project.bpm, lineup: asked.lineup.clone(), alone: asked.alone, core, against: revision, names, scheduled, hosts, dynamics, muted, keyed }, project, against, spans, kept))
+        Ok((Asked { key: hasher.finish(), revision: asked.revision, ticks: (start, end), span, bpm: project.bpm, lineup: asked.lineup.clone(), unmuted: asked.unmuted.clone(), alone: asked.alone, core, against: revision, names, scheduled, hosts, dynamics, muted, keyed }, project, against, spans, kept))
     }
 
     pub(super) fn tick_listen(&mut self) {
@@ -988,9 +992,9 @@ fn folder_name(path: &str) -> String {
     std::path::Path::new(path).file_name().and_then(|name| name.to_str()).map_or_else(|| String::from(path), String::from)
 }
 
-fn lined(mut project: Project, lineup: &mcp::Lineup) -> Result<Project, (usize, usize)> {
+fn lined(mut project: Project, lineup: &mcp::Lineup, unmuted: &[usize]) -> Result<Project, (usize, usize)> {
     let count = project.tracks.len();
-    if let Some(&track) = lineup.tracks().iter().find(|track| **track >= count) {
+    if let Some(&track) = lineup.tracks().iter().chain(unmuted).find(|track| **track >= count) {
         return Err((track, count));
     }
     match lineup {
@@ -1006,7 +1010,22 @@ fn lined(mut project: Project, lineup: &mcp::Lineup) -> Result<Project, (usize, 
             }
         }
     }
+    for &track in unmuted {
+        project.tracks[track].mute = false;
+    }
     Ok(project)
+}
+
+fn unmute_refused(project: &Project, lineup: &mcp::Lineup, unmuted: &[usize]) -> Option<String> {
+    let mcp::Lineup::Without(left) = lineup else {
+        return None;
+    };
+    let spoken = |track: usize| tracked(track, &project.tracks[track].name);
+    if let Some(&track) = unmuted.iter().find(|track| left.contains(track)) {
+        return Some(format!("{} is in both exclude and unmute: exclude leaves it out and unmute lets it sound, so name it in one of them", spoken(track)));
+    }
+    let (track, group) = unmuted.iter().find_map(|&track| project.group_of(track).filter(|group| left.contains(group)).map(|group| (track, group)))?;
+    Some(format!("{} is in unmute, but exclude leaves out its group {} and every member with it, so it could not sound: take it out of unmute, or name the group's other members in exclude in place of the group", spoken(track), spoken(group)))
 }
 
 fn unflat_told(unflat: files::Unflat) -> &'static str {
@@ -1090,9 +1109,18 @@ fn still_keyed(project: &Project, lineup: &mcp::Lineup, alone: Option<usize>) ->
     keyed.iter().map(|(track, rows)| format!("{} is left out but still keys {}", spoken(*track), named(&rows.iter().map(String::as_str).collect::<Vec<&str>>()))).collect()
 }
 
-fn muted_told(project: &Project, lineup: &mcp::Lineup, alone: Option<usize>) -> Vec<String> {
+fn feeds(project: &Project, send: usize, wanted: &[bool], track: usize) -> bool {
+    let aim = Aim::Send(send);
+    let sends = |track: usize| {
+        let owner = &project.tracks[track];
+        owner.sends[send] > 0.0 || owner.automation.curve(&aim).is_some() || owner.automation.wave(&aim).is_some()
+    };
+    sends(track) || project.group_of(track).is_some_and(sends) || project.members_of(track).into_iter().any(|member| wanted[member] && sends(member))
+}
+
+fn muted_told(song: &Project, project: &Project, lineup: &mcp::Lineup, alone: Option<usize>, unmuted: &[usize]) -> Vec<String> {
     let kept = lineup.kept();
-    if kept.is_none() && alone.is_none() {
+    if kept.is_none() && alone.is_none() && unmuted.is_empty() {
         return Vec::new();
     }
     let left = |track: usize| matches!(lineup, mcp::Lineup::Without(left) if left.contains(&track));
@@ -1102,49 +1130,61 @@ fn muted_told(project: &Project, lineup: &mcp::Lineup, alone: Option<usize>) -> 
     }
     let wanted = audio::heard(&open);
     let muted = |track: usize| project.tracks[track].mute && !left(track) && wanted[track];
+    let chosen = |track: usize| kept.is_some_and(|kept| kept.contains(&track));
     let spoken = |track: usize| tracked(track, &project.tracks[track].name);
     let listed = |tracks: &[usize]| {
         let names: Vec<String> = tracks.iter().map(|&track| spoken(track)).collect();
         named(&names.iter().map(String::as_str).collect::<Vec<&str>>())
     };
-    let cure = |tracks: &[usize]| match tracks {
-        [track] => format!("write mute false at tracks/{track} to hear it"),
-        _ => String::from("write mute false at each to hear them"),
+    let one = |tracks: &[usize], single: &'static str, many: &'static str| if tracks.len() == 1 { single } else { many };
+    let cure = |tracks: &[usize], hear: &str, hear_all: &str| match tracks {
+        [track] => format!("name tracks/{track} in unmute to {hear} in this listen, or write mute false at tracks/{track} to unmute it in the song"),
+        _ => format!("name them in unmute to {hear_all} in this listen, or write mute false at each to unmute them in the song"),
     };
     let count = project.tracks.len();
     let mut told = Vec::new();
-    if let Some(kept) = kept {
-        let own: Vec<usize> = (0..count).filter(|track| kept.contains(track) && muted(*track)).collect();
-        if !own.is_empty() {
-            let (is, stays) = if own.len() == 1 { ("is", "stays") } else { ("are", "stay") };
-            told.push(format!("{} {is} muted in the song and {stays} silent: {}", listed(&own), cure(&own)));
+    let own: Vec<usize> = (0..count).filter(|&track| chosen(track) && muted(track)).collect();
+    if !own.is_empty() {
+        told.push(format!("{} {} muted in the song and {} silent: {}", listed(&own), one(&own, "is", "are"), one(&own, "stays", "stay"), cure(&own, "hear it", "hear them")));
+    }
+    for group in (0..count).filter(|&group| project.tracks[group].group) {
+        let members = project.members_of(group);
+        if muted(group) && !chosen(group) {
+            let silenced: Vec<usize> = members.iter().copied().filter(|&member| chosen(member) || unmuted.contains(&member)).collect();
+            if !silenced.is_empty() {
+                let (stays, its, it) = if silenced.len() == 1 { ("stays", "its", "it") } else { ("stay", "their", "them") };
+                told.push(format!("{} {stays} silent, {its} group {} being muted in the song: name tracks/{group} in unmute to hear {it} in this listen, or write mute false at tracks/{group} to unmute the group in the song", listed(&silenced), spoken(group)));
+            }
         }
-        for group in (0..count).filter(|&group| project.tracks[group].group) {
-            let members = project.members_of(group);
-            if !kept.contains(&group) {
-                let silenced: Vec<usize> = members.into_iter().filter(|member| muted(group) && kept.contains(member)).collect();
-                if !silenced.is_empty() {
-                    let (stays, its, it) = if silenced.len() == 1 { ("stays", "its", "it") } else { ("stay", "their", "them") };
-                    told.push(format!("{} {stays} silent, {its} group {} being muted in the song: write mute false at tracks/{group} to hear {it}", listed(&silenced), spoken(group)));
-                }
-            } else if !project.tracks[group].mute {
-                let thinned: Vec<usize> = members.into_iter().filter(|member| !kept.contains(member) && muted(*member)).collect();
-                if !thinned.is_empty() {
-                    told.push(format!("{} plays without its {} {}, muted in the song: {}", spoken(group), if thinned.len() == 1 { "member" } else { "members" }, listed(&thinned), cure(&thinned)));
-                }
+        if !project.tracks[group].mute && (chosen(group) || unmuted.contains(&group)) {
+            let thinned: Vec<usize> = members.into_iter().filter(|&member| !chosen(member) && muted(member)).collect();
+            if !thinned.is_empty() {
+                told.push(format!("{} plays without its {} {}, muted in the song: {}", spoken(group), one(&thinned, "member", "members"), listed(&thinned), cure(&thinned, "hear it", "hear them")));
             }
         }
     }
     if let Some(send) = alone {
-        let aim = Aim::Send(send);
-        let sends = |track: usize| {
-            let owner = &project.tracks[track];
-            owner.sends[send] > 0.0 || owner.automation.curve(&aim).is_some() || owner.automation.wave(&aim).is_some()
-        };
-        let feeds = |track: usize| sends(track) || project.group_of(track).is_some_and(sends) || project.members_of(track).into_iter().any(|member| wanted[member] && sends(member));
-        let unfed: Vec<usize> = (0..count).filter(|&track| muted(track) && feeds(track)).collect();
+        let unfed: Vec<usize> = (0..count).filter(|&track| muted(track) && feeds(project, send, &wanted, track)).collect();
         if !unfed.is_empty() {
-            told.push(format!("returns/{send} is fed nothing by {}, muted in the song: {}", listed(&unfed), cure(&unfed)));
+            told.push(format!("returns/{send} is fed nothing by {}, muted in the song: {}", listed(&unfed), cure(&unfed, &format!("let it feed returns/{send}"), &format!("let them feed returns/{send}"))));
+        }
+    }
+    let idle: Vec<usize> = unmuted.iter().copied().filter(|&track| !song.tracks[track].mute).collect();
+    if !idle.is_empty() {
+        told.push(format!("{} {} not muted in the song, so unmute leaves {}", listed(&idle), one(&idle, "is", "are"), one(&idle, "it as it was", "them as they were")));
+    }
+    let unsought: Vec<usize> = unmuted.iter().copied().filter(|&track| song.tracks[track].mute && !wanted[track]).collect();
+    if !unsought.is_empty() {
+        let them = one(&unsought, "it", "them");
+        told.push(match kept {
+            Some(_) => format!("{} {} in unmute, yet track leaves {them} out, so {} silent: name {them} in track too to hear {them}", listed(&unsought), one(&unsought, "is", "are"), one(&unsought, "it stays", "they stay")),
+            None => format!("{} {} unheard, as the song's solos leave {them} out", listed(&unsought), one(&unsought, "stays", "stay")),
+        });
+    }
+    if let Some(send) = alone {
+        let unfeeding: Vec<usize> = unmuted.iter().copied().filter(|&track| song.tracks[track].mute && wanted[track] && !feeds(project, send, &wanted, track)).collect();
+        if !unfeeding.is_empty() {
+            told.push(format!("{} {} returns/{send} nothing, so unmute adds nothing to this render", listed(&unfeeding), one(&unfeeding, "feeds", "feed")));
         }
     }
     told
@@ -1215,6 +1255,9 @@ fn report(remembered: &Remembered, spans: &[(f64, f64)], details: bool, wav: Opt
         mcp::Lineup::Every => {}
         mcp::Lineup::Only(kept) => fields.push(("track", chosen(kept))),
         mcp::Lineup::Without(left) => fields.push(("exclude", chosen(left))),
+    }
+    if !asked.unmuted.is_empty() {
+        fields.push(("unmute", chosen(&asked.unmuted)));
     }
     if let Some(core) = asked.core {
         fields.push(("row", Json::Number(core.row as f64)));
@@ -1580,7 +1623,7 @@ impl Host for App {
         if self.playing {
             self.stop();
         }
-        let project = lined(self.project.clone(), lineup).map_err(absent)?;
+        let project = lined(self.project.clone(), lineup, &[]).map_err(absent)?;
         let length = (end - start).saturating_mul(i32::try_from(passes).unwrap_or(i32::MAX));
         self.export_with(to.clone(), length, |app| audio::Export::looped(&project, &app.pool.waves, app.analyses(), (start, end), tail, passes, plain));
         if self.disk.exporting.is_none() {

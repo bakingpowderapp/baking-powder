@@ -565,6 +565,7 @@ impl App {
                         self.select(track + 1);
                     }
                 }
+                None if self.copy_id_item(menu, index).is_some() => self.copy_text(self.project.tracks[track].address()),
                 None => {
                     if self.project.tracks[track].follows.take().is_none() {
                         self.menu = Some(Menu::Follow(track));

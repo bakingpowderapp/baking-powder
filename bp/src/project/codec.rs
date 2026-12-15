@@ -294,6 +294,9 @@ impl Project {
         let blank = Track::blank();
         let tracks = self.tracks.iter().enumerate().map(|(index, track)| {
             let mut fields = Fields::new();
+            if !track.id.is_empty() {
+                fields.push("id", Json::String(track.id.clone()));
+            }
             fields.push("name", Json::String(track.name.clone()));
             track.words(&blank, &mut fields);
             fields.push("kind", Json::String(track.kind().to_ascii_lowercase()));
@@ -340,6 +343,7 @@ impl Project {
             let cores = if refused { Cores::Refused } else { Cores::Required };
             let (rack, landed) = settled_rows_from_json(cores, track.get("rack"));
             let mut built = Track {
+                id: String::from(track.get("id").and_then(Json::as_str).filter(|id| is_track_id(id)).unwrap_or_default()),
                 name: String::from(track.get("name").and_then(Json::as_str).unwrap_or_else(|| Track { audio, group, ..Track::blank() }.kind())),
                 sends: gains_from_json(track.get("sendLevels"), 0.0, 1.0),
                 rack,
@@ -372,6 +376,7 @@ impl Project {
             }
         }
         project.next_number = project.tracks.iter().filter_map(|track| track.name.strip_prefix(track.kind())?.strip_prefix(' ')?.parse::<u32>().ok()).max().unwrap_or(0).saturating_add(1);
+        project.identify();
         project.seed();
         project.fit_times();
         project.settle_steps();

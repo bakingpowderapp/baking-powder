@@ -9,7 +9,7 @@ const ABOUT: [&str; 7] = [
     "Project schema; each list opens with its description, then item shapes.",
     "Unit suffixes: Ms, S, Hz, Db, Bpm, Beats, Seconds, Semitones, Cents, Octaves, Times.",
     "Omitted keys take defaults; unknown keys are ignored; out-of-range numbers clamp.",
-    "References are zero-based list indices; omit for none.",
+    "References are zero-based list indices, a track's id standing in for its index; omit for none.",
     "Beats are song-relative, four per bar; note startBeat is clip-relative.",
     "Automation uses dotted paths, e.g. filter.cutoffHz; each row lists its lanes.",
     "Projects store racks whole; preset edits never change saved songs.",
@@ -55,6 +55,7 @@ fn listed(about: &str, shape: Json) -> Json {
 fn track() -> Json {
     let blank = Track::blank();
     let mut fields = Fields::new();
+    fields.push("id", Json::from("read only: the track's own id, four lowercase letters and digits, a letter first, as mq7k, which the app's + menu copies with COPY ID as tracks/mq7k; it stands in for the track's index in any path, as tracks/mq7k/clips/0, and in track, clip, move, sourceTrack and follows, naming the track wherever it moves; a new, duplicated or copied track takes a fresh one, the reply naming it, and a write that changes a track's id or gives two tracks one is refused"));
     fields.push("name", Json::from("the track's name, any text; written without one, or empty, it is named as the app names a new track, as MIDI 3"));
     Track::words_document(&blank, &mut fields);
     fields.manual("kind", one_of(&["midi", "audio", "group"], "midi"), "midi plays notes through Cores; audio plays waves; group sums its members");

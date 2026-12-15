@@ -1,5 +1,6 @@
 use crate::arp::MidiRow;
 use crate::theory::{self, Root, ScaleName};
+use std::hash::BuildHasher;
 
 mod automation;
 mod chains;
@@ -44,6 +45,9 @@ pub const SEND_NAMES: [&str; SEND_COUNT] = ["A", "B", "C", "D", "E", "F", "G", "
 pub const UNITY_POSITION: f32 = 0.75;
 pub const TOP_DB: f32 = 6.0;
 pub const DELAY_MS: f32 = 100.0;
+pub const ID_LENGTH: usize = 4;
+const ID_LETTERS: &[u8] = b"abcdefghijklmnopqrstuvwxyz";
+const ID_SIGNS: &[u8] = b"abcdefghijklmnopqrstuvwxyz0123456789";
 
 pub fn gain_to_position(gain: f32) -> f32 {
     if gain >= 1.0 {
@@ -69,8 +73,27 @@ pub fn ticks(beats: f64) -> i32 {
     (beats * f64::from(TICKS_PER_BEAT)).round() as i32
 }
 
+pub fn is_track_id(id: &str) -> bool {
+    id.len() == ID_LENGTH && id.bytes().next().is_some_and(|first| first.is_ascii_lowercase()) && id.bytes().all(|sign| sign.is_ascii_lowercase() || sign.is_ascii_digit())
+}
+
+fn drawn_id() -> String {
+    let mut bits = std::collections::hash_map::RandomState::new().hash_one(0u8);
+    let mut id = String::with_capacity(ID_LENGTH);
+    for signs in std::iter::once(ID_LETTERS).chain(std::iter::repeat_n(ID_SIGNS, ID_LENGTH - 1)) {
+        id.push(char::from(signs[(bits % signs.len() as u64) as usize]));
+        bits /= signs.len() as u64;
+    }
+    id
+}
+
+pub fn fresh_id(taken: impl Fn(&str) -> bool) -> String {
+    std::iter::repeat_with(drawn_id).find(|id| !taken(id)).unwrap_or_default()
+}
+
 #[derive(Clone, PartialEq, Debug)]
 pub struct Track {
+    pub id: String,
     pub name: String,
     pub brief: String,
     pub sound: String,
@@ -101,7 +124,7 @@ impl Track {
     }
 
     pub fn blank() -> Track {
-        Track { name: String::new(), brief: String::new(), sound: String::new(), sound_desc: String::new(), solo: false, mute: false, gain: 1.0, delay_ms: 0.0, sends: [0.0; SEND_COUNT], rack: vec![Row::Midi(MidiRow::DEFAULT), Row::Core(Layer::DEFAULT)], clips: Vec::new(), automation: Automation::NONE, audio: false, group: false, inside: false, folded: false, follows: None }
+        Track { id: String::new(), name: String::new(), brief: String::new(), sound: String::new(), sound_desc: String::new(), solo: false, mute: false, gain: 1.0, delay_ms: 0.0, sends: [0.0; SEND_COUNT], rack: vec![Row::Midi(MidiRow::DEFAULT), Row::Core(Layer::DEFAULT)], clips: Vec::new(), automation: Automation::NONE, audio: false, group: false, inside: false, folded: false, follows: None }
     }
 
     pub fn audio() -> Track {
@@ -110,6 +133,10 @@ impl Track {
 
     pub fn group() -> Track {
         Track { rack: Vec::new(), group: true, ..Track::blank() }
+    }
+
+    pub fn address(&self) -> String {
+        format!("tracks/{}", self.id)
     }
 
     pub fn kind(&self) -> &'static str {
@@ -331,8 +358,28 @@ impl Project {
             track.name = format!("{} {}", track.kind(), self.next_number);
             self.next_number += 1;
         }
+        if !is_track_id(&track.id) || self.track_by_id(&track.id).is_some() {
+            track.id = self.unused_id();
+        }
         track.inside = inside;
         self.tracks.insert(at, track);
+    }
+
+    pub fn track_by_id(&self, id: &str) -> Option<usize> {
+        self.tracks.iter().position(|track| track.id == id)
+    }
+
+    fn unused_id(&self) -> String {
+        fresh_id(|id| self.track_by_id(id).is_some())
+    }
+
+    pub fn identify(&mut self) {
+        for index in 0..self.tracks.len() {
+            let id = &self.tracks[index].id;
+            if !is_track_id(id) || self.tracks[..index].iter().any(|earlier| earlier.id == *id) {
+                self.tracks[index].id = self.unused_id();
+            }
+        }
     }
 
     pub fn insert_tracks(&mut self, at: usize, tracks: Vec<Track>) -> usize {

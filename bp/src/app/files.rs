@@ -93,6 +93,7 @@ pub(super) type Fresh = fn() -> Track;
 pub(super) const ADD_ITEMS: [(Fresh, &str); 2] = [(Track::blank, MIDI), (Track::audio, AUDIO)];
 pub(super) const FOLLOW: &str = "FOLLOW";
 pub(super) const DELAY: &str = "DELAY";
+pub(super) const COPY_ID: &str = "COPY ID";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Saved {
@@ -1159,7 +1160,7 @@ impl App {
         let length = (wave.seconds() * bpm / 60.0 * f64::from(TICKS_PER_BEAT)).ceil().max(1.0) as i32;
         self.pool.keep(wave, None);
         let clip = Clip::audio(flattening.start, length, original.name.clone(), name);
-        self.project.tracks[flattening.head] = Track { name: original.name, brief: original.brief, solo: original.solo, mute: original.mute, gain: original.gain, delay_ms: original.delay_ms, sends: original.sends, clips: vec![clip], automation: mix_lanes(&original.automation), inside: original.inside, ..Track::audio() };
+        self.project.tracks[flattening.head] = Track { id: original.id, name: original.name, brief: original.brief, solo: original.solo, mute: original.mute, gain: original.gain, delay_ms: original.delay_ms, sends: original.sends, clips: vec![clip], automation: mix_lanes(&original.automation), inside: original.inside, ..Track::audio() };
         if let Some(generator) = self.generators.get_mut(flattening.head) {
             *generator = Default::default();
         }

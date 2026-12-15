@@ -1,5 +1,5 @@
 use super::*;
-use super::files::{ADD_ITEMS, DELAY, EXPORT_ITEMS, FILE_ITEMS, FOLLOW, FileAction};
+use super::files::{ADD_ITEMS, COPY_ID, DELAY, EXPORT_ITEMS, FILE_ITEMS, FOLLOW, FileAction};
 use super::tracks::{DropSpot, TRACK_BUTTONS, TrackDrag};
 use crate::project::{LEAST_BPM, MOST_BPM};
 
@@ -344,7 +344,7 @@ impl App {
             Menu::Key => Root::ALL.iter().map(|root| flat_spelled(root.name())).collect(),
             Menu::Scale => ScaleName::LABELS.iter().map(|label| String::from(*label)).collect(),
             Menu::Fit => self.fits.iter().map(|fit| fit.label()).collect(),
-            Menu::Add(track) => ADD_ITEMS.iter().map(|(_, label)| String::from(*label)).chain(self.project.follow_offered(track).then(|| String::from(FOLLOW))).chain(std::iter::once(String::from(DELAY))).collect(),
+            Menu::Add(track) => ADD_ITEMS.iter().map(|(_, label)| String::from(*label)).chain(self.project.follow_offered(track).then(|| String::from(FOLLOW))).chain([String::from(DELAY), String::from(COPY_ID)]).collect(),
             Menu::Follow(track) => self.project.follow_sources(track).iter().map(|&source| font::shortened(&self.project.tracks[source].name, RECENT_CHARS)).collect(),
         }
     }
@@ -384,6 +384,13 @@ impl App {
             return None;
         };
         (index == ADD_ITEMS.len() + usize::from(self.project.follow_offered(track))).then_some(track)
+    }
+
+    pub(super) fn copy_id_item(&self, menu: Menu, index: usize) -> Option<usize> {
+        let Menu::Add(track) = menu else {
+            return None;
+        };
+        (index == ADD_ITEMS.len() + usize::from(self.project.follow_offered(track)) + 1).then_some(track)
     }
 
     pub(super) fn palette_rect(&self, deck: usize) -> Rect {

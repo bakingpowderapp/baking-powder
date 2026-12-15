@@ -325,7 +325,11 @@ impl App {
     }
 
     pub(super) fn copy_config(&mut self) {
-        self.requests.push(Request::Copy { text: mcp::setup(self.settings.port, self.settings.feedback) });
+        self.copy_text(mcp::setup(self.settings.port, self.settings.feedback));
+    }
+
+    pub(super) fn copy_text(&mut self, text: String) {
+        self.requests.push(Request::Copy { text });
         self.settings.copied = COPIED_SECONDS;
     }
 

@@ -172,10 +172,13 @@ fn undone(host: &mut dyn Host, args: &Json) -> Result<String, String> {
 }
 
 fn read(host: &mut dyn Host, args: &Json) -> Result<(String, Option<String>), String> {
-    let steps = path::steps(text_arg(args, "path").unwrap_or(""));
+    let mut steps = path::steps(text_arg(args, "path").unwrap_or(""));
     let (asked, after, span) = (revision_arg(args, "revision")?, revision_arg(args, "since")?, beats_arg(args, "fromBeat and untilBeat go together, untilBeat after fromBeat; or leave both out")?);
     if [asked.is_some(), after.is_some(), span.is_some()].into_iter().filter(|given| *given).count() > 1 {
         return Err(String::from("revision reads the song as it stood then, since lists what changed after a revision, and fromBeat with untilBeat samples the song as it is now; a read takes one of the three"));
+    }
+    if after.is_some() || span.is_some() {
+        path::pinned(&mut steps, &host.document())?;
     }
     if let Some(revision) = after {
         return since(host, revision, &steps).map(|text| (text, None));
@@ -191,6 +194,7 @@ fn read(host: &mut dyn Host, args: &Json) -> Result<(String, Option<String>), St
             (document, revision)
         }
     };
+    path::pinned(&mut steps, &document)?;
     if steps.first().is_none_or(|step| step == "tracks") {
         harmony::chorded(host, &mut document);
     }
@@ -393,15 +397,19 @@ fn manual(host: &dyn Host, args: &Json) -> Result<String, String> {
         let lines: Vec<&str> = catalogue::GUIDE.lines().filter(|line| words.iter().all(|word| line.to_lowercase().contains(word.as_str()))).collect();
         return if lines.is_empty() { Err(format!("No guide line holds {}; leave find out for the whole guide", words.join(" "))) } else { Ok(lines.join("\n")) };
     }
-    let steps = path::steps(text_arg(args, "path").unwrap_or(""));
     let row = text_arg(args, "row").map(str::to_ascii_lowercase);
+    let document = host.document();
+    let mut steps = path::steps(text_arg(args, "path").unwrap_or(""));
+    if row.is_none() {
+        path::pinned(&mut steps, &document)?;
+    }
     let found = match &row {
         Some(row) => {
             let kind = kind_named(&manual, row).ok_or_else(|| format!("No row kind named {row}; manual at tracks/1/rack lists them"))?;
             path::locate(kind, &steps).cloned().ok_or_else(|| format!("In the {row} row's manual, {}", path::missing(kind, &steps)))?
         }
         None => {
-            let mut found = path::manual_for(&manual, &host.document(), &steps).ok_or_else(|| format!("No manual at {}: no such path; for a rack row the song lacks, pass row", path::joined(&steps)))?.clone();
+            let mut found = path::manual_for(&manual, &document, &steps).ok_or_else(|| format!("No manual at {}: no such path; for a rack row the song lacks, pass row", path::joined(&steps)))?.clone();
             path::fold_shapes(&mut found);
             found
         }
@@ -568,8 +576,9 @@ fn preset_saved(host: &mut dyn Host, args: &Json, at: &str) -> Result<String, St
     if words > MOST_WORDS {
         return Err(format!("description is twelve words at most, and this one has {words}"));
     }
-    let project = Project::from_json(&host.document()).ok_or("The document would not read as a project")?;
-    let (steps, effects) = (path::steps(at), flag_arg(args, "effects"));
+    let document = host.document();
+    let project = Project::from_json(&document).ok_or("The document would not read as a project")?;
+    let (steps, effects) = (song_steps(&document, at)?, flag_arg(args, "effects"));
     let numbered = |step: &String, most: usize| step.parse::<usize>().ok().filter(|index| *index < most);
     let (owner, row) = match steps.as_slice() {
         [master, rest @ ..] if master == "master" => (Some(Owner::Master), rest),
@@ -641,8 +650,8 @@ pub enum Lineup {
 }
 
 impl Lineup {
-    fn of(args: &Json) -> Result<Lineup, String> {
-        match (tracks_arg(args, "track")?, tracks_arg(args, "exclude")?) {
+    fn of(args: &Json, document: &Json) -> Result<Lineup, String> {
+        match (tracks_arg(args, "track", document)?, tracks_arg(args, "exclude", document)?) {
             (Some(_), Some(_)) => Err(String::from("track keeps tracks and exclude leaves tracks out; a render takes one of the two")),
             (Some(kept), None) if !kept.is_empty() => Ok(Lineup::Only(kept)),
             (None, Some(left)) if !left.is_empty() => Ok(Lineup::Without(left)),
@@ -716,19 +725,19 @@ impl Sink {
     }
 }
 
-fn tracks_arg(args: &Json, name: &str) -> Result<Option<Vec<usize>>, String> {
-    let shape = || format!("{name} is a track's index or its path like tracks/3, or a list of them");
-    let track = |value: &Json| match value {
-        Json::String(at) => match path::steps(at.trim()).as_slice() {
-            [tracks, track] if tracks == "tracks" => track.parse::<usize>().ok(),
-            _ => None,
-        },
-        value => value.as_index(usize::MAX),
-    };
+pub(super) fn song_steps(document: &Json, at: &str) -> Result<Vec<String>, String> {
+    let mut steps = path::steps(at.trim());
+    path::pinned(&mut steps, document)?;
+    Ok(steps)
+}
+
+fn tracks_arg(args: &Json, name: &str, document: &Json) -> Result<Option<Vec<usize>>, String> {
+    let shape = || format!("{name} is a track's index, its id, or its path like tracks/3 or tracks/mq7k, or a list of them");
+    let track = |value: &Json| path::track_named(document, value).unwrap_or_else(|| Err(shape()));
     let mut tracks = match args.get(name) {
         None | Some(Json::Null) => return Ok(None),
-        Some(Json::Array(items)) => items.iter().map(track).collect::<Option<Vec<usize>>>().ok_or_else(shape)?,
-        Some(one) => vec![track(one).ok_or_else(shape)?],
+        Some(Json::Array(items)) => items.iter().map(track).collect::<Result<Vec<usize>, String>>()?,
+        Some(one) => vec![track(one)?],
     };
     tracks.sort_unstable();
     tracks.dedup();
@@ -746,7 +755,8 @@ fn exported(host: &mut dyn Host, args: &Json) -> Result<String, String> {
     let to = Sink::of(&host.shelves(), args, "path")?.ok_or("path is needed: a new .wav or .mid in a browser folder, or its name alone with fetch true")?;
     let span = beats_arg(args, "fromBeat and untilBeat go together, untilBeat after fromBeat; or leave both out")?;
     let clip = args.get("clip").filter(|clip| !matches!(clip, Json::Null));
-    let (lineup, repeat, pcm) = (Lineup::of(args)?, repeat_arg(args)?, flag_arg(args, "pcm"));
+    let document = host.document();
+    let (lineup, repeat, pcm) = (Lineup::of(args, &document)?, repeat_arg(args)?, flag_arg(args, "pcm"));
     let whole = |rest: &str| if lineup == Lineup::Every && repeat == 1 { Ok(()) } else { Err(format!("track, exclude and repeat shape a .wav of the song; {rest}")) };
     let bpm = match args.get("bpm").filter(|bpm| !matches!(bpm, Json::Null)) {
         None => None,
@@ -763,7 +773,8 @@ fn exported(host: &mut dyn Host, args: &Json) -> Result<String, String> {
         }
         (Some(Kind::Wave), Some(clip)) => {
             whole("with clip the .wav holds that one clip alone")?;
-            let (track, index) = clip.as_str().and_then(clip_at).ok_or("clip with a .wav path is one audio clip's path like tracks/1/clips/0; a .wav without clip renders the song, and a .mid takes the rest")?;
+            let shape = "clip with a .wav path is one audio clip's path like tracks/1/clips/0; a .wav without clip renders the song, and a .mid takes the rest";
+            let (track, index) = clip_at(&document, clip.as_str().ok_or(shape)?, shape)?;
             to.free(&host.shelves())?;
             host.export_clip(track, index, span, pcm, to)
         }
@@ -782,7 +793,10 @@ fn exported(host: &mut dyn Host, args: &Json) -> Result<String, String> {
 
 fn swelled(host: &mut dyn Host, args: &Json) -> Result<String, String> {
     let clip = match args.get("clip").filter(|clip| !matches!(clip, Json::Null)) {
-        Some(at) => Some(at.as_str().and_then(clip_at).ok_or("clip is a clip path like tracks/0/clips/2")?),
+        Some(at) => {
+            let shape = "clip is a clip path like tracks/0/clips/2";
+            Some(clip_at(&host.document(), at.as_str().ok_or(shape)?, shape)?)
+        }
         None => None,
     };
     host.swell(clip)
@@ -790,30 +804,35 @@ fn swelled(host: &mut dyn Host, args: &Json) -> Result<String, String> {
 
 fn ducked(host: &mut dyn Host, args: &Json) -> Result<String, String> {
     let row = match args.get("row").filter(|row| !matches!(row, Json::Null)) {
-        Some(at) => Some(at.as_str().and_then(duck_row).ok_or("row is a sidechain row's path like tracks/2/rack/3, returns/0/rack/1 or master/rack/0")?),
+        Some(at) => {
+            let shape = "row is a sidechain row's path like tracks/2/rack/3, returns/0/rack/1 or master/rack/0";
+            Some(duck_row(&song_steps(&host.document(), at.as_str().ok_or(shape)?)?).ok_or(shape)?)
+        }
         None => None,
     };
     host.duck(row)
 }
 
 fn turned(host: &mut dyn Host, args: &Json) -> Result<String, String> {
-    let (track, clip) = text_arg(args, "clip").and_then(clip_at).ok_or("clip is an audio clip's path like tracks/0/clips/2")?;
+    let shape = "clip is an audio clip's path like tracks/0/clips/2";
+    let (track, clip) = clip_at(&host.document(), text_arg(args, "clip").ok_or(shape)?, shape)?;
     host.reverse(track, clip)
 }
 
 fn flattened_tracks(host: &mut dyn Host, args: &Json) -> Result<String, String> {
-    let tracks = tracks_arg(args, "track")?;
+    let tracks = tracks_arg(args, "track", &host.document())?;
     if tracks.as_ref().is_some_and(Vec::is_empty) {
         return Err(String::from("track is empty: name a track, or omit it for the tracks picked in the app"));
     }
     host.flatten(tracks)
 }
 
-fn clip_at(at: &str) -> Option<(usize, usize)> {
-    match path::steps(at.trim()).as_slice() {
+fn clip_at(document: &Json, at: &str, shape: &str) -> Result<(usize, usize), String> {
+    match song_steps(document, at)?.as_slice() {
         [tracks, track, clips, index] if tracks == "tracks" && clips == "clips" => track.parse().ok().zip(index.parse().ok()),
         _ => None,
     }
+    .ok_or_else(|| String::from(shape))
 }
 
 fn parts_given(host: &dyn Host, clip: Option<&Json>) -> Result<Vec<(String, Vec<Json>)>, String> {
@@ -835,7 +854,7 @@ fn part_given(host: &dyn Host, document: &Json, clip: &Json) -> Result<(String, 
     match clip {
         Json::String(at) => {
             let at = at.trim();
-            let steps = path::steps(at);
+            let steps = song_steps(document, at)?;
             let numbered = |step: &String| step.parse::<usize>().ok();
             match steps.as_slice() {
                 [tracks, track, clips, index] if tracks == "tracks" && clips == "clips" && numbered(track).is_some() && numbered(index).is_some() => {
@@ -890,7 +909,8 @@ pub struct Listening {
 
 pub fn listening(host: &mut dyn Host, args: &Json) -> Result<Listening, String> {
     let span = beats_arg(args, "fromBeat and untilBeat go together, untilBeat after fromBeat; or leave both out")?;
-    let lineup = Lineup::of(args)?;
+    let document = host.document();
+    let lineup = Lineup::of(args, &document)?;
     let alone = index_arg(args, "return", SEND_COUNT, &format!("return is a whole number from 0 to {}", SEND_COUNT - 1))?;
     if lineup.kept().is_some() && alone.is_some() {
         return Err(String::from("track and return each solo one thing; pass one of them"));
@@ -917,7 +937,6 @@ pub fn listening(host: &mut dyn Host, args: &Json) -> Result<Listening, String> 
         }
         kept.free(&shelves)?;
     }
-    let document = host.document();
     let revision = host.revisions().mark(&document);
     Ok(Listening { span, lineup, alone, spans, path, difference, against, revision })
 }

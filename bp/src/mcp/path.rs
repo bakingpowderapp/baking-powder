@@ -25,6 +25,41 @@ pub(super) fn joined(steps: &[String]) -> String {
     steps.join("/")
 }
 
+pub(super) fn track_index(document: &Json, id: &str) -> Result<usize, String> {
+    let tracks = document.get("tracks").and_then(Json::as_array).unwrap_or(&[]);
+    tracks.iter().position(|track| track.get("id").and_then(Json::as_str) == Some(id)).ok_or_else(|| format!("No track has the id {id}; read gives each track's id, and tracks/0 names the first track by its index"))
+}
+
+pub(super) fn pinned(steps: &mut [String], document: &Json) -> Result<bool, String> {
+    let [tracks, track, ..] = steps else {
+        return Ok(false);
+    };
+    if tracks != "tracks" || track == END || track.parse::<usize>().is_ok() {
+        return Ok(false);
+    }
+    *track = track_index(document, track)?.to_string();
+    Ok(true)
+}
+
+pub(super) fn track_named(document: &Json, value: &Json) -> Option<Result<usize, String>> {
+    let Json::String(at) = value else {
+        return value.as_index(usize::MAX).map(Ok);
+    };
+    let mut steps = steps(at.trim());
+    if let [id] = steps.as_slice()
+        && id.parse::<usize>().is_err()
+    {
+        steps.insert(0, String::from("tracks"));
+    }
+    match pinned(&mut steps, document) {
+        Err(why) => Some(Err(why)),
+        Ok(_) => match steps.as_slice() {
+            [tracks, track] if tracks == "tracks" => track.parse().ok().map(Ok),
+            _ => None,
+        },
+    }
+}
+
 pub(super) fn ended(steps: &mut [String], document: &Json) {
     let mut here = Some(document);
     for step in steps.iter_mut() {

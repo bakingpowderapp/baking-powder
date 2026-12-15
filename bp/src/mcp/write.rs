@@ -3,7 +3,7 @@ use super::{aim, arrange, bands, counted, harmony, library, notes, path, presets
 use crate::arp::Arp;
 use sdk::json::{Json, tidy};
 use crate::project::codec::{Laned, clip_from_json, fade_to_json, fades_from_json, ceiling_from_json, lanes_landed, palette_column, palette_spelled, span_from_json, takes_decibels};
-use crate::project::{BEATS_PER_BAR, Ceiling, Clip, DECKS, DEFAULT_BPM, File, Host as Owner, LEAST_BPM, LONGEST_TICKS, LfoField, MOST_BPM, Note, Project, RACK_ROWS, Rebanded, Row, SEND_COUNT, Slope, SongNote, Span, TRACKS, beats, moved_index, plays_no_core, removed_index, ticks, warp};
+use crate::project::{BEATS_PER_BAR, Ceiling, Clip, DECKS, DEFAULT_BPM, File, Host as Owner, LEAST_BPM, LONGEST_TICKS, LfoField, MOST_BPM, Note, Project, RACK_ROWS, Rebanded, Row, SEND_COUNT, Slope, SongNote, Span, TRACKS, beats, fresh_id, is_track_id, moved_index, plays_no_core, removed_index, ticks, warp};
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -19,6 +19,8 @@ const UNHEARD: &str = "Kept, but not heard:";
 const MOST_HIDDEN: usize = 12;
 const LABELS: [&str; 3] = ["name", "kind", "param"];
 const TRACK_KEYS: [&str; 2] = ["sourceTrack", "follows"];
+const ID: &str = "id";
+const DRAWN: &str = "a fresh id, drawn when written";
 const VALUE: &str = "value";
 const RACK: &str = "rack";
 const CLIPS: &str = "clips";
@@ -127,10 +129,13 @@ struct Numbering {
 }
 
 impl Numbering {
-    fn check(&mut self, asked: &Json, at: &[String], document: &Json) {
+    fn check(&mut self, asked: &Json, at: &[String], pinned: bool, document: &Json) {
         let gap = matches!(asked.get("insert"), Some(Json::Object(_)));
-        let stacked = asked.get("join").and_then(Json::as_array).into_iter().flatten().filter_map(Json::as_str).map(|clip| path::steps(clip.trim()));
-        let mut lines: Vec<String> = std::iter::once(at.to_vec()).chain(stacked).flat_map(|steps| [self.stray(&steps, gap, document), self.banded(&steps, document)]).flatten().collect();
+        let stacked = asked.get("join").and_then(Json::as_array).into_iter().flatten().filter_map(Json::as_str).filter_map(|clip| {
+            let mut steps = path::steps(clip.trim());
+            path::pinned(&mut steps, document).ok().map(|pinned| (steps, pinned))
+        });
+        let mut lines: Vec<String> = std::iter::once((at.to_vec(), pinned)).chain(stacked).flat_map(|(steps, pinned)| [self.stray(&steps, gap, pinned, document), self.banded(&steps, document)]).flatten().collect();
         let written = asked.get(VALUE).or_else(|| asked.get("insert").filter(|_| gap));
         if let Some(value) = written.filter(|_| !at.is_empty() && at != ["tracks"]) {
             self.named(value, &mut at.to_vec(), document, &mut lines);
@@ -173,7 +178,7 @@ impl Numbering {
         })
     }
 
-    fn stray(&self, steps: &[String], gap: bool, document: &Json) -> Option<String> {
+    fn stray(&self, steps: &[String], gap: bool, pinned: bool, document: &Json) -> Option<String> {
         let (mut was, mut moved) = (Vec::new(), Vec::new());
         for (depth, step) in steps.iter().enumerate() {
             let held = self.lists.iter().find(|(list, _)| *list == steps[..depth]).zip(step.parse::<usize>().ok());
@@ -186,7 +191,7 @@ impl Numbering {
             };
             was.push(origin.to_string());
             let beside = gap && depth + 1 == steps.len() && (index == 0 || known[index - 1] == Some(index - 1));
-            if origin != index && !beside {
+            if origin != index && !beside && !(pinned && depth == 1) {
                 moved.push(match path::locate(document, &steps[..=depth]).and_then(called) {
                     Some(name) => format!("{name}, which was {}", path::joined(&was)),
                     None => format!("what was {}", path::joined(&was)),
@@ -440,10 +445,14 @@ fn applied(host: &mut dyn Host, args: &Json) -> Result<String, String> {
     let mut numbering = Numbering::default();
     let mut bounces = tools::Bounces { render: !preview, waves: Vec::new(), named: Vec::new() };
     let mut wholes = Vec::new();
+    let mut given = Vec::new();
     for (asked, missing) in requests {
         let mut at = path::steps(text_arg(asked, "path").unwrap_or(""));
+        let pinned = path::pinned(&mut at, &next)?;
         path::ended(&mut at, &next);
-        numbering.check(asked, &at, &next);
+        numbering.check(asked, &at, pinned, &next);
+        ids_given(asked, &at, &mut given)?;
+        let asked = &pinned_edit(asked, &at, &next)?;
         for mut edit in edit(&*host, asked, at, &next, missing, &mut bounces)? {
             let seat = arrange::seat(&next, &edit.steps);
             match (edit.did.is_some(), edit.steps.as_slice()) {
@@ -461,6 +470,9 @@ fn applied(host: &mut dyn Host, args: &Json) -> Result<String, String> {
             }
             path::unfold(&mut edit.sent, edit.steps.last().map(String::as_str), &next, &fetch)?;
             harmony::unchorded(&mut edit.sent);
+            if edit.did.is_none() {
+                kept_id(&mut edit.sent, &edit.steps, &next)?;
+            }
             let kept = (edit.did.is_none() && arrange::kept_midi(&next, &edit.steps, &mut edit.sent, &preset_kind)).then(|| edit.steps[..2].to_vec());
             typed.push(edit.sent.clone());
             let (steps, rewritten) = (edit.steps.clone(), sounds.rewritten.len());
@@ -497,6 +509,7 @@ fn applied(host: &mut dyn Host, args: &Json) -> Result<String, String> {
                 landing(&mut next, &edit.steps).into_iter().for_each(unmarked);
                 unmarked(&mut edit.sent);
             }
+            identified(&mut next, &current);
             numbering.settle(&next);
             edits.push(edit);
         }
@@ -513,6 +526,9 @@ fn applied(host: &mut dyn Host, args: &Json) -> Result<String, String> {
     }
     if let Some(over) = overfull(&next).filter(|_| overfull(&current).is_none()) {
         return Err(format!("Nothing written: {over}"));
+    }
+    if let Some(shared) = shared_id(&next) {
+        return Err(format!("Nothing written: {shared}"));
     }
     let elsewhere = match &stale {
         Some((revision, then, moved)) => {
@@ -546,7 +562,8 @@ fn applied(host: &mut dyn Host, args: &Json) -> Result<String, String> {
     };
     if preview {
         let revision = host.revisions().mark(&current);
-        let (asked, after) = (stopped.as_ref().unwrap_or(&next), settled(&current, stopped.as_ref().unwrap_or(&next)));
+        let (asked, mut after) = (stopped.as_ref().unwrap_or(&next), settled(&current, stopped.as_ref().unwrap_or(&next)));
+        drawn(&mut after, &current, &given);
         let displaced: Vec<String> = aim::displaced(asked, &after).into_iter().map(|(at, why)| format!("{at}: {why}")).collect();
         let mut out = previewed(revision, elsewhere, &edits, &current, &after, &strayed);
         let (racks, clips) = (Racks::of(&next, &held), Lists::clips(&next));
@@ -652,6 +669,7 @@ fn applied(host: &mut dyn Host, args: &Json) -> Result<String, String> {
     listed(&mut out, STRAYED, &strayed);
     listed(&mut out, "Named as the app names a new track:", &named);
     listed(&mut out, WHOLES, &whole_lines(&wholes, &clips));
+    listed(&mut out, "Ids of new tracks, each standing in for its index in paths:", &new_ids(&current, &kept));
     listed(&mut out, "Rack rows landed elsewhere, so read and write them there:", &relanded);
     listed(&mut out, "Clips landed elsewhere, so read and write them there:", &clips.relanded());
     listed(&mut out, "Nodes and entries landed elsewhere, so read and write them there:", &inner.relanded());
@@ -1155,6 +1173,166 @@ fn astray(key: &str, lane: &Json, why: Laned) -> String {
         Laned::Doubled => format!("a second {} on its lane; the lane keeps its first", if lfo { "LFO" } else { "curve" }),
         Laned::Waved | Laned::At(_) => String::from("a curve on a lane whose LFO plays instead"),
     }
+}
+
+fn track_ids(document: &Json) -> Vec<String> {
+    document.get("tracks").and_then(Json::as_array).unwrap_or(&[]).iter().filter_map(|track| track.get(ID)?.as_str().map(String::from)).collect()
+}
+
+fn tracks_mut(document: &mut Json) -> Option<&mut Vec<Json>> {
+    let Json::Object(fields) = document else {
+        return None;
+    };
+    match fields.iter_mut().find(|(key, _)| key == "tracks") {
+        Some((_, Json::Array(tracks))) => Some(tracks),
+        _ => None,
+    }
+}
+
+fn numbered_tracks(tracks: Option<&Json>) -> Vec<(String, &Json)> {
+    tracks.and_then(Json::as_array).unwrap_or(&[]).iter().enumerate().map(|(index, track)| (format!("tracks/{index}"), track)).collect()
+}
+
+fn ids_given(asked: &Json, at: &[String], given: &mut Vec<String>) -> Result<(), String> {
+    for written in [asked.get(VALUE), asked.get("insert")].into_iter().flatten() {
+        let tracks = match at {
+            [] => numbered_tracks(written.get("tracks")),
+            [tracks] if tracks == "tracks" => numbered_tracks(Some(written)),
+            [tracks, _] if tracks == "tracks" => vec![(path::joined(at), written)],
+            _ => Vec::new(),
+        };
+        for (at, track) in tracks {
+            match track.get(ID) {
+                None | Some(Json::Null) => {}
+                Some(Json::String(id)) if is_track_id(id) => given.push(id.clone()),
+                Some(other) => return Err(format!("Nothing written: {at}/id is {}, not a track's id, which is four lowercase letters and digits, a letter first; a track's id is read only, so leave it out and a new track takes a fresh one", path::short(other))),
+            }
+        }
+    }
+    Ok(())
+}
+
+fn pinned_edit(asked: &Json, at: &[String], document: &Json) -> Result<Json, String> {
+    let mut pinned = asked.clone();
+    let Json::Object(fields) = &mut pinned else {
+        return Ok(pinned);
+    };
+    let track = matches!(at, [tracks, _] if tracks == "tracks");
+    for (key, value) in fields.iter_mut() {
+        match (key.as_str(), value) {
+            ("join", Json::Array(clips)) => {
+                for clip in clips {
+                    if let Json::String(named) = clip {
+                        *named = path::joined(&tools::song_steps(document, named)?);
+                    }
+                }
+            }
+            ("move", moved @ Json::String(_)) => {
+                *moved = match path::track_named(document, moved) {
+                    Some(found) if track => Json::Number(found? as f64),
+                    _ => Json::String(path::joined(&tools::song_steps(document, moved.as_str().unwrap_or_default())?)),
+                };
+            }
+            (VALUE | "insert", written) => {
+                let scope = match at {
+                    [] => written.clone(),
+                    [tracks] if tracks == "tracks" => Json::Object(vec![(String::from("tracks"), written.clone())]),
+                    _ => document.clone(),
+                };
+                sourced(written, &scope)?;
+            }
+            _ => {}
+        }
+    }
+    Ok(pinned)
+}
+
+fn sourced(json: &mut Json, scope: &Json) -> Result<(), String> {
+    match json {
+        Json::Object(fields) => {
+            for (key, value) in fields.iter_mut() {
+                if !TRACK_KEYS.contains(&key.as_str()) {
+                    sourced(value, scope)?;
+                } else if let (Json::String(_), Some(found)) = (&*value, path::track_named(scope, value)) {
+                    *value = Json::Number(found? as f64);
+                }
+            }
+        }
+        Json::Array(items) => items.iter_mut().try_for_each(|item| sourced(item, scope))?,
+        _ => {}
+    }
+    Ok(())
+}
+
+fn kept_id(sent: &mut Json, steps: &[String], document: &Json) -> Result<(), String> {
+    let owner = match steps {
+        [tracks, _, key] if tracks == "tracks" && key == ID => {
+            let held = path::locate(document, steps);
+            return match held {
+                Some(id) if id == sent => Ok(()),
+                Some(id) => Err(format!("Nothing written: {} is read only, so the track keeps {}", path::joined(steps), path::short(id))),
+                None => Err(format!("Nothing written: {} is read only; a new track takes a fresh id", path::joined(steps))),
+            };
+        }
+        [tracks, _] if tracks == "tracks" => [steps, &[String::from(ID)]].concat(),
+        _ => return Ok(()),
+    };
+    let (Some(held), Json::Object(fields)) = (path::locate(document, &owner).and_then(Json::as_str), sent) else {
+        return Ok(());
+    };
+    match fields.iter().find(|(key, _)| key == ID).map(|(_, id)| id) {
+        None | Some(Json::Null) => {
+            fields.retain(|(key, _)| key != ID);
+            fields.insert(0, (String::from(ID), Json::String(String::from(held))));
+            Ok(())
+        }
+        Some(Json::String(id)) if id == held => Ok(()),
+        Some(other) => Err(format!("Nothing written: {} holds the id {held}, and a track's id is read only, so write {held} or leave id out; {} names no track there", path::joined(steps), path::short(other))),
+    }
+}
+
+fn identified(document: &mut Json, current: &Json) {
+    let mut taken = track_ids(current);
+    taken.extend(track_ids(document));
+    for track in tracks_mut(document).into_iter().flatten() {
+        let Json::Object(keys) = track else {
+            continue;
+        };
+        if keys.iter().any(|(key, id)| key == ID && id.as_str().is_some_and(is_track_id)) {
+            continue;
+        }
+        let id = fresh_id(|id| taken.iter().any(|known| known == id));
+        keys.retain(|(key, _)| key != ID);
+        keys.insert(0, (String::from(ID), Json::String(id.clone())));
+        taken.push(id);
+    }
+}
+
+fn shared_id(document: &Json) -> Option<String> {
+    let ids: Vec<Option<&str>> = document.get("tracks").and_then(Json::as_array).unwrap_or(&[]).iter().map(|track| track.get(ID).and_then(Json::as_str)).collect();
+    ids.iter().enumerate().find_map(|(later, id)| {
+        let id = (*id)?;
+        let first = ids[..later].iter().position(|earlier| *earlier == Some(id))?;
+        Some(format!("tracks/{first} and tracks/{later} would share the id {id}, and a track's id is its own and read only; leave id out of a copied track and it takes a fresh one"))
+    })
+}
+
+fn drawn(after: &mut Json, current: &Json, given: &[String]) {
+    let held = track_ids(current);
+    for track in tracks_mut(after).into_iter().flatten() {
+        if let Json::Object(keys) = track
+            && let Some((_, id)) = keys.iter_mut().find(|(key, _)| key == ID)
+            && id.as_str().is_some_and(|id| !held.iter().chain(given).any(|known| known == id))
+        {
+            *id = Json::String(String::from(DRAWN));
+        }
+    }
+}
+
+fn new_ids(current: &Json, kept: &Json) -> Vec<String> {
+    let held = track_ids(current);
+    let ids = kept.get("tracks").and_then(Json::as_array).unwrap_or(&[]).iter().map(|track| track.get(ID).and_then(Json::as_str));
+    ids.enumerate().filter_map(|(index, id)| id.filter(|id| !held.iter().any(|known| known == id)).map(|id| format!("tracks/{index} is tracks/{id}"))).collect()
 }
 
 fn overfull(document: &Json) -> Option<String> {

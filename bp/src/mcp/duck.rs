@@ -1,9 +1,9 @@
-use super::{counted, path, presets};
+use super::{counted, presets};
 use crate::project::codec::{curve_to_json, lfo_to_json};
 use crate::project::{Aim, Curve, Host, LaneLfo, Node, Project, Row, band_level_name, band_wet, beats, chained, duck_lane, position_to_gain};
 
-pub(super) fn duck_row(at: &str) -> Option<(Host, usize)> {
-    presets::host_of(&path::steps(at.trim()))
+pub(super) fn duck_row(steps: &[String]) -> Option<(Host, usize)> {
+    presets::host_of(steps)
 }
 
 fn owner(host: Host) -> String {

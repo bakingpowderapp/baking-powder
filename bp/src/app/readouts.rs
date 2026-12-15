@@ -1,5 +1,5 @@
 use super::*;
-use super::files::DELAY;
+use super::files::{COPY_ID, DELAY};
 use super::pool::{Landing, Peek, Score};
 use super::presets::stocked;
 use super::files::spanned;
@@ -225,7 +225,11 @@ impl App {
             Hover::Trim => Some(("MASTER", String::from("MIX"), String::new(), "")),
             Hover::Button(Button::Swell) => self.swell_target().map(|(track, index)| ("SWELL", spanned(self.project.tracks[track].clips[index].length).to_uppercase(), String::new(), "")),
             Hover::Button(Button::Purge) => Some(purged(&self.project).len()).filter(|&doomed| doomed > 0).map(|doomed| ("PURGE", counted(doomed as i32, TRACK), String::new(), "")),
-            Hover::Item(index) => self.menu.and_then(|menu| self.delay_bar(menu, index)).map(|track| (TRACK, String::from(DELAY), milliseconds(self.project.tracks[track].delay_ms), "")),
+            Hover::Item(index) => self.menu.and_then(|menu| match (self.delay_bar(menu, index), self.copy_id_item(menu, index)) {
+                (Some(track), _) => Some((TRACK, String::from(DELAY), milliseconds(self.project.tracks[track].delay_ms), "")),
+                (None, Some(track)) => Some((TRACK, String::from(COPY_ID), self.project.tracks[track].address(), "")),
+                (None, None) => None,
+            }),
             Hover::Rack | Hover::Chain(_) => self.handled_row().and_then(|row| self.project.rack(self.host()).get(row)).map(|entry| (entry.label(), String::from("TIMES"), format!("{}\u{d7}", entry.times()), "")),
             _ => None,
         };

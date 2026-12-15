@@ -30,7 +30,7 @@ pub use duck::{duck_refusal, duck_story};
 pub use headroom::{Level, lowered, next_lowering, staged, staging};
 pub use hold::{Fetch, Held};
 pub use library::Shelf;
-pub use tools::{Bounces, Host, Lineup, Listening, Mixdown, Sink, browsing, housed, listening, serve};
+pub use tools::{Bounces, Host, Lineup, Listening, Mixdown, Sink, WaveRead, browsing, housed, listening, serve};
 pub use write::{Revisions, Shift};
 
 pub const DEFAULT_PORT: u16 = 9393;

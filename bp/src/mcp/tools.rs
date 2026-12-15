@@ -16,6 +16,12 @@ pub struct Bounces {
     pub named: Vec<String>,
 }
 
+pub struct WaveRead {
+    pub file: String,
+    pub seconds: f64,
+    pub wave: Wave,
+}
+
 pub trait Host {
     fn document(&self) -> Json;
     fn manual(&self) -> Json;
@@ -25,7 +31,8 @@ pub trait Host {
     fn connected(&mut self, client: String);
     fn import(&mut self, path: &str) -> Result<Json, String>;
     fn import_upload(&mut self, handle: &str) -> Result<(String, Json), String>;
-    fn import_all(&mut self, paths: &[String], uploads: &[String]) -> Result<Vec<(String, Json)>, String>;
+    fn read_import(&self, asked: &str, upload: bool) -> Result<WaveRead, String>;
+    fn keep_import(&mut self, asked: &str, upload: bool, read: WaveRead) -> Json;
     fn upload_waiting(&self, handle: &str) -> Result<(), String>;
     fn base(&self) -> String;
     fn play_from(&mut self, beat: Option<f64>, until: Option<f64>) -> Result<String, String>;

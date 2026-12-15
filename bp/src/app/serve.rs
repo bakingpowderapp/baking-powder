@@ -89,6 +89,7 @@ struct Asked {
     scheduled: Vec<bool>,
     hosts: Vec<crate::project::Host>,
     dynamics: Vec<Dynamic>,
+    muted: Vec<String>,
     keyed: Vec<String>,
 }
 
@@ -712,8 +713,9 @@ impl App {
         let (hosts, dynamics) = dynamics_of(&project, span);
         let names = project.tracks.iter().map(|track| track.name.clone()).collect();
         let kept = asked.path.clone().map(|path| (path, false)).or_else(|| asked.difference.clone().map(|path| (path, true)));
+        let muted = muted_told(&project, &asked.lineup, asked.alone);
         let keyed = still_keyed(&project, &asked.lineup, asked.alone);
-        Ok((Asked { key: hasher.finish(), revision: asked.revision, ticks: (start, end), span, bpm: project.bpm, lineup: asked.lineup.clone(), alone: asked.alone, core, against: revision, names, scheduled, hosts, dynamics, keyed }, project, against, spans, kept))
+        Ok((Asked { key: hasher.finish(), revision: asked.revision, ticks: (start, end), span, bpm: project.bpm, lineup: asked.lineup.clone(), alone: asked.alone, core, against: revision, names, scheduled, hosts, dynamics, muted, keyed }, project, against, spans, kept))
     }
 
     pub(super) fn tick_listen(&mut self) {
@@ -1088,6 +1090,66 @@ fn still_keyed(project: &Project, lineup: &mcp::Lineup, alone: Option<usize>) ->
     keyed.iter().map(|(track, rows)| format!("{} is left out but still keys {}", spoken(*track), named(&rows.iter().map(String::as_str).collect::<Vec<&str>>()))).collect()
 }
 
+fn muted_told(project: &Project, lineup: &mcp::Lineup, alone: Option<usize>) -> Vec<String> {
+    let kept = lineup.kept();
+    if kept.is_none() && alone.is_none() {
+        return Vec::new();
+    }
+    let left = |track: usize| matches!(lineup, mcp::Lineup::Without(left) if left.contains(&track));
+    let mut open = project.clone();
+    for (track, each) in open.tracks.iter_mut().enumerate() {
+        each.mute = left(track);
+    }
+    let wanted = audio::heard(&open);
+    let muted = |track: usize| project.tracks[track].mute && !left(track) && wanted[track];
+    let spoken = |track: usize| tracked(track, &project.tracks[track].name);
+    let listed = |tracks: &[usize]| {
+        let names: Vec<String> = tracks.iter().map(|&track| spoken(track)).collect();
+        named(&names.iter().map(String::as_str).collect::<Vec<&str>>())
+    };
+    let cure = |tracks: &[usize]| match tracks {
+        [track] => format!("write mute false at tracks/{track} to hear it"),
+        _ => String::from("write mute false at each to hear them"),
+    };
+    let count = project.tracks.len();
+    let mut told = Vec::new();
+    if let Some(kept) = kept {
+        let own: Vec<usize> = (0..count).filter(|track| kept.contains(track) && muted(*track)).collect();
+        if !own.is_empty() {
+            let (is, stays) = if own.len() == 1 { ("is", "stays") } else { ("are", "stay") };
+            told.push(format!("{} {is} muted in the song and {stays} silent: {}", listed(&own), cure(&own)));
+        }
+        for group in (0..count).filter(|&group| project.tracks[group].group) {
+            let members = project.members_of(group);
+            if !kept.contains(&group) {
+                let silenced: Vec<usize> = members.into_iter().filter(|member| muted(group) && kept.contains(member)).collect();
+                if !silenced.is_empty() {
+                    let (stays, its, it) = if silenced.len() == 1 { ("stays", "its", "it") } else { ("stay", "their", "them") };
+                    told.push(format!("{} {stays} silent, {its} group {} being muted in the song: write mute false at tracks/{group} to hear {it}", listed(&silenced), spoken(group)));
+                }
+            } else if !project.tracks[group].mute {
+                let thinned: Vec<usize> = members.into_iter().filter(|member| !kept.contains(member) && muted(*member)).collect();
+                if !thinned.is_empty() {
+                    told.push(format!("{} plays without its {} {}, muted in the song: {}", spoken(group), if thinned.len() == 1 { "member" } else { "members" }, listed(&thinned), cure(&thinned)));
+                }
+            }
+        }
+    }
+    if let Some(send) = alone {
+        let aim = Aim::Send(send);
+        let sends = |track: usize| {
+            let owner = &project.tracks[track];
+            owner.sends[send] > 0.0 || owner.automation.curve(&aim).is_some() || owner.automation.wave(&aim).is_some()
+        };
+        let feeds = |track: usize| sends(track) || project.group_of(track).is_some_and(sends) || project.members_of(track).into_iter().any(|member| wanted[member] && sends(member));
+        let unfed: Vec<usize> = (0..count).filter(|&track| muted(track) && feeds(track)).collect();
+        if !unfed.is_empty() {
+            told.push(format!("returns/{send} is fed nothing by {}, muted in the song: {}", listed(&unfed), cure(&unfed)));
+        }
+    }
+    told
+}
+
 fn chosen(tracks: &[usize]) -> Json {
     match tracks {
         [track] => Json::Number(*track as f64),
@@ -1264,7 +1326,7 @@ fn report(remembered: &Remembered, spans: &[(f64, f64)], details: bool, wav: Opt
         mcp::object(fields)
     });
     fields.push(("dynamics", Json::Array(dynamics.collect())));
-    let mut flags: Vec<String> = asked.keyed.iter().map(|keyed| format!("{keyed}.")).collect();
+    let mut flags: Vec<String> = asked.muted.iter().chain(&asked.keyed).map(|told| format!("{told}.")).collect();
     if over > CLIPPED_DB {
         flags.push(format!("Master clipping: {over:.1} dB above full scale before clamping."));
     }

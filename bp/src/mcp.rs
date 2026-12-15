@@ -2,7 +2,7 @@ use sdk::json::Json;
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -50,6 +50,7 @@ pub const HEADROOM: &str = "headroom";
 const PATIENCE: Duration = Duration::from_secs(10);
 const WALK_PATIENCE: Duration = Duration::from_secs(120);
 const RENDER_PATIENCE: Duration = Duration::from_secs(600);
+const LAND_PATIENCE: Duration = Duration::from_secs(600);
 const CLAIM_PATIENCE: Duration = Duration::from_millis(50);
 const POKE: Duration = Duration::from_secs(1);
 const MOST_REPLY_BYTES: usize = 40_000;
@@ -60,6 +61,7 @@ const CLAIMED: u8 = 1;
 const ABANDONED: u8 = 2;
 const WALKING: u8 = 3;
 const WALKED: u8 = 4;
+const LANDING: u8 = 5;
 
 pub fn edits(tool: &str) -> bool {
     catalogue::edits(tool)
@@ -142,13 +144,14 @@ pub struct Call {
     pub args: Json,
     reply: Sender<Reply>,
     state: Arc<AtomicU8>,
+    landing: Arc<OnceLock<(String, Instant)>>,
 }
 
 impl Call {
     pub fn new(tool: &str, args: Json) -> (Call, Waiting) {
         let (reply, replied) = mpsc::channel();
-        let state = Arc::new(AtomicU8::new(WAITING));
-        (Call { tool: String::from(tool), args, reply, state: state.clone() }, Waiting { replied, state })
+        let (state, landing) = (Arc::new(AtomicU8::new(WAITING)), Arc::new(OnceLock::new()));
+        (Call { tool: String::from(tool), args, reply, state: state.clone(), landing: landing.clone() }, Waiting { replied, state, landing })
     }
 
     pub fn awaited(&self) -> bool {
@@ -166,6 +169,12 @@ impl Call {
     pub fn walking(&self) -> Walking {
         let _ = self.state.compare_exchange(CLAIMED, WALKING, Ordering::SeqCst, Ordering::SeqCst);
         Walking { state: self.state.clone() }
+    }
+
+    pub fn lands(&self, doing: String) {
+        if self.landing.set((doing, Instant::now())).is_ok() {
+            let _ = self.state.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |state| matches!(state, WAITING | CLAIMED).then_some(LANDING));
+        }
     }
 
     pub fn answer(self, reply: Reply) {
@@ -186,6 +195,7 @@ impl Walking {
 pub struct Waiting {
     replied: Receiver<Reply>,
     state: Arc<AtomicU8>,
+    landing: Arc<OnceLock<(String, Instant)>>,
 }
 
 impl Waiting {
@@ -197,6 +207,14 @@ impl Waiting {
                 Ok(reply) => return reply,
                 Err(RecvTimeoutError::Disconnected) => return Reply::refused(CLOSED),
                 Err(RecvTimeoutError::Timeout) => {
+                    if let Some((doing, begun)) = self.landing.get().filter(|_| self.state.load(Ordering::SeqCst) == LANDING) {
+                        match LAND_PATIENCE.checked_sub(begun.elapsed()).filter(|left| !left.is_zero()) {
+                            Some(left) => wait = left,
+                            None if self.abandoned(LANDING) => return Reply::refused(format!("Baking Powder did not answer in time: {doing} was still unconfirmed after {} s and may yet land; library shows whether it has", LAND_PATIENCE.as_secs())),
+                            None => wait = CLAIM_PATIENCE,
+                        }
+                        continue;
+                    }
                     let walk_left = WALK_PATIENCE.checked_sub(asked.elapsed()).filter(|left| !left.is_zero());
                     match (self.state.load(Ordering::SeqCst), walk_left) {
                         (WALKING | WALKED, Some(left)) => wait = left,

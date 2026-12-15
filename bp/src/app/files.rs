@@ -1228,6 +1228,7 @@ impl App {
                         Bound::File(to) => match (bytes, to) {
                             (Some(bytes), mcp::Sink::File(path)) => {
                                 self.agent.timed(&path, export.frames());
+                                self.agent.writes(&path);
                                 self.requests.push(Request::Exported { path, bytes });
                             }
                             (Some(bytes), mcp::Sink::Held { name }) => {

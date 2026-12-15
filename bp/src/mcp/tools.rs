@@ -645,7 +645,7 @@ fn saved(host: &mut dyn Host, args: &Json) -> Result<String, String> {
     if browser::kind(&path, false) != Some(Kind::Document) {
         return Err(format!("{path} is not a .json file"));
     }
-    if copy { library::landable(&host.shelves(), &path)? } else { library::free(&host.shelves(), &path)? }
+    if copy { library::landable(&host.shelves(), &path)? } else { library::ownable(&host.shelves(), &path)? }
     housed(host, &path)?;
     Ok(if copy { host.save_copy(Sink::File(path)) } else { host.save(path) })
 }

@@ -704,7 +704,7 @@ fn clear(from: &str, to: &Path) -> Result<String, String> {
     Ok(landing)
 }
 
-pub(super) fn free(shelves: &[Shelf], path: &str) -> Result<(), String> {
+fn free(shelves: &[Shelf], path: &str) -> Result<(), String> {
     writable(shelves, path)?;
     if std::fs::symlink_metadata(path).is_ok() {
         return Err(format!("{path} is already there; trash it first, or pick another name"));
@@ -712,7 +712,17 @@ pub(super) fn free(shelves: &[Shelf], path: &str) -> Result<(), String> {
     Ok(())
 }
 
+pub(super) fn ownable(shelves: &[Shelf], path: &str) -> Result<(), String> {
+    if within(shelves, path, false)?.is_none() {
+        return Err(format!("{path} is outside the browser's folders, and a save makes its path the project's file, so it must lie under one: {}. Or pass fetch true with it for a copy alone, which needs no folder prompt and never becomes the project's file: the app then holds the copy and the reply gives its URL, which a plain GET, as curl -o, saves there", allowed(path)));
+    }
+    free(shelves, path)
+}
+
 pub(super) fn replaceable(shelves: &[Shelf], path: &str) -> Result<bool, String> {
+    if within(shelves, path, false)?.is_none() {
+        return Err(format!("{path} is outside the browser's folders; pass fetch true with it, which needs no folder prompt: the app then holds the preset and the reply gives its URL, which a plain GET, as curl -o, saves over any file there. Or {}", allowed(path)));
+    }
     writable(shelves, path)?;
     match std::fs::symlink_metadata(path) {
         Err(_) => Ok(false),

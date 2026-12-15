@@ -1,6 +1,6 @@
 use super::split::{Split, Voicing, spaced};
 use crate::params::{self, SUPPRESSOR_BANDS};
-use crate::{Clock, Unit};
+use crate::{Clock, Unit, diluted};
 use sdk::dsp::crossover;
 use sdk::dsp::{Mix, Ring, sanitize, settle, smoothing};
 use sdk::spectrum::{CURVE, CURVE_PER_OCTAVE, curve_hz};
@@ -458,6 +458,11 @@ impl Unit for Suppressor {
 
     fn gauge(&self) -> f32 {
         self.gauge
+    }
+
+    fn mixed(&self) -> f32 {
+        let mix = f64::from(self.mix.z);
+        diluted(self.gauge, 1.0 - mix, mix)
     }
 
     fn strips(&self) -> [[f32; 2]; params::FREAK_BANDS] {

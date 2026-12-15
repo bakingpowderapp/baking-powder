@@ -1,6 +1,6 @@
 use sdk::dsp::{Ring, algebraic, db_to_gain, sanitize, smoothing};
 use crate::params::{self, Lookahead};
-use crate::{Clock, Unit};
+use crate::{Clock, Unit, diluted};
 
 const FAST_RELEASE_SECONDS: f64 = 0.080;
 const SLOW_RELEASE_SECONDS: f64 = 1.200;
@@ -101,6 +101,7 @@ pub struct Compressor {
     ring_l: Ring,
     ring_r: Ring,
     control: Control,
+    dry: f64,
     gr_meter: f32,
 }
 
@@ -115,7 +116,7 @@ impl Unit for Compressor {
 
     fn new(sample_rate: f64, _: usize) -> Compressor {
         let ring = ring_frames(sample_rate);
-        Compressor { sample_rate, ring_l: Ring::new(ring), ring_r: Ring::new(ring), control: Control::fresh(), gr_meter: 0.0 }
+        Compressor { sample_rate, ring_l: Ring::new(ring), ring_r: Ring::new(ring), control: Control::fresh(), dry: params::Compressor::DEFAULT.dry, gr_meter: 0.0 }
     }
 
     fn restart(&mut self) {
@@ -128,6 +129,11 @@ impl Unit for Compressor {
 
     fn gauge(&self) -> f32 {
         self.gr_meter
+    }
+
+    fn mixed(&self) -> f32 {
+        let Control { mix, makeup_db, .. } = self.control;
+        diluted(self.gr_meter, 1.0 - mix + self.dry * mix, mix * db_to_gain(makeup_db))
     }
 
     fn process(&mut self, l: &mut [f32], r: &mut [f32], params: &params::Compressor, wet: f32, _: &Clock) {
@@ -221,6 +227,7 @@ impl Unit for Compressor {
             r[i] = dry_mix * look_r + wet_mix * wet_r;
         }
         self.control = Control { primed: true, auto_was_on: params.auto, tickle, mean_square, held, fast, slow, threshold_db, slope, knee_db, range_db, mix, makeup_db, auto_makeup_db, gated };
+        self.dry = params.dry;
         self.gr_meter = block_max_db as f32;
     }
 }

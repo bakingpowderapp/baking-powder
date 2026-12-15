@@ -1,7 +1,7 @@
 use sdk::dsp::svf::{Biquad, high_pass};
 use sdk::dsp::{self, Greatest, Halfband, Mix, Ring};
 use crate::compressor::{ring_frames, sounding};
-use crate::{Clock, Unit, params};
+use crate::{Clock, Unit, diluted, params};
 use std::f64::consts::{FRAC_1_SQRT_2, LOG2_10, PI};
 
 const WIDTH_EPSILON: f32 = 0.001;
@@ -182,6 +182,11 @@ impl Unit for Utility {
 
     fn gauge(&self) -> f32 {
         self.gr_meter
+    }
+
+    fn mixed(&self) -> f32 {
+        let mix = f64::from(self.mix.z);
+        diluted(self.gr_meter, 1.0 - mix, mix * dsp::db_to_gain(f64::from(self.gain_db)))
     }
 
     fn new(sample_rate: f64, max_frames: usize) -> Utility {

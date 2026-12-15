@@ -1,7 +1,7 @@
 use sdk::dsp::{Ring, db_to_gain, finite, sanitize, smoothing};
 use crate::compressor::{ring_frames, sounding};
 use crate::params;
-use crate::{Clock, Unit};
+use crate::{Clock, Unit, diluted};
 
 const SMOOTH_SECONDS: f64 = 0.010;
 const PEAK_EPS: f64 = 1e-10;
@@ -58,6 +58,11 @@ impl Unit for Gate {
 
     fn gauge(&self) -> f32 {
         self.cut_meter
+    }
+
+    fn mixed(&self) -> f32 {
+        let mix = self.mix.unwrap_or(1.0);
+        diluted(self.cut_meter, 1.0 - mix, mix)
     }
 
     fn signal(&self) -> f32 {

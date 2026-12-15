@@ -1,7 +1,7 @@
 use crate::compressor::{gain_reduction, ring_frames, slope_of, sounding};
 use sdk::dsp::{Greatest, Ring, db_to_gain, sanitize, smoothing};
 use crate::params;
-use crate::{Clock, Unit};
+use crate::{Clock, Unit, diluted};
 
 const RMS_SECONDS: f64 = 0.010;
 const SMOOTH_SECONDS: f64 = 0.010;
@@ -194,6 +194,11 @@ impl Unit for Sidechain {
 
     fn gauge(&self) -> f32 {
         self.gr_meter
+    }
+
+    fn mixed(&self) -> f32 {
+        let mix = self.mix.unwrap_or(1.0);
+        diluted(self.gr_meter, 1.0 - mix, mix)
     }
 
     fn signal(&self) -> f32 {

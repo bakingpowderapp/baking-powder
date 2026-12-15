@@ -30,6 +30,7 @@ mod volume_lfo;
 
 use sdk::schema::Fields;
 use sdk::division::Division;
+use sdk::dsp::db_to_gain;
 use sdk::json::Json;
 use sdk::param::{self, Knob, Patch};
 pub use params::Slot;
@@ -101,6 +102,10 @@ pub trait Unit {
 
     fn gauge(&self) -> f32 {
         0.0
+    }
+
+    fn mixed(&self) -> f32 {
+        self.gauge()
     }
 
     fn signal(&self) -> f32 {
@@ -322,6 +327,12 @@ macro_rules! effects {
                 }
             }
 
+            pub fn mixed(&self) -> f32 {
+                match self {
+                    $(Effect::$kind(unit) => unit.mixed(),)+
+                }
+            }
+
             pub fn signal(&self) -> f32 {
                 match self {
                     $(Effect::$kind(unit) => unit.signal(),)+
@@ -349,6 +360,16 @@ impl Effect {
             (Effect::Parallel(unit), Params::Parallel(p)) => unit.route(l, r, p, slot.wet as f32, chain),
             (unit, _) => unit.process(l, r, slot, clock),
         }
+    }
+}
+
+pub(crate) fn diluted(reduction_db: f32, dry: f64, wet: f64) -> f32 {
+    if reduction_db <= 0.0 || wet <= 0.0 {
+        0.0
+    } else if dry <= 0.0 {
+        reduction_db
+    } else {
+        (-20.0 * ((dry + wet * db_to_gain(-f64::from(reduction_db))) / (dry + wet)).log10()) as f32
     }
 }
 

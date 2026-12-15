@@ -4,7 +4,7 @@ use crate::space::engine::{self as space, ALIGN, Analysis, BANDS, Convolver, Des
 use sdk::dsp::{Mix, Ring, finite, sanitize};
 use sdk::spectrum::CURVE;
 use crate::params;
-use crate::{Clock, Unit};
+use crate::{Clock, Unit, diluted};
 
 const HISTORY: usize = ALIGN + FILTER;
 const BLOCKS: usize = 8;
@@ -156,6 +156,11 @@ impl Unit for Space {
 
     fn gauge(&self) -> f32 {
         self.gauge
+    }
+
+    fn mixed(&self) -> f32 {
+        let mix = f64::from(self.mix.z);
+        diluted(self.gauge, 1.0 - mix, mix)
     }
 
     fn signal(&self) -> f32 {

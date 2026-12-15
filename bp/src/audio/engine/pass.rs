@@ -160,8 +160,8 @@ fn apply(pass: &Pass, insert: &mut Insert, position: usize, l: &mut [f32], r: &m
                 gauges.hold(position, level);
             }
             let landing = |frame: i64| (frame + upstream as i64 - d.now).clamp(0, n as i64);
-            if matches!(slot.kind(), fx::Kind::Utility) && pass.measured.is_some_and(|(from, to)| landing(to) > landing(from)) {
-                gauges.hold(position, level);
+            if heard && matches!(slot.kind(), fx::Kind::Utility) && pass.measured.is_some_and(|(from, to)| landing(to) > landing(from)) {
+                gauges.hold(position, unit.mixed());
             }
             if heard && let Some(count) = slot.band_count() {
                 gauges.raise_strips(position, pack_strips(unit.strips(), count));
@@ -178,7 +178,7 @@ fn measure(unit: &mut Effect, slot: &fx::Slot, l: &mut [f32], r: &mut [f32], clo
         let clock = Clock { beat: clock.beat.map(|beat| Beat { since: beat.since + start as i64, ..beat }), ..*clock };
         unit.process(&mut l[start..end], &mut r[start..end], slot, &clock);
         if (start, end) == (from, to) {
-            hold(unit.gauge());
+            hold(unit.mixed());
         }
     }
 }

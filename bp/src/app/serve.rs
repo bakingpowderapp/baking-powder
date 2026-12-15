@@ -23,6 +23,7 @@ const MOST_RANGES: usize = 16;
 const REPLACED: &str = "The project was replaced in the app while this call waited; read it again before editing";
 const MOST_PROMPTS: usize = 8;
 const PROMPTS_READ: &str = "read at folderPrompt lists each ask with its state: waiting, open, picked or cancelled";
+const DRY: &str = "its wet stays at 0 through the render, so it plays dry";
 
 pub(super) struct Hearing {
     call: mcp::Call,
@@ -82,6 +83,7 @@ struct Dynamic {
     kind: &'static str,
     band: Option<String>,
     unheard: Option<String>,
+    dry: bool,
 }
 
 struct Flat {
@@ -676,7 +678,7 @@ impl App {
         (self.project.to_json().write(), start, end, &asked.lineup, asked.alone, core.map(|core| (core.row, core.effects)), revision, self.pool.kept).hash(&mut hasher);
         let heard = audio::heard(&project);
         let scheduled = project.tracks.iter().zip(&heard).map(|(track, heard)| *heard && track.clips.iter().any(|clip| clip.start < end && clip.start + clip.length > start)).collect();
-        let (hosts, dynamics) = dynamics_of(&project);
+        let (hosts, dynamics) = dynamics_of(&project, span);
         let names = project.tracks.iter().map(|track| track.name.clone()).collect();
         let kept = asked.path.clone().map(|path| (path, false)).or_else(|| asked.difference.clone().map(|path| (path, true)));
         let keyed = still_keyed(&project, &asked.lineup, asked.alone);
@@ -1062,20 +1064,26 @@ fn chosen(tracks: &[usize]) -> Json {
     }
 }
 
-fn dynamics_of(project: &Project) -> (Vec<crate::project::Host>, Vec<Dynamic>) {
+fn dynamics_of(project: &Project, (from, until): (f64, f64)) -> (Vec<crate::project::Host>, Vec<Dynamic>) {
     let tracks = (0..project.tracks.len()).map(|track| (crate::project::Host::Track(track), format!("tracks/{track}")));
     let sends = (0..SEND_COUNT).map(|send| (crate::project::Host::Send(send), format!("returns/{send}")));
     let (mut hosts, mut dynamics) = (Vec::new(), Vec::new());
     for (host, at) in tracks.chain(sends).chain(std::iter::once((crate::project::Host::Master, String::from("master")))) {
         let rack = project.rack(host);
         let unheard = mcp::unheard(project, host);
+        let lanes = project.automation(host);
+        let dry = |row: usize, slot: &Slot| {
+            let aim = Aim::Wet(row);
+            let rests = |curve: &Curve| [from, until].into_iter().chain(curve.nodes.iter().map(|node| beats(node.tick)).filter(|beat| (from..until).contains(beat))).all(|beat| curve.at(beat) <= 0.0);
+            lanes.wave(&aim).is_none() && lanes.curve(&aim).map_or(slot.wet <= 0.0, rests)
+        };
         let found: Vec<Dynamic> = rack
             .iter()
             .enumerate()
             .filter_map(|(row, each)| match each {
                 Row::Effect(slot) if slot.kind().meters_reduction() || matches!(&slot.params, Params::Utility(utility) if utility.limit) => {
                     let band = chained(rack, row).map(|(head, band)| format!("{at}/rack/{head}/bands/{band}"));
-                    Some(Dynamic { host: hosts.len(), row, path: format!("{at}/rack/{row}"), kind: slot.kind().name(), band, unheard: unheard[row].clone() })
+                    Some(Dynamic { host: hosts.len(), row, path: format!("{at}/rack/{row}"), kind: slot.kind().name(), band, unheard: unheard[row].clone(), dry: dry(row, slot) })
                 }
                 _ => None,
             })
@@ -1208,13 +1216,14 @@ fn report(remembered: &Remembered, spans: &[(f64, f64)], details: bool, wav: Opt
     let hops = listened.reductions.len();
     let reduction = |dynamic: &Dynamic, from: usize, until: usize| f64::from(listened.reductions[from.min(hops)..until.min(hops)].iter().map(|hop| hop.get(dynamic.host).and_then(|rows| rows.get(dynamic.row)).copied().unwrap_or(0.0)).fold(0.0, f32::max));
     let reduced: Vec<(&Dynamic, f64)> = asked.dynamics.iter().map(|dynamic| (dynamic, reduction(dynamic, 0, hops))).collect();
-    let dynamics = reduced.iter().filter(|(dynamic, db)| details || (dynamic.unheard.is_none() && *db > 0.0)).map(|(dynamic, db)| {
+    let reduces = |db: f64| (db * 10.0).round() > 0.0;
+    let dynamics = reduced.iter().filter(|(dynamic, db)| details || (dynamic.unheard.is_none() && reduces(*db))).map(|(dynamic, db)| {
         let mut fields = vec![("path", Json::String(dynamic.path.clone())), ("kind", mcp::text(dynamic.kind))];
         if let Some(band) = &dynamic.band {
             fields.push(("band", Json::String(band.clone())));
         }
-        if let Some(why) = &dynamic.unheard {
-            fields.push(("unheard", Json::String(why.clone())));
+        if let Some(why) = dynamic.unheard.as_deref().or((dynamic.dry && !reduces(*db)).then_some(DRY)) {
+            fields.push(("unheard", mcp::text(why)));
             return mcp::object(fields);
         }
         fields.push(("reductionDb", tenths(*db)));

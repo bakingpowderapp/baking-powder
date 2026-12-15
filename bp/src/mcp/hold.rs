@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 pub(super) const MOST_UPLOAD_BYTES: usize = 1 << 30;
 const MOST_HELD: usize = 8;
-const MOST_HELD_BYTES: usize = 2 << 30;
+const MOST_HELD_BYTES: usize = 1 << 30;
 const GIGABYTE: usize = 1 << 30;
 
 struct Kept {

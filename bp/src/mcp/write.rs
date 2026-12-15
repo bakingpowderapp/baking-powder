@@ -35,7 +35,7 @@ const CROSSOVERS: &str = "crossoversHz";
 const IMPORTING: &str = "importing ";
 const UPLOADED: &str = "importing upload ";
 const WHOLE: &str = "whole sound";
-const WHOLES: &str = "Spanned whole from sounds the song holds:";
+const WHOLES: &str = "Spanned whole, no lengthBeats written:";
 const OPERATIONS: [&str; 18] = [VALUE, "scale", "transpose", "fit", "insert", "remove", "copy", "cut", "join", "duplicate", "move", "match", "flatten", "quantize", "double", "halve", "reverse", "chords"];
 
 pub struct Revisions {
@@ -375,6 +375,44 @@ impl Revisions {
 }
 
 pub(super) fn written(host: &mut dyn Host, args: &Json) -> Result<String, String> {
+    let mut named = Vec::new();
+    for (asked, _) in asked(args).unwrap_or_default() {
+        let wave = path::steps(text_arg(asked, "path").unwrap_or("")).last().is_some_and(|step| step == WAVE);
+        if let Json::Object(fields) = asked {
+            fields.iter().for_each(|(key, value)| handles(value, wave || key == WAVE, &mut named));
+        }
+    }
+    applied(host, args).map_err(|why| {
+        let held: Vec<&str> = named.iter().map(String::as_str).filter(|handle| host.upload_waiting(handle).is_ok()).collect();
+        match held.as_slice() {
+            [] => why,
+            _ if held.len() == named.len() => format!("{why}; every upload the write names stays held"),
+            [one] => format!("{why}; upload {one} stays held"),
+            many => format!("{why}; uploads {} stay held", many.join(", ")),
+        }
+    })
+}
+
+fn handles(json: &Json, wave: bool, out: &mut Vec<String>) {
+    match json {
+        Json::Object(fields) => {
+            for (key, value) in fields {
+                match value.as_str().map(str::trim) {
+                    Some(handle) if wave && key == "upload" => {
+                        if !out.iter().any(|known| known == handle) {
+                            out.push(String::from(handle));
+                        }
+                    }
+                    _ => handles(value, key == WAVE, out),
+                }
+            }
+        }
+        Json::Array(items) => items.iter().for_each(|item| handles(item, false, out)),
+        _ => {}
+    }
+}
+
+fn applied(host: &mut dyn Host, args: &Json) -> Result<String, String> {
     let current = host.document();
     let preview = flag_arg(args, "preview");
     let stale = match revision_arg(args, "unchangedSince")? {
@@ -522,7 +560,7 @@ pub(super) fn written(host: &mut dyn Host, args: &Json) -> Result<String, String
         listed(&mut out, UNHEARD, &unheard_lines(&after, &path::changes(&current, &after), &arps, &written, &clips));
         return Ok(out);
     }
-    let imports = imported(host, &mut next, stopped.as_mut(), waves);
+    let imports = imported(host, &mut next, stopped.as_mut(), waves, &mut wholes);
     if let Some(shifts) = shifts.filter(|shifts| !shifts.is_empty()) {
         host.follow(&shifts);
     }
@@ -1281,7 +1319,7 @@ fn pending(host: &dyn Host, reach: (&[library::Shelf], &str), json: &mut Json, w
                 (None, Some(handle)) => (String::from(handle.trim()), true),
             };
             if preview {
-                return Err(String::from(if upload { "preview does not import waves, and the upload stays held; import it first or write without preview" } else { "preview does not import waves; import first or write without preview" }));
+                return Err(String::from(if upload { "preview does not import waves; import it first or write without preview" } else { "preview does not import waves; import first or write without preview" }));
             }
             let (asked, held) = if upload {
                 host.upload_waiting(&asked)?;
@@ -1294,8 +1332,7 @@ fn pending(host: &dyn Host, reach: (&[library::Shelf], &str), json: &mut Json, w
                 (path, held)
             };
             if !out.iter().any(|known| known.held == held) {
-                let kept = if upload || out.iter().any(|known| known.upload) { ", and every upload the write names stays held" } else { "" };
-                let read = host.read_import(&asked, upload).map_err(|refusal| format!("Nothing written or imported{kept}: {refusal}"))?;
+                let read = host.read_import(&asked, upload).map_err(|refusal| format!("Nothing written or imported: {refusal}"))?;
                 out.push(Sound { asked, held: held.clone(), upload, read });
             }
             fields.retain(|(key, _)| key != "path" && key != "upload" && key != "name" && key != WHOLE);
@@ -1321,7 +1358,7 @@ fn pending(host: &dyn Host, reach: (&[library::Shelf], &str), json: &mut Json, w
     }
 }
 
-fn imported(host: &mut dyn Host, next: &mut Json, mut stopped: Option<&mut Json>, sounds: Vec<Sound>) -> Vec<String> {
+fn imported(host: &mut dyn Host, next: &mut Json, mut stopped: Option<&mut Json>, sounds: Vec<Sound>, wholes: &mut [Whole]) -> Vec<String> {
     let mut lines = Vec::new();
     for Sound { asked, held, upload, read } in sounds {
         let file = read.file.clone();
@@ -1330,6 +1367,9 @@ fn imported(host: &mut dyn Host, next: &mut Json, mut stopped: Option<&mut Json>
         let from = if upload { format!("upload {asked} of {file}") } else { file };
         let name = found.get("name").cloned().unwrap_or(Json::Null);
         lines.push(format!("{from} as wave {}, {seconds:.3} s", name.as_str().unwrap_or("")));
+        for whole in wholes.iter_mut().filter(|whole| whole.name == held) {
+            whole.name = String::from(name.as_str().unwrap_or(""));
+        }
         for document in std::iter::once(&mut *next).chain(stopped.as_deref_mut()) {
             pooled(document, &held, &name, false);
         }
@@ -1339,7 +1379,10 @@ fn imported(host: &mut dyn Host, next: &mut Json, mut stopped: Option<&mut Json>
 
 struct Whole {
     at: Vec<String>,
-    told: String,
+    name: String,
+    seconds: f64,
+    length: f64,
+    warped: Option<f64>,
 }
 
 fn spanned_whole(host: &dyn Host, next: &mut Json, sounds: &[Sound], out: &mut Vec<Whole>) {
@@ -1347,14 +1390,14 @@ fn spanned_whole(host: &dyn Host, next: &mut Json, sounds: &[Sound], out: &mut V
     let marked = |clip: &Json| clip.get(WAVE).filter(|wave| wave.get(WHOLE).is_some()).and_then(|wave| wave.get("name")).and_then(Json::as_str).map(String::from);
     let names: Vec<String> = next.get("tracks").and_then(Json::as_array).unwrap_or(&[]).iter().filter_map(|track| track.get(CLIPS).and_then(Json::as_array)).flatten().filter_map(marked).collect();
     let pool = host.waves(&names);
-    let played = |name: &str| -> Option<(Played, bool)> {
+    let played = |name: &str| -> Option<Played> {
         if let Some(sound) = sounds.iter().find(|sound| sound.held == name) {
             let stem = std::path::Path::new(&sound.read.file).file_stem().and_then(|stem| stem.to_str()).unwrap_or_default();
             let seconds = sound.read.seconds;
-            return Some((Played { seconds, tempo: warp::tempo_of(stem, seconds, bpm), bpm }, false));
+            return Some(Played { seconds, tempo: warp::tempo_of(stem, seconds, bpm), bpm });
         }
         let seconds = pool.iter().find(|wave| wave.get("name").and_then(Json::as_str) == Some(name))?.get("seconds").and_then(Json::as_f64)?;
-        Some((Played { seconds, tempo: warp::tempo_of(name, seconds, bpm), bpm }, true))
+        Some(Played { seconds, tempo: warp::tempo_of(name, seconds, bpm), bpm })
     };
     let Some(Json::Array(tracks)) = landing(next, &[String::from("tracks")]) else {
         return;
@@ -1367,16 +1410,15 @@ fn spanned_whole(host: &dyn Host, next: &mut Json, sounds: &[Sound], out: &mut V
             let Some(name) = marked(clip) else {
                 continue;
             };
-            let (Json::Object(fields), Some((sound, held))) = (clip, played(&name)) else {
+            let (Json::Object(fields), Some(sound)) = (clip, played(&name)) else {
                 continue;
             };
             if fields.iter().any(|(key, _)| key == "lengthBeats") {
                 continue;
             }
-            if let Some((length, warped)) = spanning(fields, &sound).filter(|_| held) {
-                let warp = warped.map_or_else(String::new, |tempo| format!(", warp true, warpBpm {}", sdk::json::number(tempo)));
+            if let Some((length, warped)) = spanning(fields, &sound) {
                 let at = vec![String::from("tracks"), track.to_string(), String::from(CLIPS), index.to_string()];
-                out.push(Whole { at, told: format!("wave {name}, {:.3} s, lengthBeats {}{warp}", sound.seconds, sdk::json::number(length)) });
+                out.push(Whole { at, name, seconds: sound.seconds, length, warped });
             }
         }
     }
@@ -1391,7 +1433,14 @@ fn landing<'a>(json: &'a mut Json, steps: &[String]) -> Option<&'a mut Json> {
 }
 
 fn whole_lines(wholes: &[Whole], clips: &Lists) -> Vec<String> {
-    wholes.iter().map(|whole| format!("{}: {}", path::joined(&clips.landed(&whole.at).unwrap_or_else(|| whole.at.clone())), whole.told)).collect()
+    wholes
+        .iter()
+        .map(|whole| {
+            let at = path::joined(&clips.landed(&whole.at).unwrap_or_else(|| whole.at.clone()));
+            let warp = whole.warped.map_or_else(String::new, |tempo| format!(", warp true, warpBpm {}", sdk::json::number(tempo)));
+            format!("{at}: wave {}, {:.3} s, lengthBeats {}{warp}", whole.name, whole.seconds, sdk::json::number(whole.length))
+        })
+        .collect()
 }
 
 fn unmarked(json: &mut Json) {

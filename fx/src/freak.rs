@@ -9,7 +9,7 @@ use crate::compressor::slope_of;
 use crate::lfo_shape::{begun, seconds};
 use crate::silence::Silence;
 use crate::split::{self, DENORMAL, HOP, butterworth_q, cascade, coefficient_bits};
-use crate::{Clock, Unit};
+use crate::{Clock, Unit, diluted};
 use std::f64::consts::{FRAC_1_SQRT_2, FRAC_2_PI, FRAC_PI_2, FRAC_PI_4, PI, TAU};
 use std::ops::Mul;
 
@@ -741,15 +741,19 @@ fn limited<T: Sample>(x: [T; 2], envelopes: &mut Envelopes, m: &Master) -> [T; 2
     }
 }
 
-fn finish<T: Sample>(tone: &mut Tone, envelopes: &mut Envelopes, m: &Master, sum: [T; 2], dry: [f32; 2]) -> [f32; 2] {
-    let toned = tone.tick([sum[0].wide(), sum[1].wide()], m).map(T::of);
-    let (dry_gain, wet_gain) = if m.params.crossfade {
-        let (sin, cos) = (m.mix * std::f32::consts::FRAC_PI_2).sin_cos();
+fn blend(params: &params::Freak, mix: f32) -> (f32, f32) {
+    let (dry_gain, wet_gain) = if params.crossfade {
+        let (sin, cos) = (mix * std::f32::consts::FRAC_PI_2).sin_cos();
         (cos.max(0.0), sin)
     } else {
-        (1.0 - m.mix, m.mix)
+        (1.0 - mix, mix)
     };
-    let dry_gain = dry_gain + m.params.dry as f32 * (1.0 - dry_gain);
+    (dry_gain + params.dry as f32 * (1.0 - dry_gain), wet_gain)
+}
+
+fn finish<T: Sample>(tone: &mut Tone, envelopes: &mut Envelopes, m: &Master, sum: [T; 2], dry: [f32; 2]) -> [f32; 2] {
+    let toned = tone.tick([sum[0].wide(), sum[1].wide()], m).map(T::of);
+    let (dry_gain, wet_gain) = blend(m.params, m.mix);
     let trim = T::of(f64::from(m.trim));
     let mut wet = [toned[0] * trim, toned[1] * trim];
     if m.params.ceiling && !m.params.ceiling_on_mix {
@@ -1649,7 +1653,16 @@ impl Unit for Freak {
         self.bias_phase = Some(bias_phase);
         self.ceiling_follow = if params.ceiling && following { envelopes.follow } else { 0.0 };
         self.ceiling_env = if params.ceiling && !following && releasing { envelopes.held } else { 0.0 };
-        self.strips = std::array::from_fn(|b| [if squeezing[b] { deepest[b] as f32 } else { 0.0 }, level_of(peaks[b])]);
+        let engaged_share = plain_fade as f64 / plain_len as f64;
+        let (dry_gain, wet_gain) = blend(params, level.mix);
+        let (dry_share, wet_share) = (1.0 - engaged_share + engaged_share * f64::from(dry_gain), engaged_share * f64::from(wet_gain * level.trim));
+        self.strips = std::array::from_fn(|b| {
+            let band = &level.bands[b];
+            let carried = if audible[b] { wet_share * f64::from((band.input * band.output).abs()) } else { 0.0 };
+            let squeeze_mix = f64::from(band.mix);
+            let heard = if squeezing[b] { diluted(deepest[b] as f32, dry_share + carried * (1.0 - squeeze_mix), carried * squeeze_mix * db_to_gain(squeezes.gain_db[b])) } else { 0.0 };
+            [heard, level_of(peaks[b])]
+        });
         self.silence.passed(quiet.min(Silence::trailing(l, r)), n);
     }
 }

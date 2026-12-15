@@ -1,4 +1,4 @@
-use super::counted;
+use super::{MOST_REPLY_BYTES, counted};
 use crate::project::Row;
 use crate::theory::pitch_class_name;
 use sdk::json::{self, Json, tidy};
@@ -170,6 +170,31 @@ pub(super) fn missing(json: &Json, steps: &[String]) -> String {
 
 pub(super) fn fold(json: &mut Json, at: &str, source: Option<&str>, notes: bool, outline: bool) {
     fold_in(json, &mut steps(at), source, notes, outline);
+}
+
+pub(super) fn shown(json: Json, steps: &[String], source: Option<&str>, notes: bool, outline: bool) -> (Json, Option<usize>) {
+    let at = joined(steps);
+    let mut found = taken(json, steps);
+    if outline || !notes {
+        fold(&mut found, &at, source, !notes, outline);
+    }
+    if outline || notes {
+        return (found, None);
+    }
+    let whole = found.write().len();
+    if whole <= MOST_REPLY_BYTES {
+        return (found, None);
+    }
+    fold(&mut found, &at, source, true, true);
+    (found, Some(whole))
+}
+
+fn taken(json: Json, steps: &[String]) -> Json {
+    steps.iter().fold(json, |here, step| match here {
+        Json::Object(fields) => fields.into_iter().find(|(key, _)| key == step).map_or(Json::Null, |(_, value)| value),
+        Json::Array(items) => step.parse::<usize>().ok().and_then(|index| items.into_iter().nth(index)).unwrap_or(Json::Null),
+        _ => Json::Null,
+    })
 }
 
 fn fold_in(json: &mut Json, at: &mut Vec<String>, source: Option<&str>, notes: bool, outline: bool) {

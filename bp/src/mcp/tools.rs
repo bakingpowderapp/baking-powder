@@ -231,17 +231,11 @@ fn read(host: &mut dyn Host, args: &Json) -> Result<(String, Option<String>), St
 }
 
 fn whole(document: Json, steps: &[String], beside: Option<String>, outline: bool, notes: bool) -> (String, Option<String>) {
-    let at = path::joined(steps);
-    let mut found = taken(document, steps);
-    if outline || !notes {
-        path::fold(&mut found, &at, None, !notes, outline);
-    }
-    let written = found.write();
-    if outline || notes || written.len() <= MOST_REPLY_BYTES {
-        return (written, beside);
-    }
-    path::fold(&mut found, &at, None, true, true);
-    let outlined = format!("{} bytes whole, past the {MOST_REPLY_BYTES} a reply holds; read a folded line's path for it whole", written.len());
+    let (mut found, outlined) = path::shown(document, steps, None, notes, outline);
+    let Some(whole) = outlined else {
+        return (found.write(), beside);
+    };
+    let outlined = format!("{whole} bytes whole, past the {MOST_REPLY_BYTES} a reply holds; read a folded line's path for it whole");
     match (beside, &mut found) {
         (Some(beside), _) => (found.write(), Some(format!("{beside}; outlined, {outlined}"))),
         (None, Json::Object(fields)) => {
@@ -270,14 +264,6 @@ fn past_list(document: &Json, steps: &[String]) -> bool {
         }
     }
     false
-}
-
-fn taken(json: Json, steps: &[String]) -> Json {
-    steps.iter().fold(json, |here, step| match here {
-        Json::Object(fields) => fields.into_iter().find(|(key, _)| key == step).map_or(Json::Null, |(_, value)| value),
-        Json::Array(items) => step.parse::<usize>().ok().and_then(|index| items.into_iter().nth(index)).unwrap_or(Json::Null),
-        _ => Json::Null,
-    })
 }
 
 fn default_in(line: &str) -> Option<Json> {

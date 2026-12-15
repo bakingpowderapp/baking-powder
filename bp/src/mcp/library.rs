@@ -21,6 +21,7 @@ const MOST_DOCUMENT_BYTES: u64 = 64 << 20;
 const MOST_PEEK_BYTES: u64 = 256 << 10;
 const KINDS: [&str; 5] = ["folder", "wave", "midi", "preset", "project"];
 const MISSING: &str = "missing; the user must re-add it in the browser";
+const UNPLACED: &str = "at reads a part of the .json document or MIDI file that path names";
 pub(super) const BY_IMPORT: &str = "import with upload, that handle, imports it";
 pub(super) const BY_WRITE: &str = "the wave takes upload, that handle, in place of path";
 
@@ -217,11 +218,30 @@ fn reach(args: &Json, sift: &Sift) -> Result<Reach, String> {
     Ok(Reach { depth, wide: flag_arg(args, "deep") || sift.narrows() })
 }
 
+#[derive(Clone, Copy)]
+struct Look<'a> {
+    at: Option<&'a str>,
+    notes: bool,
+    outline: bool,
+}
+
+impl Look<'_> {
+    const WHOLE: Look<'static> = Look { at: None, notes: true, outline: false };
+}
+
 pub(super) fn browsed(shelves: &[Shelf], hearts: &[String], args: &Json, stopped: &AtomicBool) -> Result<Json, String> {
     let sift = sift(hearts, text_arg(args, "find"), text_arg(args, "kind"), stopped)?;
     let path = text_arg(args, "path");
     let reach = reach(args, &sift)?;
-    if flag_arg(args, "hearted") { hearted(shelves, path, &sift) } else { listed(shelves, path, reach, flag_arg(args, "notes"), &sift) }
+    let look = Look { at: text_arg(args, "at"), notes: flag_arg(args, "notes"), outline: flag_arg(args, "outline") };
+    let hearts = flag_arg(args, "hearted");
+    if look.at.is_some() && hearts {
+        return Err(format!("{UNPLACED}; hearted lists files and takes no at"));
+    }
+    if look.at.is_some() && path.is_none() {
+        return Err(format!("{UNPLACED}; give that file as path"));
+    }
+    if hearts { hearted(shelves, path, &sift) } else { listed(shelves, path, reach, look, &sift) }
 }
 
 fn hearted(shelves: &[Shelf], path: Option<&str>, sift: &Sift) -> Result<Json, String> {
@@ -262,7 +282,7 @@ pub(super) fn heartable(shelves: &[Shelf], path: &str) -> Result<(), String> {
     }
 }
 
-fn listed(shelves: &[Shelf], path: Option<&str>, reach: Reach, notes: bool, sift: &Sift) -> Result<Json, String> {
+fn listed(shelves: &[Shelf], path: Option<&str>, reach: Reach, look: Look, sift: &Sift) -> Result<Json, String> {
     let Some(asked) = path else {
         if reach.roams() {
             return Ok(found(shelves, reach, sift));
@@ -283,9 +303,12 @@ fn listed(shelves: &[Shelf], path: Option<&str>, reach: Reach, notes: bool, sift
     };
     let (path, metadata) = standing(shelves, asked)?;
     if metadata.is_dir() {
+        if look.at.is_some() {
+            return Err(format!("{asked} is a folder; {UNPLACED}"));
+        }
         return Ok(folder(asked, &path, reach, sift));
     }
-    file(asked, &path, metadata.len(), notes, sift.stopped)
+    file(asked, &path, metadata.len(), look, sift.stopped)
 }
 
 fn standing(shelves: &[Shelf], asked: &str) -> Result<(String, std::fs::Metadata), String> {
@@ -303,7 +326,7 @@ fn fetched(shelves: &[Shelf], asked: &str) -> Result<Json, String> {
     if metadata.is_dir() {
         return Ok(object(vec![("path", text(asked))]));
     }
-    file(asked, &path, metadata.len(), true, &AtomicBool::new(false))
+    file(asked, &path, metadata.len(), Look::WHOLE, &AtomicBool::new(false))
 }
 
 pub(super) struct Fetched<'a> {
@@ -547,9 +570,10 @@ fn contents(preset: &Json) -> Vec<(&'static str, Json)> {
     fields
 }
 
-fn file(asked: &str, path: &str, bytes: u64, notes: bool, stopped: &AtomicBool) -> Result<Json, String> {
+fn file(asked: &str, path: &str, bytes: u64, look: Look, stopped: &AtomicBool) -> Result<Json, String> {
     let mut fields = vec![("path", text(asked)), ("bytes", Json::Number(bytes as f64))];
     match browser::kind(path, false) {
+        Some(Kind::Wave) if look.at.is_some() => return Err(format!("{asked} is a wave; {UNPLACED}")),
         Some(Kind::Wave) => {
             fields.insert(1, ("kind", text("wave")));
             if let Some((rate, channels, seconds)) = wave_header(path) {
@@ -564,32 +588,56 @@ fn file(asked: &str, path: &str, bytes: u64, notes: bool, stopped: &AtomicBool) 
             }
             let stem = Path::new(path).file_stem().and_then(|stem| stem.to_str()).unwrap_or_default();
             let mut parts = Json::Array(parts.iter().map(|part| clip_to_json(&Clip::midi(0, part.label(stem), part.notes.clone(), part.length))).collect());
-            if !notes {
-                path::fold(&mut parts, "parts", Some(asked), true, false);
+            if look.at.is_some() {
+                fields.extend(part(object(vec![("parts", parts)]), asked, look, None)?);
+            } else {
+                if !look.notes {
+                    path::fold(&mut parts, "parts", Some(asked), true, false);
+                }
+                fields.push(("parts", parts));
             }
-            fields.push(("parts", parts));
         }
         Some(Kind::Document) => {
             let skimmed = skim::read(path, MOST_DOCUMENT_BYTES, stopped).map_err(|refusal| unskimmed(asked, refusal))?;
             let left = left_out(&skimmed);
-            let mut json = skimmed.json;
+            let json = skimmed.json;
             let kind = match Document::from_json(&json) {
                 Some(Document::Project(_)) => "project",
                 Some(Document::Preset(_)) => "preset",
                 None => "json",
             };
-            if !notes {
-                path::fold(&mut json, "", Some(asked), true, false);
-            }
             fields.insert(1, ("kind", text(kind)));
-            if !left.is_empty() {
-                fields.push(("leftOut", Json::String(format!("held in the file but left out of the document here: {}", left.join("; ")))));
-            }
-            fields.push(("document", json));
+            fields.extend(part(json, asked, look, left.as_deref())?);
         }
         Some(Kind::Folder) | None => return Err(format!("{asked} is not a wave, MIDI file or JSON document")),
     }
     Ok(object(fields))
+}
+
+fn part(root: Json, asked: &str, look: Look, left: Option<&str>) -> Result<Vec<(&'static str, Json)>, String> {
+    let mut steps = path::steps(look.at.unwrap_or_default());
+    path::pinned(&mut steps, &root).map_err(|_| format!("No track in {asked} has the id {}; library with this path and no at gives each track's id, and tracks/0 names the first track by its index", steps[1]))?;
+    if path::locate(&root, &steps).is_none() {
+        let missing = path::missing(&root, &steps);
+        return Err(match left {
+            Some(left) => format!("{missing}; {left}"),
+            None => missing,
+        });
+    }
+    let notes = look.notes || steps.iter().any(|step| step == "clips");
+    let (found, outlined) = path::shown(root, &steps, Some(asked), notes, look.outline);
+    let mut fields = Vec::new();
+    if !steps.is_empty() {
+        fields.push(("at", Json::String(path::joined(&steps))));
+    }
+    if let Some(whole) = outlined {
+        fields.push(("outlined", Json::String(format!("{whole} bytes whole, past the {} a reply holds; give a folded line's path as at for that part whole, or notes true for all of it whole", super::MOST_REPLY_BYTES))));
+    }
+    if let Some(left) = left {
+        fields.push(("leftOut", text(left)));
+    }
+    fields.push((if steps.is_empty() { "document" } else { "value" }, found));
+    Ok(fields)
 }
 
 fn unskimmed(asked: &str, refusal: skim::Refusal) -> String {
@@ -601,7 +649,7 @@ fn unskimmed(asked: &str, refusal: skim::Refusal) -> String {
     }
 }
 
-fn left_out(skimmed: &skim::Skimmed) -> Vec<String> {
+fn left_out(skimmed: &skim::Skimmed) -> Option<String> {
     let mut left = Vec::new();
     if skimmed.told > 0 {
         left.push(format!("the samples of {}, each listed under waves by its seconds and sampleFormat", counted(skimmed.told, "wave")));
@@ -616,7 +664,7 @@ fn left_out(skimmed: &skim::Skimmed) -> Vec<String> {
         Some(None) => left.push(String::from("versions")),
         None => {}
     }
-    left
+    (!left.is_empty()).then(|| format!("held in the file but left out of the document here: {}", left.join("; ")))
 }
 
 fn wave_header(path: &str) -> Option<(f64, f64, f64)> {

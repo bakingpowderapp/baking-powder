@@ -505,7 +505,7 @@ impl App {
     }
 
     pub(super) fn ask_open(&mut self, path: String, name: String) {
-        if self.disk.path.is_none() && self.project == self.fresh {
+        if self.pristine() {
             self.requests.push(Request::Open { path: Some(path) });
         } else {
             self.ask = Some(Ask::Open { path, name });

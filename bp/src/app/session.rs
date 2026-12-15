@@ -29,7 +29,7 @@ impl App {
         App {
             width: 0,
             height: 0,
-            fresh: project.clone(),
+            fresh: project.without_ids(),
             project,
             history,
             gesture: None,
@@ -184,14 +184,18 @@ impl App {
     }
 
     pub(super) fn start(&mut self, project: Project) {
-        let untouched = self.disk.path.is_none() && self.project == self.fresh && self.history.every().nth(1).is_none();
-        self.fresh = project.clone();
+        let untouched = self.pristine() && self.history.every().nth(1).is_none();
+        self.fresh = project.without_ids();
         self.replace_project(project, None);
         if untouched {
             self.history = History::new(&self.project, None, self.disk.song, self.marks());
         }
         self.commit();
         self.remember();
+    }
+
+    pub(super) fn pristine(&self) -> bool {
+        self.disk.path.is_none() && self.project.without_ids() == self.fresh
     }
 
     pub(super) fn commit(&mut self) {

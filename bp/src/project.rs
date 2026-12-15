@@ -382,6 +382,12 @@ impl Project {
         }
     }
 
+    pub fn without_ids(&self) -> Project {
+        let mut bare = self.clone();
+        bare.tracks.iter_mut().for_each(|track| track.id.clear());
+        bare
+    }
+
     pub fn insert_tracks(&mut self, at: usize, tracks: Vec<Track>) -> usize {
         let standing = self.tracks.len();
         self.insert_renumbered(at, tracks, |source, added| (source < standing).then_some(inserted_index(source, at, added)))

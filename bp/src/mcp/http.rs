@@ -231,13 +231,14 @@ fn uploaded(request: &mut Request, held: &Held) -> Result<Response, Response> {
 fn fetched(head: &Head, rest: &str, held: &Held) -> Result<Response, Response> {
     guarded(head)?;
     if head.method != "GET" {
-        return Err(Response { allow: "GET", ..Response::plain(405, "Method Not Allowed", "Baking Powder gives a held file by GET, as curl -o loop.wav with the URL an export's reply gave") });
+        return Err(Response { allow: "GET", ..Response::plain(405, "Method Not Allowed", "Baking Powder gives a held file by GET, as curl -o loop.wav with the URL an export's, listen's or save's reply gave") });
     }
     let id = rest.split('/').next().unwrap_or_default();
     let (name, bytes) = held.fetch(id).map_err(|gone| Response::plain(404, "Not Found", &gone))?;
     let kind = match browser::kind(&name, false) {
         Some(Kind::Wave) => "audio/wav",
         Some(Kind::Midi) => "audio/midi",
+        Some(Kind::Document) => JSON,
         _ => "application/octet-stream",
     };
     Ok(Response { status: 200, reason: "OK", kind, allow: "", body: Body::File(bytes) })

@@ -772,7 +772,7 @@ impl App {
     pub(super) fn session_manual(fields: &mut Fields) {
         fields.push("revision", Json::from("whole number: the revision a whole read names, as a path read gives it after the value, to pass as unchangedSince, since, against or revision; read only"));
         fields.push("outlined", Json::from("the size of a large read that outlined itself to fit a reply, its clips, racks, curves, LFOs and palette folded; read only"));
-        fields.push("projectPath", Json::from("absolute path of the open project's file, or null while it has never been saved; read only, and save with path sets it"));
+        fields.push("projectPath", Json::from("absolute path of the open project's file, or null while it has never been saved; read only, and save with path sets it, but a save with copy or fetch leaves it"));
         fields.push("projectName", Json::from("that file's name without its folder or .json, or null while it has never been saved; read only"));
         fields.push("build",Json::from("debug when the app is a debug build; read only, left out for release"));
         fields.push("playing", Json::from("true or false, default false: the transport is running; read only"));
@@ -1427,11 +1427,24 @@ impl Host for App {
         if own { format!("Saved to {path}, the project's own file") } else { format!("Saved to {path}, now the project's file") }
     }
 
-    fn save_copy(&mut self, path: String) -> String {
+    fn save_copy(&mut self, to: mcp::Sink) -> String {
+        let own = if self.disk.path.is_some() { "the project keeps its own file" } else { "the project, never saved, still has no file of its own" };
         let json = self.copy_json();
-        self.requests.push(Request::Exported { path: path.clone(), bytes: json.into_bytes() });
-        self.agent.lands_at = Some((path.clone(), unwritten(&path)));
-        format!("Wrote a copy to {path}; the project keeps its own file")
+        format!("Wrote a copy{}; {own}", self.keep(to, json))
+    }
+
+    fn keep(&mut self, to: mcp::Sink, text: String) -> String {
+        match to {
+            mcp::Sink::File(path) => {
+                self.agent.lands_at = Some((path.clone(), unwritten(&path)));
+                self.requests.push(Request::Exported { path: path.clone(), bytes: text.into_bytes() });
+                format!(" to {path}")
+            }
+            mcp::Sink::Held { name } => {
+                self.note_export(&name, true);
+                format!(", {}", self.agent.hold(&name, text.into_bytes()).told())
+            }
+        }
     }
 
     fn render(&mut self, to: mcp::Sink, mixdown: &mcp::Mixdown) -> Result<String, String> {
@@ -1655,11 +1668,6 @@ impl Host for App {
 
     fn waves(&self, names: &[String]) -> Vec<Json> {
         self.pool.waves_summary(names)
-    }
-
-    fn keep(&mut self, path: String, text: String) {
-        self.agent.lands_at = Some((path.clone(), unwritten(&path)));
-        self.requests.push(Request::Exported { path, bytes: text.into_bytes() });
     }
 
     fn alike(&self, clips: &[crate::project::Clip], like: usize) -> Vec<usize> {

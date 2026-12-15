@@ -48,7 +48,8 @@ pub trait Host {
     fn revisions(&mut self) -> &mut write::Revisions;
     fn project_path(&self) -> Option<String>;
     fn save(&mut self, path: String) -> String;
-    fn save_copy(&mut self, path: String) -> String;
+    fn save_copy(&mut self, to: Sink) -> String;
+    fn keep(&mut self, to: Sink, text: String) -> String;
     fn render(&mut self, to: Sink, mixdown: &Mixdown) -> Result<String, String>;
     fn swell(&mut self, clip: Option<(usize, usize)>) -> Result<String, String>;
     fn flatten(&mut self, tracks: Option<Vec<usize>>) -> Result<String, String>;
@@ -71,7 +72,6 @@ pub trait Host {
     fn heard_until(&self, _clip: &Clip) -> Option<f64> {
         None
     }
-    fn keep(&mut self, _path: String, _text: String) {}
     fn export_clip(&mut self, track: usize, clip: usize, _span: Option<(f64, f64)>, _pcm: bool, _to: Sink) -> Result<String, String> {
         Err(format!("tracks/{track}/clips/{clip} cannot be written as a wave here"))
     }
@@ -563,11 +563,15 @@ fn trashed(host: &mut dyn Host, args: &Json) -> Result<String, String> {
 
 const MOST_WORDS: usize = 12;
 
-fn preset_saved(host: &mut dyn Host, args: &Json, at: &str) -> Result<String, String> {
-    let path = shelved(host, args, "path")?.ok_or("preset needs path, a new .json under a browser folder")?;
-    if browser::kind(&path, false) != Some(Kind::Document) {
-        return Err(format!("{path} is not a .json file"));
+fn document_at(host: &dyn Host, args: &Json, like: &str) -> Result<Option<Sink>, String> {
+    match Sink::named(&host.shelves(), args, "path", like)? {
+        Some(to) if browser::kind(to.key(), false) != Some(Kind::Document) => Err(format!("{} is not a .json file", to.key())),
+        to => Ok(to),
     }
+}
+
+fn preset_saved(host: &mut dyn Host, args: &Json, at: &str) -> Result<String, String> {
+    let to = document_at(host, args, "pad.json")?.ok_or("preset needs path, a new .json under a browser folder, or its name alone with fetch true")?;
     if flag_arg(args, "copy") {
         return Err(String::from("preset saves a row or a rack and copy the whole project; pass one of them"));
     }
@@ -607,21 +611,32 @@ fn preset_saved(host: &mut dyn Host, args: &Json, at: &str) -> Result<String, St
         return Err(wrong());
     };
     fields.insert(1.min(fields.len()), (String::from("description"), Json::String(String::from(description))));
-    let replaced = if flag_arg(args, "overwrite") { library::replaceable(&host.shelves(), &path)? } else { library::free(&host.shelves(), &path).map(|()| false)? };
-    housed(host, &path)?;
-    host.keep(path.clone(), Json::Object(fields).write());
-    host.relist(library::parent(&path));
-    Ok(format!("Wrote {what} as a preset to {path}{}; the song stays as it is", if replaced { ", in place of the preset there" } else { "" }))
+    let replaced = match to.file() {
+        Some(path) if flag_arg(args, "overwrite") => library::replaceable(&host.shelves(), path)?,
+        _ => to.free(&host.shelves()).map(|()| false)?,
+    };
+    if let Some(path) = to.file() {
+        housed(host, path)?;
+    }
+    let landed = host.keep(to.clone(), Json::Object(fields).write());
+    if let Some(path) = to.file() {
+        host.relist(library::parent(path));
+    }
+    Ok(format!("Wrote {what} as a preset{landed}{}; the song stays as it is", if replaced { ", in place of the preset there" } else { "" }))
 }
 
 fn saved(host: &mut dyn Host, args: &Json) -> Result<String, String> {
     if let Some(at) = text_arg(args, "preset") {
         return preset_saved(host, args, at);
     }
+    if flag_arg(args, "fetch") {
+        let to = document_at(host, args, "song.json")?.ok_or("fetch holds a copy of the project as the .json path names; pass path with it, a name as song.json")?;
+        return Ok(host.save_copy(to));
+    }
     let (own, copy) = (host.project_path(), flag_arg(args, "copy"));
     let path = match (shelved(host, args, "path")?, copy) {
         (Some(path), _) => path,
-        (None, true) => return Err(String::from("copy needs path, a new .json in a browser folder")),
+        (None, true) => return Err(String::from("copy needs path, a new .json in a browser folder, or its name alone with fetch true")),
         (None, false) => own.clone().ok_or("No project file yet; pass path, a new .json in a browser folder")?,
     };
     if !copy && own.as_deref() == Some(path.as_str()) {
@@ -630,9 +645,9 @@ fn saved(host: &mut dyn Host, args: &Json) -> Result<String, String> {
     if browser::kind(&path, false) != Some(Kind::Document) {
         return Err(format!("{path} is not a .json file"));
     }
-    library::free(&host.shelves(), &path)?;
+    if copy { library::landable(&host.shelves(), &path)? } else { library::free(&host.shelves(), &path)? }
     housed(host, &path)?;
-    Ok(if copy { host.save_copy(path) } else { host.save(path) })
+    Ok(if copy { host.save_copy(Sink::File(path)) } else { host.save(path) })
 }
 
 pub fn housed(host: &mut dyn Host, path: &str) -> Result<(), String> {
@@ -696,13 +711,17 @@ pub enum Sink {
 
 impl Sink {
     pub fn of(shelves: &[Shelf], args: &Json, key: &str) -> Result<Option<Sink>, String> {
+        Sink::named(shelves, args, key, "loop.wav")
+    }
+
+    fn named(shelves: &[Shelf], args: &Json, key: &str, like: &str) -> Result<Option<Sink>, String> {
         let Some(asked) = text_arg(args, key) else {
             return Ok(None);
         };
         if !flag_arg(args, "fetch") {
             return library::whole(shelves, asked).map(|path| Some(Sink::File(path)));
         }
-        let name = hold::named(asked).ok_or_else(|| format!("{asked} names no file; with fetch true, {key} gives the file's name, as loop.wav"))?;
+        let name = hold::named(asked).ok_or_else(|| format!("{asked} names no file; with fetch true, {key} gives the file's name, as {like}"))?;
         Ok(Some(Sink::Held { name }))
     }
 
@@ -715,6 +734,13 @@ impl Sink {
 
     pub fn written(&self) -> bool {
         matches!(self, Sink::File(_))
+    }
+
+    fn file(&self) -> Option<&str> {
+        match self {
+            Sink::File(path) => Some(path),
+            Sink::Held { .. } => None,
+        }
     }
 
     fn free(&self, shelves: &[Shelf]) -> Result<(), String> {
@@ -787,6 +813,7 @@ fn exported(host: &mut dyn Host, args: &Json) -> Result<String, String> {
             to.free(&host.shelves())?;
             host.export_midi(&parts, bpm, span, to)
         }
+        (Some(Kind::Document), _) => Err(String::from("path is a new .wav or .mid; the project as a .json is save's to give: save with this path and copy true writes a standalone copy, and with fetch true holds one for a GET")),
         _ => Err(String::from("path is a new .wav or .mid")),
     }
 }

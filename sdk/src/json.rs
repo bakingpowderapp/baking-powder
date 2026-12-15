@@ -263,7 +263,7 @@ fn find(bytes: &[u8], test: impl Fn(u8) -> bool) -> Option<usize> {
     bytes[clear..].iter().position(|&byte| test(byte)).map(|at| clear + at)
 }
 
-const DEPTH: usize = 64;
+pub const DEPTH: usize = 64;
 
 pub fn parse(text: &str) -> Option<Json> {
     let mut parser = Parser { text, at: 0, depth: 0 };

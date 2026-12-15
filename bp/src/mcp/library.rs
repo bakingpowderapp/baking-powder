@@ -1,13 +1,15 @@
 use super::tools::{flag_arg, text_arg};
-use super::{counted, harmony, hold, object, path, text};
+use super::{counted, harmony, hold, object, path, skim, text};
 use crate::browser::{self, Kind};
 use crate::midi::Part;
 use sdk::json::{self, Json};
 use crate::project::codec::clip_to_json;
 use crate::project::{Clip, DEFAULT_BPM, Document};
+use std::cell::RefCell;
 use std::collections::HashSet;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Component, Path, PathBuf};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 const MOST_LISTED: usize = 200;
@@ -17,9 +19,7 @@ const MOST_NAMED: usize = 12;
 const MOST_CHUNKS: usize = 64;
 const MOST_DOCUMENT_BYTES: u64 = 64 << 20;
 const MOST_PEEK_BYTES: u64 = 256 << 10;
-const SNIFF_BYTES: usize = 512;
 const KINDS: [&str; 5] = ["folder", "wave", "midi", "preset", "project"];
-const UNREAD: [(&str, &str); 2] = [("waves", "waves, the sounds' samples"), ("versions", "versions, the saved snapshots")];
 const MISSING: &str = "missing; the user must re-add it in the browser";
 pub(super) const BY_IMPORT: &str = "import with upload, that handle, imports it";
 pub(super) const BY_WRITE: &str = "the wave takes upload, that handle, in place of path";
@@ -285,7 +285,7 @@ fn listed(shelves: &[Shelf], path: Option<&str>, reach: Reach, notes: bool, sift
     if metadata.is_dir() {
         return Ok(folder(asked, &path, reach, sift));
     }
-    file(asked, &path, metadata.len(), notes)
+    file(asked, &path, metadata.len(), notes, sift.stopped)
 }
 
 fn standing(shelves: &[Shelf], asked: &str) -> Result<(String, std::fs::Metadata), String> {
@@ -295,8 +295,7 @@ fn standing(shelves: &[Shelf], asked: &str) -> Result<(String, std::fs::Metadata
     Ok((path, metadata))
 }
 
-pub(super) fn fetched(shelves: &[Shelf], asked: &str) -> Result<Json, String> {
-    let asked = asked.trim();
+fn fetched(shelves: &[Shelf], asked: &str) -> Result<Json, String> {
     if asked.is_empty() {
         return Ok(object(Vec::new()));
     }
@@ -304,7 +303,28 @@ pub(super) fn fetched(shelves: &[Shelf], asked: &str) -> Result<Json, String> {
     if metadata.is_dir() {
         return Ok(object(vec![("path", text(asked))]));
     }
-    file(asked, &path, metadata.len(), true)
+    file(asked, &path, metadata.len(), true, &AtomicBool::new(false))
+}
+
+pub(super) struct Fetched<'a> {
+    shelves: &'a [Shelf],
+    known: RefCell<Vec<(String, Result<Rc<Json>, String>)>>,
+}
+
+impl<'a> Fetched<'a> {
+    pub(super) fn of(shelves: &'a [Shelf]) -> Fetched<'a> {
+        Fetched { shelves, known: RefCell::default() }
+    }
+
+    pub(super) fn file(&self, asked: &str) -> Result<Rc<Json>, String> {
+        let asked = asked.trim();
+        let known = self.known.borrow().iter().find(|(known, _)| known == asked).map(|(_, read)| read.clone());
+        known.unwrap_or_else(|| {
+            let read = fetched(self.shelves, asked).map(Rc::new);
+            self.known.borrow_mut().push((String::from(asked), read.clone()));
+            read
+        })
+    }
 }
 
 pub fn whole(shelves: &[Shelf], path: &str) -> Result<String, String> {
@@ -487,21 +507,11 @@ fn parts_of(path: &str) -> Option<Vec<Part>> {
 
 fn described(path: &str) -> Vec<(&'static str, Json)> {
     let plain = |kind: &str| vec![("kind", text(kind))];
-    let Ok(bytes) = std::fs::metadata(path).map(|metadata| metadata.len()) else {
-        return plain("json");
-    };
-    let mut head = vec![0u8; SNIFF_BYTES.min(bytes as usize)];
-    if std::fs::File::open(path).and_then(|mut file| file.read_exact(&mut head)).is_err() {
-        return plain("json");
-    }
-    let sniffed = String::from_utf8_lossy(&head).split_once("\"kind\"").and_then(|(_, rest)| rest.split('"').nth(1).map(String::from));
-    if sniffed.as_deref() == Some("project") {
+    if skim::kind(path, MOST_PEEK_BYTES).as_deref() == Some("project") {
         return plain("project");
     }
-    if bytes > MOST_PEEK_BYTES {
-        return plain("json");
-    }
-    let Some(json) = std::fs::read_to_string(path).ok().and_then(|text| json::parse(&text)) else {
+    let small = std::fs::metadata(path).is_ok_and(|metadata| metadata.len() <= MOST_PEEK_BYTES);
+    let Some(json) = small.then(|| std::fs::read_to_string(path)).and_then(Result::ok).and_then(|text| json::parse(&text)) else {
         return plain("json");
     };
     let Some(kind) = json.get("kind").and_then(Json::as_str).map(String::from) else {
@@ -537,7 +547,7 @@ fn contents(preset: &Json) -> Vec<(&'static str, Json)> {
     fields
 }
 
-fn file(asked: &str, path: &str, bytes: u64, notes: bool) -> Result<Json, String> {
+fn file(asked: &str, path: &str, bytes: u64, notes: bool, stopped: &AtomicBool) -> Result<Json, String> {
     let mut fields = vec![("path", text(asked)), ("bytes", Json::Number(bytes as f64))];
     match browser::kind(path, false) {
         Some(Kind::Wave) => {
@@ -560,23 +570,14 @@ fn file(asked: &str, path: &str, bytes: u64, notes: bool) -> Result<Json, String
             fields.push(("parts", parts));
         }
         Some(Kind::Document) => {
-            if bytes > MOST_DOCUMENT_BYTES {
-                return Err(format!("{asked} is over 64 MB; for the open project, use read"));
-            }
-            let text_read = std::fs::read_to_string(path).map_err(|_| format!("{asked} would not read"))?;
-            let Some(mut json) = json::parse(&text_read) else {
-                return Err(format!("{asked} is not JSON"));
-            };
+            let skimmed = skim::read(path, MOST_DOCUMENT_BYTES, stopped).map_err(|refusal| unskimmed(asked, refusal))?;
+            let left = left_out(&skimmed);
+            let mut json = skimmed.json;
             let kind = match Document::from_json(&json) {
                 Some(Document::Project(_)) => "project",
                 Some(Document::Preset(_)) => "preset",
                 None => "json",
             };
-            let mut left = Vec::new();
-            if let Json::Object(entries) = &mut json {
-                left = UNREAD.iter().filter(|(key, _)| entries.iter().any(|(held, _)| held == key)).map(|(_, told)| *told).collect();
-                entries.retain(|(key, _)| UNREAD.iter().all(|(unread, _)| key != unread));
-            }
             if !notes {
                 path::fold(&mut json, "", Some(asked), true, false);
             }
@@ -589,6 +590,33 @@ fn file(asked: &str, path: &str, bytes: u64, notes: bool) -> Result<Json, String
         Some(Kind::Folder) | None => return Err(format!("{asked} is not a wave, MIDI file or JSON document")),
     }
     Ok(object(fields))
+}
+
+fn unskimmed(asked: &str, refusal: skim::Refusal) -> String {
+    match refusal {
+        skim::Refusal::Unread => format!("{asked} would not read"),
+        skim::Refusal::Unformed => format!("{asked} is not JSON"),
+        skim::Refusal::Over => format!("{asked} holds over {} MB beside its waves' samples and saved versions, the most library reads of one document; for a project, ask the user to open it, then use read", MOST_DOCUMENT_BYTES >> 20),
+        skim::Refusal::Stopped => format!("{asked} was still being read when the call was stopped"),
+    }
+}
+
+fn left_out(skimmed: &skim::Skimmed) -> Vec<String> {
+    let mut left = Vec::new();
+    if skimmed.told > 0 {
+        left.push(format!("the samples of {}, each listed under waves by its seconds and sampleFormat", counted(skimmed.told, "wave")));
+    }
+    if !skimmed.unsound.is_empty() {
+        let rest = skimmed.unsound.len().saturating_sub(MOST_NAMED);
+        let more = if rest > 0 { format!(" and {rest} more") } else { String::new() };
+        left.push(format!("the samples of {}, which the app would not load: {}{more}", counted(skimmed.unsound.len(), "wave"), skimmed.unsound[..skimmed.unsound.len() - rest].join(", ")));
+    }
+    match skimmed.versions {
+        Some(Some(count)) => left.push(format!("versions, {}", counted(count, "saved snapshot"))),
+        Some(None) => left.push(String::from("versions")),
+        None => {}
+    }
+    left
 }
 
 fn wave_header(path: &str) -> Option<(f64, f64, f64)> {

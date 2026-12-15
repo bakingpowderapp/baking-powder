@@ -593,7 +593,7 @@ impl App {
         self.agent.browsing = walking;
         for mut browsing in ended {
             if browsing.walk.finished() {
-                let reply = browsing.walk.take().unwrap_or_else(|| mcp::Reply::refused("The library stopped before it had read the folders"));
+                let reply = browsing.walk.take().unwrap_or_else(|| mcp::Reply::refused("The library stopped before it had read the folders or the file"));
                 browsing.call.answer(reply);
             } else {
                 browsing.walk.cancel();

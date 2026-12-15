@@ -3,6 +3,7 @@ use crate::project::Row;
 use crate::theory::pitch_class_name;
 use sdk::json::{self, Json, tidy};
 use sdk::schema::{EMPTY, TEXT};
+use std::rc::Rc;
 
 const FOLDED: &str = "folded ";
 const AT: &str = " at ";
@@ -260,7 +261,7 @@ pub(super) fn fold_shapes(json: &mut Json) {
     }
 }
 
-pub(super) fn unfold(json: &mut Json, key: Option<&str>, current: &Json, library: &dyn Fn(&str) -> Option<Json>) -> Result<(), String> {
+pub(super) fn unfold(json: &mut Json, key: Option<&str>, current: &Json, library: &dyn Fn(&str) -> Option<Rc<Json>>) -> Result<(), String> {
     let whole = match (&*json, key) {
         (Json::String(line), Some(key)) if line.starts_with(FOLDED) && FOLDS.contains(&key) => Some(unfolded(key, line, current, library)?),
         _ => None,
@@ -282,7 +283,7 @@ fn folded_path(line: &str) -> (&str, Option<&str>) {
     }
 }
 
-fn unfolded(key: &str, line: &str, current: &Json, library: &dyn Fn(&str) -> Option<Json>) -> Result<Json, String> {
+fn unfolded(key: &str, line: &str, current: &Json, library: &dyn Fn(&str) -> Option<Rc<Json>>) -> Result<Json, String> {
     let (at, file) = folded_path(line);
     if steps(at).last().is_none_or(|own| own != key) {
         return Err(format!("Folded line at {at} is not {key}; write it at its own key, or send the value itself"));
@@ -291,7 +292,7 @@ fn unfolded(key: &str, line: &str, current: &Json, library: &dyn Fn(&str) -> Opt
     let source = match file {
         Some(file) => {
             fetched = library(file).ok_or_else(|| format!("Folded line at {at}: {file} would not read; check it with library"))?;
-            &fetched
+            &*fetched
         }
         None => current,
     };

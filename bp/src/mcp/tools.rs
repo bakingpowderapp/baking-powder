@@ -864,6 +864,8 @@ fn clip_at(document: &Json, at: &str, shape: &str) -> Result<(usize, usize), Str
 
 fn parts_given(host: &dyn Host, clip: Option<&Json>) -> Result<Vec<(String, Vec<Json>)>, String> {
     let document = host.document();
+    let shelves = host.shelves();
+    let files = library::Fetched::of(&shelves);
     match clip {
         None => {
             let tracks = document.get("tracks").and_then(Json::as_array).ok_or("The song has no tracks")?;
@@ -872,12 +874,12 @@ fn parts_given(host: &dyn Host, clip: Option<&Json>) -> Result<Vec<(String, Vec<
                 (!clips.is_empty()).then(|| (track_name(track, index), clips))
             }).collect())
         }
-        Some(Json::Array(items)) => items.iter().map(|item| part_given(host, &document, item)).collect(),
-        Some(clip) => Ok(vec![part_given(host, &document, clip)?]),
+        Some(Json::Array(items)) => items.iter().map(|item| part_given(&files, &document, item)).collect(),
+        Some(clip) => Ok(vec![part_given(&files, &document, clip)?]),
     }
 }
 
-fn part_given(host: &dyn Host, document: &Json, clip: &Json) -> Result<(String, Vec<Json>), String> {
+fn part_given(files: &library::Fetched, document: &Json, clip: &Json) -> Result<(String, Vec<Json>), String> {
     match clip {
         Json::String(at) => {
             let at = at.trim();
@@ -900,8 +902,7 @@ fn part_given(host: &dyn Host, document: &Json, clip: &Json) -> Result<(String, 
             }
         }
         Json::Object(_) => {
-            let shelves = host.shelves();
-            let fetch = |file: &str| library::fetched(&shelves, file).ok();
+            let fetch = |file: &str| files.file(file).ok();
             let mut clip = clip.clone();
             path::unfold(&mut clip, None, document, &fetch)?;
             notes::patterned(&mut clip, &[String::from("clip")], document, &mut Vec::new())?;

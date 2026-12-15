@@ -7,6 +7,7 @@ use crate::roll;
 use sdk::json::{Json, tidy};
 use crate::project::codec::clip_from_json;
 use crate::project::{Automation, CHAINS, Clip, Cores, Host, LONGEST_TICKS, Note, Preset, Project, RACK_ROWS, Row, SEND_COUNT, TICKS_PER_BAR, TRACKS, Track, band_rows, beats, chained, continues, group, joined, settled_index, settling, stacked, taken, ticks, wanted};
+use std::rc::Rc;
 
 const MOST_COPIES: i32 = 1024;
 const MOST_LAID: usize = 4096;
@@ -714,7 +715,7 @@ fn capitalized(said: &str) -> String {
     letters.next().map(|first| first.to_uppercase().chain(letters).collect()).unwrap_or_default()
 }
 
-pub(super) fn racked(row: &Json, chain: Vec<Row>, kept: Vec<String>, document: &Json, steps: &[String], preset: &dyn Fn(&str) -> Option<Json>) -> Result<Vec<Edit>, String> {
+pub(super) fn racked(row: &Json, chain: Vec<Row>, kept: Vec<String>, document: &Json, steps: &[String], preset: &dyn Fn(&str) -> Option<Rc<Json>>) -> Result<Vec<Edit>, String> {
     let at = path::joined(steps);
     let banded = bands::band_path(steps);
     let row_at = banded.map_or(steps, |(row_at, _)| row_at);

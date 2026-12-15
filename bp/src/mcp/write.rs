@@ -6,6 +6,7 @@ use crate::project::codec::{Laned, clip_from_json, fade_to_json, fades_from_json
 use crate::project::{BEATS_PER_BAR, Ceiling, Clip, DECKS, DEFAULT_BPM, File, Host as Owner, LEAST_BPM, LONGEST_TICKS, LfoField, MOST_BPM, Note, Project, RACK_ROWS, Rebanded, Row, SEND_COUNT, Slope, SongNote, Span, TRACKS, beats, fresh_id, is_track_id, moved_index, plays_no_core, removed_index, ticks, warp};
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const MOST_REVISIONS: usize = 32;
@@ -446,9 +447,10 @@ fn applied(host: &mut dyn Host, args: &Json) -> Result<String, String> {
     let mut sounds = presets::Report::default();
     let (shelves, base) = (host.shelves(), host.base());
     let manual = host.manual();
-    let preset = |file: &str| library::fetched(&shelves, file);
-    let fetch = |file: &str| preset(file).ok();
-    let preset_kind = |file: &str| preset(file).ok().and_then(|fetched| fetched.get("document")?.get("kind")?.as_str().map(String::from));
+    let files = library::Fetched::of(&shelves);
+    let preset = |file: &str| files.file(file).map(|read| Json::clone(&read));
+    let fetch = |file: &str| files.file(file).ok();
+    let preset_kind = |file: &str| files.file(file).ok().and_then(|fetched| fetched.get("document")?.get("kind")?.as_str().map(String::from));
     let mut held: Vec<Vec<String>> = Vec::new();
     let mut settles: Vec<Settle> = Vec::new();
     let requests = asked(args)?;
@@ -468,7 +470,7 @@ fn applied(host: &mut dyn Host, args: &Json) -> Result<String, String> {
         ids_given(asked, &at, &mut given)?;
         let asked = &pinned_edit(asked, &at, &next)?;
         let own = done.len();
-        for mut edit in edit(&*host, asked, at, &next, missing, &mut bounces)? {
+        for mut edit in edit(&*host, asked, at, &next, missing, &mut bounces, &fetch)? {
             done.extend(edit.did.clone().filter(|did| !done[own..].contains(did)));
             let seat = arrange::seat(&next, &edit.steps);
             match (edit.did.is_some(), edit.steps.as_slice()) {
@@ -2023,7 +2025,7 @@ fn asked(args: &Json) -> Result<Vec<(&Json, &'static str)>, String> {
     Ok(edits.iter().map(|each| (each, "each edit needs value, scale, transpose, fit, insert, remove, copy, cut, join, duplicate, move, match, flatten, quantize, double, halve, reverse or chords")).collect())
 }
 
-fn edit(host: &dyn Host, args: &Json, steps: Vec<String>, document: &Json, missing: &str, bounces: &mut tools::Bounces) -> Result<Vec<Edit>, String> {
+fn edit(host: &dyn Host, args: &Json, steps: Vec<String>, document: &Json, missing: &str, bounces: &mut tools::Bounces, fetch: &dyn Fn(&str) -> Option<Rc<Json>>) -> Result<Vec<Edit>, String> {
     let meant = |key: &&str| args.get(key).is_some_and(|given| *key == VALUE || !matches!(given, Json::Null | Json::Bool(false)));
     let mut named: Vec<&str> = OPERATIONS.into_iter().filter(meant).collect();
     if named.len() > 1 && args.get(VALUE) == Some(&Json::Null) {
@@ -2042,7 +2044,7 @@ fn edit(host: &dyn Host, args: &Json, steps: Vec<String>, document: &Json, missi
         }
         let mut kept = Vec::new();
         let (row, chain) = arrange::fresh(host, given, &path::joined(&steps), &mut kept);
-        return arrange::racked(&row, chain, kept, document, &steps, &|file| library::fetched(&host.shelves(), file).ok());
+        return arrange::racked(&row, chain, kept, document, &steps, fetch);
     }
     if operation == "move" {
         return arrange::relocated(args.get("move").unwrap_or(&Json::Null), document, &steps);
@@ -2085,7 +2087,7 @@ fn edit(host: &dyn Host, args: &Json, steps: Vec<String>, document: &Json, missi
             Some(edits) => return Ok(edits),
             None if arrange::added(document, &steps) => match arrange::fresh(host, given, &at, &mut kept) {
                 (row, chain) if chain.is_empty() => (row, None),
-                (row, chain) => return arrange::racked(&row, chain, kept, document, &steps, &|file| library::fetched(&host.shelves(), file).ok()),
+                (row, chain) => return arrange::racked(&row, chain, kept, document, &steps, fetch),
             },
             None => (given.clone(), None),
         },

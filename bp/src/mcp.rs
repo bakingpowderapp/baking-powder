@@ -20,6 +20,7 @@ mod notes;
 mod path;
 mod presets;
 mod rpc;
+mod skim;
 mod tools;
 mod write;
 
@@ -219,7 +220,7 @@ impl Waiting {
                     match (self.state.load(Ordering::SeqCst), walk_left) {
                         (WALKING | WALKED, Some(left)) => wait = left,
                         (WAITING, _) if self.abandoned(WAITING) => return Reply::refused(pulse.late(pulse.ticks() == since)),
-                        (WALKING, None) if self.abandoned(WALKING) => return Reply::refused(format!("Baking Powder did not answer in time: the library walk was still running after {} s and is stopped; walk less: give path a folder further down, depth fewer levels, or kind, as kind folder walks folders alone and reads no file", WALK_PATIENCE.as_secs())),
+                        (WALKING, None) if self.abandoned(WALKING) => return Reply::refused(format!("Baking Powder did not answer in time: the library walk or file read was still running after {} s and is stopped; walk less: give path a folder further down, depth fewer levels, or kind, as kind folder walks folders alone and reads no file; a project too large to read in that time is one for the user to open, read then giving it", WALK_PATIENCE.as_secs())),
                         (WALKED, None) if self.abandoned(WALKED) => return Reply::refused(pulse.late(true)),
                         _ => wait = CLAIM_PATIENCE,
                     }

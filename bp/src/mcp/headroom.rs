@@ -302,7 +302,7 @@ pub fn lowered(document: &Json, db: f64) -> Option<Project> {
     Project::from_json(&next)
 }
 
-pub fn staged(host: &mut dyn Host, levels: &[Level], span: (f64, f64), ceiling: f64) -> Result<String, String> {
+pub fn staged(host: &mut dyn Host, levels: &[Level], span: (f64, f64), ceiling: f64, soloed: Option<String>) -> Result<String, String> {
     let (Some(&before), Some(after)) = (levels.first(), chosen(levels, ceiling)) else {
         return Err(String::from("The render stopped before it ended"));
     };
@@ -310,14 +310,15 @@ pub fn staged(host: &mut dyn Host, levels: &[Level], span: (f64, f64), ceiling: 
     let against = format!("the ceiling of {} dB true peak", json::number(ceiling));
     let renders = counted(levels.len(), "render");
     let tried = levels.iter().map(|level| level.lowered).fold(0.0, f64::max);
+    let soloed = soloed.map_or_else(String::new, |soloed| format!("\n{soloed}"));
     if before.between <= ceiling {
-        return Ok(format!("Nothing lowered: the master reads {read}, at or under {against}, so every fader stays as it was"));
+        return Ok(format!("Nothing lowered: the master reads {read}, at or under {against}, so every fader stays as it was{soloed}"));
     }
     if tried <= 0.0 {
-        return Ok(format!("Nothing lowered: the master reads {read}, over {against}, yet every fader feeding it sits at 0, its floor, so none can come down"));
+        return Ok(format!("Nothing lowered: the master reads {read}, over {against}, yet every fader feeding it sits at 0, its floor, so none can come down{soloed}"));
     }
     if after.lowered <= 0.0 {
-        return Ok(format!("Nothing lowered: the master reads {read}, over {against}, and taking up to {} dB off the faders feeding it brought that true peak no lower in {renders}, so what makes that level sits after the faders, in a return's or the master's rack or the master's own fader, and every fader stays as it was", rounded(tried, 1)));
+        return Ok(format!("Nothing lowered: the master reads {read}, over {against}, and taking up to {} dB off the faders feeding it brought that true peak no lower in {renders}, so what makes that level sits after the faders, in a return's or the master's rack or the master's own fader, and every fader stays as it was{soloed}", rounded(tried, 1)));
     }
     let Lowering { edits, faders, sends, sent, lanes, near, floored, rows, unheard, .. } = lowering(&host.document(), after.lowered).ok_or("The document would not read as a project")?;
     let moved: Vec<String> = [(faders.len(), "fader"), (sent, "send"), (lanes.len() + near.len(), "lane")].into_iter().filter(|(count, _)| *count > 0).map(|(count, noun)| counted(count, noun)).collect();
@@ -329,6 +330,7 @@ pub fn staged(host: &mut dyn Host, levels: &[Level], span: (f64, f64), ceiling: 
     } else if after.between < ceiling - LANDED_DB {
         out.push_str(&format!("; {} dB under the ceiling, as near as those renders came", rounded(ceiling - after.between, 2)));
     }
+    out.push_str(&soloed);
     match (rows.len(), near.is_empty()) {
         (0, true) => out.push_str("\nBalance unchanged: no heard row that answers to level sits after a moved fader or takes its signal there"),
         (0, false) => out.push_str("\nBalance unchanged but for the lanes named below: no heard row that answers to level sits after a moved fader or takes its signal there"),

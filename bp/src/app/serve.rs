@@ -90,6 +90,7 @@ struct Asked {
     scheduled: Vec<bool>,
     hosts: Vec<crate::project::Host>,
     dynamics: Vec<Dynamic>,
+    thinned: Vec<String>,
     muted: Vec<String>,
     keyed: Vec<String>,
 }
@@ -181,6 +182,7 @@ pub(super) struct Agent {
     rendering: Option<mcp::Call>,
     flat: Vec<Flat>,
     unducked: Option<Project>,
+    bounce_soloed: Option<String>,
     staging: Option<Staging>,
     server: Option<mcp::Server>,
     revisions: mcp::Revisions,
@@ -195,7 +197,7 @@ pub(super) struct Agent {
 
 impl Agent {
     pub(super) fn new() -> Agent {
-        Agent { calls: None, arrived: std::collections::VecDeque::new(), browsing: Vec::new(), hearing: None, heard_before: Vec::new(), landing: Vec::new(), lands_at: None, rendering: None, flat: Vec::new(), unducked: None, staging: None, server: None, revisions: mcp::Revisions::default(), shifts: Vec::new(), rebanded: Vec::new(), prompted: Vec::new(), waits_on: None, pulse: Arc::default(), held: Arc::default(), status: mcp::Status::default() }
+        Agent { calls: None, arrived: std::collections::VecDeque::new(), browsing: Vec::new(), hearing: None, heard_before: Vec::new(), landing: Vec::new(), lands_at: None, rendering: None, flat: Vec::new(), unducked: None, bounce_soloed: None, staging: None, server: None, revisions: mcp::Revisions::default(), shifts: Vec::new(), rebanded: Vec::new(), prompted: Vec::new(), waits_on: None, pulse: Arc::default(), held: Arc::default(), status: mcp::Status::default() }
     }
 
     fn base(&self) -> String {
@@ -231,6 +233,7 @@ impl Agent {
         self.lands_at = None;
         self.rendering = None;
         self.unducked = None;
+        self.bounce_soloed = None;
         for browsing in self.browsing.drain(..) {
             browsing.walk.cancel();
         }
@@ -594,7 +597,8 @@ impl App {
             self.measure(staging.call, staging.asked);
             return false;
         }
-        let staged = mcp::staged(self, &levels, staging.span, staging.asked.1);
+        let soloed = Soloed::of(&staging.measured, |_, _| true).map(|solo| format!("{}, so the master was measured without {}, as the app plays the song: {} and run headroom again to measure the whole mix", solo.is(), solo.silencing(), solo.lift()));
+        let staged = mcp::staged(self, &levels, staging.span, staging.asked.1, soloed);
         self.finish_edit();
         staging.call.answer(staged.map_or_else(mcp::Reply::refused, mcp::Reply::ok));
         true
@@ -717,9 +721,10 @@ impl App {
         let (hosts, dynamics) = dynamics_of(&project, span);
         let names = project.tracks.iter().map(|track| track.name.clone()).collect();
         let kept = asked.path.clone().map(|path| (path, false)).or_else(|| asked.difference.clone().map(|path| (path, true)));
+        let thinned = solos_told(&project, against.as_ref().zip(revision), &asked.lineup, asked.alone);
         let muted = muted_told(&self.project, &project, &asked.lineup, asked.alone, &asked.unmuted);
         let keyed = still_keyed(&project, &asked.lineup, asked.alone);
-        Ok((Asked { key: hasher.finish(), revision: asked.revision, ticks: (start, end), span, bpm: project.bpm, lineup: asked.lineup.clone(), unmuted: asked.unmuted.clone(), alone: asked.alone, core, against: revision, names, scheduled, hosts, dynamics, muted, keyed }, project, against, spans, kept))
+        Ok((Asked { key: hasher.finish(), revision: asked.revision, ticks: (start, end), span, bpm: project.bpm, lineup: asked.lineup.clone(), unmuted: asked.unmuted.clone(), alone: asked.alone, core, against: revision, names, scheduled, hosts, dynamics, thinned, muted, keyed }, project, against, spans, kept))
     }
 
     pub(super) fn tick_listen(&mut self) {
@@ -1109,6 +1114,70 @@ fn still_keyed(project: &Project, lineup: &mcp::Lineup, alone: Option<usize>) ->
     keyed.iter().map(|(track, rows)| format!("{} is left out but still keys {}", spoken(*track), named(&rows.iter().map(String::as_str).collect::<Vec<&str>>()))).collect()
 }
 
+struct Soloed {
+    tracks: Vec<usize>,
+    named: String,
+    silenced: usize,
+}
+
+impl Soloed {
+    fn of(project: &Project, counts: impl Fn(usize, &[bool]) -> bool) -> Option<Soloed> {
+        let tracks: Vec<usize> = (0..project.tracks.len()).filter(|&track| project.tracks[track].solo).collect();
+        if tracks.is_empty() {
+            return None;
+        }
+        let mut open = project.clone();
+        for each in &mut open.tracks {
+            each.solo = false;
+        }
+        let (heard, wanted) = (audio::heard(project), audio::heard(&open));
+        let silenced = (0..project.tracks.len()).filter(|&track| wanted[track] && !heard[track] && counts(track, &wanted)).count();
+        let names: Vec<String> = tracks.iter().map(|&track| tracked(track, &project.tracks[track].name)).collect();
+        (silenced > 0).then(|| Soloed { named: named(&names.iter().map(String::as_str).collect::<Vec<&str>>()), tracks, silenced })
+    }
+
+    fn is(&self) -> String {
+        format!("{} {} soloed in the song", self.named, if self.tracks.len() == 1 { "is" } else { "are" })
+    }
+
+    fn silencing(&self) -> String {
+        let they = if self.tracks.len() == 1 { "it silences" } else { "they silence" };
+        if self.silenced == 1 { format!("the one track {they}") } else { format!("the {} tracks {they}", self.silenced) }
+    }
+
+    fn lift(&self) -> String {
+        let paths: Vec<String> = self.tracks.iter().map(|track| format!("tracks/{track}")).collect();
+        format!("write solo false at {}", named(&paths.iter().map(String::as_str).collect::<Vec<&str>>()))
+    }
+
+    fn them(&self) -> &'static str {
+        if self.silenced == 1 { "it" } else { "them" }
+    }
+}
+
+fn solos_told(project: &Project, against: Option<(&Project, u64)>, lineup: &mcp::Lineup, alone: Option<usize>) -> Vec<String> {
+    if lineup.kept().is_some() {
+        return Vec::new();
+    }
+    let solo = match alone {
+        None => Soloed::of(project, |_, _| true).map(|solo| format!("{}, so this render leaves out {}, as the app plays the song: {} to hear {}", solo.is(), solo.silencing(), solo.lift(), solo.them())),
+        Some(send) => Soloed::of(project, |track, wanted| feeds(project, send, wanted, track)).map(|solo| format!("{}, so returns/{send} is fed nothing by {} that would feed it, as the app plays the song: {} to let {} feed it", solo.is(), solo.silencing(), solo.lift(), solo.them())),
+    };
+    let mut told: Vec<String> = solo.into_iter().collect();
+    if let Some((reference, revision)) = against {
+        let soloed = |project: &Project| (0..project.tracks.len()).filter(|&track| project.tracks[track].solo).collect::<Vec<usize>>();
+        let said = |project: &Project, tracks: &[usize]| {
+            let names: Vec<String> = tracks.iter().map(|&track| tracked(track, &project.tracks[track].name)).collect();
+            if names.is_empty() { String::from("no track") } else { named(&names.iter().map(String::as_str).collect::<Vec<&str>>()) }
+        };
+        let (now, then) = (soloed(project), soloed(reference));
+        if now != then {
+            told.push(format!("revision {revision}, rendered against, solos {} where the song now solos {}, so null also holds what that change of solo does", said(reference, &then), said(project, &now)));
+        }
+    }
+    told
+}
+
 fn feeds(project: &Project, send: usize, wanted: &[bool], track: usize) -> bool {
     let aim = Aim::Send(send);
     let sends = |track: usize| {
@@ -1369,7 +1438,7 @@ fn report(remembered: &Remembered, spans: &[(f64, f64)], details: bool, wav: Opt
         mcp::object(fields)
     });
     fields.push(("dynamics", Json::Array(dynamics.collect())));
-    let mut flags: Vec<String> = asked.muted.iter().chain(&asked.keyed).map(|told| format!("{told}.")).collect();
+    let mut flags: Vec<String> = asked.thinned.iter().chain(&asked.muted).chain(&asked.keyed).map(|told| format!("{told}.")).collect();
     if over > CLIPPED_DB {
         flags.push(format!("Master clipping: {over:.1} dB above full scale before clamping."));
     }
@@ -1636,7 +1705,8 @@ impl Host for App {
             return Err(text);
         }
         let times = if passes == 1 { String::from("once") } else { format!("{passes} times end to end") };
-        let (told, header) = (lineup_told(&project, lineup), if plain { ", under a plain PCM header" } else { "" });
+        let soloed = lineup.kept().map_or_else(|| Soloed::of(&project, |_, _| true), |_| None).map_or_else(String::new, |solo| format!(", as {}, leaving out {} ({} to keep {})", solo.is(), solo.silencing(), solo.lift(), solo.them()));
+        let (told, header) = (lineup_told(&project, lineup) + &soloed, if plain { ", under a plain PCM header" } else { "" });
         let into = match &to {
             mcp::Sink::File(path) if told.is_empty() && !plain => format!(" into {path}"),
             mcp::Sink::File(path) => format!(", into {path}"),
@@ -1729,6 +1799,8 @@ impl Host for App {
         if !self.start_bounce() {
             return Err(String::from("The render would not start"));
         }
+        let (at, joins) = self.bounce_slot();
+        self.agent.bounce_soloed = Soloed::of(&self.bounced_project(at, joins), |_, _| true).map(|solo| format!("; {}, so the bounce leaves out {}, as the app plays the song: {} and bounce again to take {} in", solo.is(), solo.silencing(), solo.lift(), solo.them()));
         Ok(format!("Bouncing beats {} to {}", beats(start), beats(end)))
     }
 
@@ -1902,7 +1974,8 @@ impl App {
         };
         let inside = self.project.group_of(at).map(|group| format!(" inside group tracks/{group} {}", self.project.tracks[group].name)).unwrap_or_default();
         let after = if at + 1 < self.project.tracks.len() { "; the tracks after it are renumbered, follows and sourceTrack with them" } else { "" };
-        self.agent.rendered(Ok(format!("Bounced beats {} to {} into tracks/{at} {name}, a new audio track{inside}, as one clip, tracks/{at}/clips/0, from beat {} for {} beats; its sound {name} is kept in the song with no file{after}", beats(start), beats(start + length), beats(start), beats(length))));
+        let soloed = self.agent.bounce_soloed.take().unwrap_or_default();
+        self.agent.rendered(Ok(format!("Bounced beats {} to {} into tracks/{at} {name}, a new audio track{inside}, as one clip, tracks/{at}/clips/0, from beat {} for {} beats; its sound {name} is kept in the song with no file{after}{soloed}", beats(start), beats(start + length), beats(start), beats(length))));
     }
 
     fn sent(&mut self, to: mcp::Sink, bytes: Vec<u8>) -> Result<String, String> {

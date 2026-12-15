@@ -1,4 +1,4 @@
-use super::write::{Edit, Shift, Shifted};
+use super::write::{Did, Edit, Shift, Shifted};
 use super::notes::Filter;
 use super::{bands, path, presets, tools};
 use crate::arp::MidiRow;
@@ -91,7 +91,23 @@ pub(super) fn arranged(verb: Verb, args: &Json, document: &Json, steps: &[String
         }
         Verb::Join => (consolidated(&mut project, scope, from, length, host, bounces)?, before),
     };
-    edits(&project, document, scope, before, after, &did)
+    edits(&project, document, scope, before, after, &across(document, scope, did))
+}
+
+fn across(document: &Json, scope: Scope, mut did: Did) -> Did {
+    match scope {
+        Scope::Whole => did.lead.push_str(" on every track"),
+        Scope::Track(index) => did.on = Some(spoken(document, &[String::from("tracks"), index.to_string()])),
+    }
+    did
+}
+
+pub(super) fn spoken(document: &Json, steps: &[String]) -> String {
+    let name = match steps {
+        [tracks, _] if tracks == "tracks" => path::locate(document, steps).and_then(|track| track.get("name")).and_then(Json::as_str).map(str::trim).filter(|name| !name.is_empty()),
+        _ => None,
+    };
+    name.map_or_else(|| path::joined(steps), |name| format!("{} {name}", path::joined(steps)))
 }
 
 pub(super) fn cut(given: Option<&Json>, document: &Json, steps: &[String]) -> Result<Vec<Edit>, String> {
@@ -129,9 +145,9 @@ pub(super) fn cut(given: Option<&Json>, document: &Json, steps: &[String]) -> Re
     let wide = if let [one] = at.as_slice() { format!("beat {}", one.said) } else { format!("{} beats", at.len()) };
     let more = if whole.len() > MOST_BARS { format!(" and {} more", whole.len() - MOST_BARS) } else { String::new() };
     let spared = if whole.is_empty() { String::new() } else { format!("; no clip to split at {}{more}", whole[..whole.len().min(MOST_BARS)].join(", ")) };
-    let did = format!("Cut at {wide}, {}: {}{spared}", bars(&[(first, last + 1)]), tally(split, "clip", " split in two").unwrap_or_else(|| String::from("nothing split")));
+    let did = Did { lead: format!("Cut at {wide}"), on: None, rest: format!(", {}: {}{spared}", bars(&[(first, last + 1)]), tally(split, "clip", " split in two").unwrap_or_else(|| String::from("nothing split"))) };
     let marks = marks_of(document);
-    edits(&project, document, scope, marks, marks, &did)
+    edits(&project, document, scope, marks, marks, &across(document, scope, did))
 }
 
 fn scoped(verb: &str, steps: &[String], tracks: usize) -> Result<Scope, String> {
@@ -220,7 +236,7 @@ fn node_ticks(lane: &Automation) -> impl Iterator<Item = i32> {
     lane.curves.iter().flat_map(|curve| &curve.nodes).map(|node| node.tick)
 }
 
-fn inserted(project: &mut Project, scope: Scope, from: Beat, length: Beat, before: Marks) -> Result<(String, Marks), String> {
+fn inserted(project: &mut Project, scope: Scope, from: Beat, length: Beat, before: Marks) -> Result<(Did, Marks), String> {
     let (at, by) = (from.tick, length.tick);
     let moved = clips_in(project, scope).filter(|clip| clip.start >= at).count();
     let split = clips_in(project, scope).filter(|clip| clip.start < at && at < clip.end()).count();
@@ -239,10 +255,10 @@ fn inserted(project: &mut Project, scope: Scope, from: Beat, length: Beat, befor
     let later = |mark: i32| if mark >= at { (mark + by).min(LONGEST_TICKS) } else { mark };
     let marks = if scope.whole() { Marks { playhead: later(before.playhead), looped: before.looped.map(|(start, end)| (later(start), later(end))).filter(|(start, end)| end > start) } } else { before };
     let said = listed([tally(moved, "clip", " moved"), (split > 0).then(|| format!("{split} split")), tally(nodes, "node", " moved")].into_iter().chain(marked(before, marks)), "nothing lay past it");
-    Ok((format!("Inserted {} at beat {}, {}: {said}", beats_said(length.said), from.said, bars(&[(at, at + by)])), marks))
+    Ok((Did { lead: format!("Inserted {} at beat {}", beats_said(length.said), from.said), on: None, rest: format!(", {}: {said}", bars(&[(at, at + by)])) }, marks))
 }
 
-fn removed(project: &mut Project, scope: Scope, from: Beat, length: Beat, before: Marks) -> (String, Marks) {
+fn removed(project: &mut Project, scope: Scope, from: Beat, length: Beat, before: Marks) -> (Did, Marks) {
     let (start, by) = (from.tick, length.tick);
     let end = start + by;
     let bpm = project.bpm;
@@ -266,10 +282,10 @@ fn removed(project: &mut Project, scope: Scope, from: Beat, length: Beat, before
     let earlier = |mark: i32| if mark >= end { mark - by } else { mark.min(start) };
     let marks = if scope.whole() { Marks { playhead: earlier(before.playhead), looped: before.looped.map(|(from, until)| (earlier(from), earlier(until))).filter(|(from, until)| until > from) } } else { before };
     let said = listed([tally(cut, "clip", " cut"), (trimmed > 0).then(|| format!("{trimmed} trimmed")), tally(split, "clip", " across them split in two"), tally(moved, "clip", " moved"), tally(nodes_cut, "node", " cut"), tally(nodes_moved, "node", " moved")].into_iter().chain(marked(before, marks)), "nothing lay there or after it");
-    (format!("Removed beats {} to {}, {}: {said}", from.said, tidy(from.said + length.said), bars(&[(start, end)])), marks)
+    (Did { lead: format!("Removed beats {} to {}", from.said, tidy(from.said + length.said)), on: None, rest: format!(", {}: {said}", bars(&[(start, end)])) }, marks)
 }
 
-fn copied(project: &mut Project, scope: Scope, from: Beat, length: Beat, to: Beat, copies: i32) -> Result<String, String> {
+fn copied(project: &mut Project, scope: Scope, from: Beat, length: Beat, to: Beat, copies: i32) -> Result<Did, String> {
     let (start, by) = (from.tick, length.tick);
     let end = start + by;
     if i64::from(to.tick) + i64::from(copies) * i64::from(by) > i64::from(LONGEST_TICKS) {
@@ -322,10 +338,10 @@ fn copied(project: &mut Project, scope: Scope, from: Beat, length: Beat, to: Bea
     };
     let automation = if locked { Some(String::from(LOCKED)) } else { nodes.map(|nodes| format!("automation repeats with each copy: {nodes}")) };
     let total = format!("1 original + {} = {} total, {}", copies_said(copies), copies + 1, bars(&spans));
-    Ok(format!("Copied beats {} to {} to beat {}: {total}; {clips}{}", from.said, tidy(from.said + length.said), to.said, automation.map(|said| format!("; {said}")).unwrap_or_default()))
+    Ok(Did { lead: format!("Copied beats {} to {} to beat {}", from.said, tidy(from.said + length.said), to.said), on: None, rest: format!(": {total}; {clips}{}", automation.map(|said| format!("; {said}")).unwrap_or_default()) })
 }
 
-fn consolidated(project: &mut Project, scope: Scope, from: Beat, length: Beat, host: &dyn tools::Host, bounces: &mut tools::Bounces) -> Result<String, String> {
+fn consolidated(project: &mut Project, scope: Scope, from: Beat, length: Beat, host: &dyn tools::Host, bounces: &mut tools::Bounces) -> Result<Did, String> {
     let (start, end) = (from.tick, from.tick + length.tick);
     if end > LONGEST_TICKS {
         return Err(format!("join {} at beat {} would run past beat {}, the song's limit", length.said, from.said, beats(LONGEST_TICKS)));
@@ -353,8 +369,9 @@ fn consolidated(project: &mut Project, scope: Scope, from: Beat, length: Beat, h
         track.take_between(start, end, bpm);
         track.place(merged, bpm);
     }
-    let said = listed([tally(tracks, "track", " joined"), tally(clips, "clip", " merged"), tally(notes, "note", " kept"), tally(silent, "silent note", " lying beyond a clip's end dropped rather than sounded")].into_iter().chain(bounced.into_iter().map(Some)), "no track held clips to join there");
-    Ok(format!("Joined beats {} to {}, {}: {said}", from.said, tidy(from.said + length.said), bars(&[(start, end)])))
+    let none = if scope.whole() { "no track held clips to join there" } else { "no clips to join there" };
+    let said = listed([tally(tracks, "track", " joined").filter(|_| scope.whole()), tally(clips, "clip", " merged"), tally(notes, "note", " kept"), tally(silent, "silent note", " lying beyond a clip's end dropped rather than sounded")].into_iter().chain(bounced.into_iter().map(Some)), none);
+    Ok(Did { lead: format!("Joined beats {} to {}", from.said, tidy(from.said + length.said)), on: None, rest: format!(", {}: {said}", bars(&[(start, end)])) })
 }
 
 pub(super) fn stacked_clips(list: &[Json], document: &Json, steps: &[String], host: &dyn tools::Host, bounces: &mut tools::Bounces) -> Result<Vec<Edit>, String> {
@@ -452,7 +469,7 @@ pub(super) fn stacked_clips(list: &[Json], document: &Json, steps: &[String], ho
     }
     let did = format!("Joined clips as ⌘J does: {}", lines.join("; "));
     let marks = marks_of(document);
-    edits(&project, document, Scope::Whole, marks, marks, &did)
+    edits(&project, document, Scope::Whole, marks, marks, &Did::plain(did))
 }
 
 fn bounced_into(name: &str, render: bool) -> String {
@@ -499,7 +516,7 @@ pub(super) fn rack_of<'a>(project: &Project, steps: &'a [String]) -> Option<(Hos
 
 pub(super) fn owned(project: &Project, owner: &[String], did: String, said: Option<Json>) -> Result<Vec<Edit>, String> {
     let sent = path::locate(&project.to_json(), owner).cloned().ok_or("The project came back without the rack's owner")?;
-    Ok(vec![Edit { steps: owner.to_vec(), sent, did: Some(did), arranged: true, said, shifts: Vec::new(), kept: Vec::new(), banded: Vec::new() }])
+    Ok(vec![Edit { steps: owner.to_vec(), sent, did: Some(Did::plain(did)), arranged: true, said, shifts: Vec::new(), kept: Vec::new(), banded: Vec::new() }])
 }
 
 fn unracked(document: &Json, steps: &[String]) -> Result<Option<Vec<Edit>>, String> {
@@ -582,7 +599,7 @@ fn moved_track(document: &Json, index: &str, to: usize) -> Result<Vec<Edit>, Str
     let name = format!(" {}", project.tracks[at].name);
     let marks = marks_of(document);
     if to == at {
-        return edits(&project, document, Scope::Whole, marks, marks, &format!("{} already sits at tracks/{at}: nothing moved", name.trim_start()));
+        return edits(&project, document, Scope::Whole, marks, marks, &Did::plain(format!("{} already sits at tracks/{at}: nothing moved", name.trim_start())));
     }
     let before = others.get(to).copied().unwrap_or(count);
     let group = project.tracks[at].group;
@@ -622,7 +639,7 @@ fn moved_track(document: &Json, index: &str, to: usize) -> Result<Vec<Edit>, Str
     let by = if moving.len() == 1 { String::from("one") } else { moving.len().to_string() };
     let shifted = tally(passed, "track", &format!(" between moved {} {by}", if to < at { "down" } else { "up" }));
     let said = listed([tally(moving.len() - 1, "member", " with it"), shifted, grouping, tally(renumbered, "track reference", " renumbered, sourceTrack and follows")], "nothing else changed");
-    edits(&project, document, Scope::Whole, marks, marks, &format!("Moved{name} from tracks/{at} to tracks/{to}: {said}")).map(|edits| shifting(edits, shifts))
+    edits(&project, document, Scope::Whole, marks, marks, &Did::plain(format!("Moved{name} from tracks/{at} to tracks/{to}: {said}"))).map(|edits| shifting(edits, shifts))
 }
 
 fn among(to: usize, below: usize) -> String {
@@ -774,7 +791,7 @@ pub(super) fn racked(row: &Json, chain: Vec<Row>, kept: Vec<String>, document: &
     let said = listed([bands::moved_by(&map, &[], " below"), renumbered], "nothing else moved");
     let typed = Json::Object(vec![(String::from("rack"), Json::Array((0..=own.start).map(|slot| if slot == own.start { raw.clone() } else { Json::Null }).collect()))]);
     let did = format!("Inserted {what} at {}: {said}", bands::spot(after, &list, landed.start));
-    let edits = vec![Edit { steps: owner.to_vec(), sent, did: Some(did), arranged: true, said: Some(typed), shifts: Vec::new(), kept, banded: Vec::new() }];
+    let edits = vec![Edit { steps: owner.to_vec(), sent, did: Some(Did::plain(did)), arranged: true, said: Some(typed), shifts: Vec::new(), kept, banded: Vec::new() }];
     Ok(renumbering(edits, list_steps, numbered.shifts(&map, after.len())))
 }
 
@@ -1027,7 +1044,7 @@ fn dropped(document: &Json, index: &str) -> Result<Vec<Edit>, String> {
     }
     let said = listed([tally(members, "member", " left ungrouped"), tally(count - 1 - at, "track", " below moved up one"), tally(renumbered, "track reference", " renumbered, sourceTrack and follows"), tally(cut, "reference", " to it dropped")], "nothing else moved");
     let marks = marks_of(document);
-    edits(&project, document, Scope::Whole, marks, marks, &format!("Removed{name} at tracks/{at}: {said}")).map(|edits| shifting(edits, vec![Shift::Remove(at)]))
+    edits(&project, document, Scope::Whole, marks, marks, &Did::plain(format!("Removed{name} at tracks/{at}: {said}"))).map(|edits| shifting(edits, vec![Shift::Remove(at)]))
 }
 
 fn left_group(document: &Json, index: &str) -> Option<Vec<Edit>> {
@@ -1040,7 +1057,7 @@ fn left_group(document: &Json, index: &str) -> Option<Vec<Edit>> {
     project.tracks[last].inside = false;
     let said = listed([tally(last - at, "member", " moved up one"), tally(renumbered, "track reference", " renumbered, sourceTrack and follows")], "nothing else moved");
     let marks = marks_of(document);
-    edits(&project, document, Scope::Whole, marks, marks, &format!("Ungrouped{name}, moved from tracks/{at} to tracks/{last}, below its group: {said}")).ok().map(|edits| shifting(edits, vec![Shift::Move(at, last)]))
+    edits(&project, document, Scope::Whole, marks, marks, &Did::plain(format!("Ungrouped{name}, moved from tracks/{at} to tracks/{last}, below its group: {said}"))).ok().map(|edits| shifting(edits, vec![Shift::Move(at, last)]))
 }
 
 pub(super) fn tracked(track: &Json, document: &Json, steps: &[String]) -> Result<Vec<Edit>, String> {
@@ -1078,7 +1095,7 @@ pub(super) fn tracked(track: &Json, document: &Json, steps: &[String]) -> Result
     let name = track.get("name").and_then(Json::as_str).map(str::trim).filter(|name| !name.is_empty()).map_or(String::new(), |name| format!(" {name}"));
     let said = listed([tally(tracks.len() - at, "track", " below it moved down one"), tally(renumbered, "track reference", " renumbered, sourceTrack and follows")], "nothing else moved");
     let marks = marks_of(document);
-    let mut out = edits(&project, document, Scope::Whole, marks, marks, &format!("Inserted{name} at tracks/{at}: {said}{joined}"))?;
+    let mut out = edits(&project, document, Scope::Whole, marks, marks, &Did::plain(format!("Inserted{name} at tracks/{at}: {said}{joined}")))?;
     let later = |source: usize| if source >= at { source + 1 } else { source };
     if let (Json::Object(fields), Some(edit)) = (track, out.first_mut())
         && let Json::Array(list) = &mut edit.sent
@@ -1162,7 +1179,7 @@ fn duplicated_track(document: &Json, index: &str) -> Result<Vec<Edit>, String> {
     let landed = if added > 1 { format!("tracks/{} to {}", last + 1, last + added) } else { format!("tracks/{}", last + 1) };
     let said = listed([tally(added - 1, "member", " with it"), tally(count - 1 - last, "track", " below moved down"), tally(renumbered, "track reference", " renumbered, sourceTrack and follows"), tally(held.saturating_sub(kept), "sourceTrack", " left off the copy, where it would loop back")], "nothing else moved");
     let marks = marks_of(document);
-    edits(&project, document, Scope::Whole, marks, marks, &format!("Duplicated{name} as {landed}: {said}")).map(|edits| shifting(edits, (0..added).map(|copy| Shift::Insert(last + 1 + copy)).collect()))
+    edits(&project, document, Scope::Whole, marks, marks, &Did::plain(format!("Duplicated{name} as {landed}: {said}"))).map(|edits| shifting(edits, (0..added).map(|copy| Shift::Insert(last + 1 + copy)).collect()))
 }
 
 fn duplicated_clip(document: &Json, track: &str, at: &str) -> Result<Vec<Edit>, String> {
@@ -1194,7 +1211,7 @@ fn duplicated_clip(document: &Json, track: &str, at: &str) -> Result<Vec<Edit>, 
     };
     let marks = marks_of(document);
     let did = format!("Duplicated tracks/{index}/clips/{at} at beat {}, {}: {clips}{}", tidy(beats(start)), bars(&[(start, end)]), automation.map(|said| format!("; {said}")).unwrap_or_default());
-    edits(&project, document, Scope::Track(index), marks, marks, &did)
+    edits(&project, document, Scope::Track(index), marks, marks, &Did::plain(did))
 }
 
 pub(super) fn matched(app: &dyn tools::Host, document: &Json, steps: &[String]) -> Result<Vec<Edit>, String> {
@@ -1220,7 +1237,7 @@ fn matched_clips(app: &dyn tools::Host, document: &Json, track: &str, at: &str) 
     let places: Vec<String> = alike.iter().map(|other| format!("clips/{other}")).collect();
     let did = if alike.is_empty() { format!("Matched nothing to tracks/{index}/clips/{at}: no other clip on its track sounds like it") } else { format!("Matched {} of tracks/{index} to clips/{at}, its fadeIn, fadeOut, level spans, ceilings, semitones and cents: {}", counted(alike.len(), "clip"), named(&places)) };
     let marks = marks_of(document);
-    edits(&project, document, Scope::Track(index), marks, marks, &did)
+    edits(&project, document, Scope::Track(index), marks, marks, &Did::plain(did))
 }
 
 fn matched_rows(document: &Json, steps: &[String]) -> Result<Vec<Edit>, String> {
@@ -1245,7 +1262,7 @@ fn matched_rows(document: &Json, steps: &[String]) -> Result<Vec<Edit>, String> 
     let signal = source.map_or_else(|| String::from("without a sourceTrack"), |(track, _)| format!("taking the signal from tracks/{track}"));
     let did = if places.is_empty() { format!("Matched nothing to {at}: no other sidechain row is {signal}") } else { format!("Matched {} {signal} to {at}: {}", counted(places.len(), "sidechain row"), named(&places)) };
     let marks = marks_of(document);
-    edits(&project, document, Scope::Whole, marks, marks, &did)
+    edits(&project, document, Scope::Whole, marks, marks, &Did::plain(did))
 }
 
 pub(super) fn rolled(operation: &str, given: &Json, document: &Json, steps: &[String], filter: &Filter) -> Result<Vec<Edit>, String> {
@@ -1299,7 +1316,7 @@ pub(super) fn rolled(operation: &str, given: &Json, document: &Json, steps: &[St
 
 fn quantized(given: &Json, document: &Json, project: &mut Project, steps: &[String], filter: &Filter) -> Result<Vec<Edit>, String> {
     let grid = given.as_f64().filter(|grid| grid.is_finite() && ticks(*grid) >= 1 && ticks(*grid) <= TICKS_PER_BAR * 4).ok_or("quantize is a grid in beats, as 0.25 for sixteenths, from one tick to sixteen beats")?;
-    let at = if steps.is_empty() { String::from("the song") } else { path::joined(steps) };
+    let at = if steps.is_empty() { String::from("the song") } else { spoken(document, steps) };
     let count = project.tracks.len();
     let track_at = |track: &String| track.parse::<usize>().ok().filter(|track| *track < count);
     let scope: Vec<(usize, Option<usize>)> = match steps {
@@ -1355,7 +1372,7 @@ fn quantized(given: &Json, document: &Json, project: &mut Project, steps: &[Stri
 
 fn noted(project: &Project, index: usize, did: String) -> Result<Vec<Edit>, String> {
     let sent = project.to_json().get("tracks").and_then(Json::as_array).and_then(|tracks| tracks.get(index)).cloned().ok_or_else(|| format!("The project came back without tracks/{index}"))?;
-    Ok(vec![Edit { steps: vec![String::from("tracks"), index.to_string()], sent, did: Some(did), arranged: false, said: None, shifts: Vec::new(), kept: Vec::new(), banded: Vec::new() }])
+    Ok(vec![Edit { steps: vec![String::from("tracks"), index.to_string()], sent, did: Some(Did::plain(did)), arranged: false, said: None, shifts: Vec::new(), kept: Vec::new(), banded: Vec::new() }])
 }
 
 pub(super) fn flattened(app: &dyn tools::Host, document: &Json, steps: &[String]) -> Result<Vec<Edit>, String> {
@@ -1400,7 +1417,7 @@ pub(super) fn flattened(app: &dyn tools::Host, document: &Json, steps: &[String]
             if let Some(source) = was.follows {
                 did.push_str(&format!("; follows {source} dropped, the print holding the notes it gave"));
             }
-            edits(&project, document, Scope::Track(index), marks, marks, &did)
+            edits(&project, document, Scope::Track(index), marks, marks, &Did::plain(did))
         }
         Flattened::Split { removed, copied, muted } => {
             let landed = index + 1;
@@ -1418,7 +1435,7 @@ pub(super) fn flattened(app: &dyn tools::Host, document: &Json, steps: &[String]
             if let Some(tracks) = tally(followers, "track", &format!(" following tracks/{index} now follow tracks/{landed}, which sends the notes they followed")) {
                 did.push_str(&format!("; {tracks}"));
             }
-            edits(&project, document, Scope::Whole, marks, marks, &did).map(|edits| shifting(edits, vec![Shift::Insert(landed)]))
+            edits(&project, document, Scope::Whole, marks, marks, &Did::plain(did)).map(|edits| shifting(edits, vec![Shift::Insert(landed)]))
         }
     }
 }
@@ -1623,7 +1640,7 @@ fn sources(project: &Project) -> Vec<usize> {
     project.tracks.iter().flat_map(sources_of).chain(project.returns().flat_map(|ret| wired(&ret.rack))).collect()
 }
 
-fn edits(project: &Project, document: &Json, scope: Scope, before: Marks, after: Marks, did: &str) -> Result<Vec<Edit>, String> {
+fn edits(project: &Project, document: &Json, scope: Scope, before: Marks, after: Marks, did: &Did) -> Result<Vec<Edit>, String> {
     let json = project.to_json();
     let tracks = json.get("tracks").and_then(Json::as_array).ok_or("The project came back without its tracks")?;
     let mut out = Vec::new();
@@ -1656,8 +1673,8 @@ fn edits(project: &Project, document: &Json, scope: Scope, before: Marks, after:
     Ok(out)
 }
 
-fn edit(steps: &[&str], sent: Json, did: &str) -> Edit {
-    Edit { steps: steps.iter().map(|step| String::from(*step)).collect(), sent, did: Some(String::from(did)), arranged: true, said: None, shifts: Vec::new(), kept: Vec::new(), banded: Vec::new() }
+fn edit(steps: &[&str], sent: Json, did: &Did) -> Edit {
+    Edit { steps: steps.iter().map(|step| String::from(*step)).collect(), sent, did: Some(did.clone()), arranged: true, said: None, shifts: Vec::new(), kept: Vec::new(), banded: Vec::new() }
 }
 
 pub(crate) fn counted(count: usize, noun: &str) -> String {

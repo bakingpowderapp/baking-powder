@@ -72,12 +72,25 @@ struct Sound {
 pub(super) struct Edit {
     pub(super) steps: Vec<String>,
     pub(super) sent: Json,
-    pub(super) did: Option<String>,
+    pub(super) did: Option<Did>,
     pub(super) arranged: bool,
     pub(super) said: Option<Json>,
     pub(super) shifts: Vec<Shifted>,
     pub(super) kept: Vec<String>,
     pub(super) banded: Vec<Banding>,
+}
+
+#[derive(Clone, PartialEq)]
+pub(super) struct Did {
+    pub(super) lead: String,
+    pub(super) on: Option<String>,
+    pub(super) rest: String,
+}
+
+impl Did {
+    pub(super) fn plain(said: String) -> Did {
+        Did { lead: said, on: None, rest: String::new() }
+    }
 }
 
 #[derive(Clone)]
@@ -446,6 +459,7 @@ fn applied(host: &mut dyn Host, args: &Json) -> Result<String, String> {
     let mut bounces = tools::Bounces { render: !preview, waves: Vec::new(), named: Vec::new() };
     let mut wholes = Vec::new();
     let mut given = Vec::new();
+    let mut done: Vec<Did> = Vec::new();
     for (asked, missing) in requests {
         let mut at = path::steps(text_arg(asked, "path").unwrap_or(""));
         let pinned = path::pinned(&mut at, &next)?;
@@ -453,7 +467,9 @@ fn applied(host: &mut dyn Host, args: &Json) -> Result<String, String> {
         numbering.check(asked, &at, pinned, &next);
         ids_given(asked, &at, &mut given)?;
         let asked = &pinned_edit(asked, &at, &next)?;
+        let own = done.len();
         for mut edit in edit(&*host, asked, at, &next, missing, &mut bounces)? {
+            done.extend(edit.did.clone().filter(|did| !done[own..].contains(did)));
             let seat = arrange::seat(&next, &edit.steps);
             match (edit.did.is_some(), edit.steps.as_slice()) {
                 (true, _) => shifts.iter_mut().for_each(|known| known.extend(edit.shifts.iter().filter(|moved| moved.list == ["tracks"]).map(|moved| moved.shift))),
@@ -516,6 +532,7 @@ fn applied(host: &mut dyn Host, args: &Json) -> Result<String, String> {
     }
     let rebanded = numbering.rebanded();
     let strayed = numbering.strayed();
+    let operations = operations(&done);
     let named = arrange::numbered(&mut next);
     if let Some(track) = arrange::orphan(&next).filter(|_| arrange::orphan(&current).is_none()) {
         let stranding = shifts.as_deref().and_then(|shifts| arrange::stranding(&next, track, shifts));
@@ -565,7 +582,7 @@ fn applied(host: &mut dyn Host, args: &Json) -> Result<String, String> {
         let (asked, mut after) = (stopped.as_ref().unwrap_or(&next), settled(&current, stopped.as_ref().unwrap_or(&next)));
         drawn(&mut after, &current, &given);
         let displaced: Vec<String> = aim::displaced(asked, &after).into_iter().map(|(at, why)| format!("{at}: {why}")).collect();
-        let mut out = previewed(revision, elsewhere, &edits, &current, &after, &strayed);
+        let mut out = previewed(revision, elsewhere, &operations, &current, &after, &strayed);
         let (racks, clips) = (Racks::of(&next, &held), Lists::clips(&next));
         listed(&mut out, WHOLES, &whole_lines(&wholes, &clips));
         listed(&mut out, DISPLACED, &displaced);
@@ -596,7 +613,7 @@ fn applied(host: &mut dyn Host, args: &Json) -> Result<String, String> {
     let explaining: Vec<String> = displaced.iter().filter_map(|(at, _)| racks.landed(&path::steps(at))).map(|steps| path::joined(&steps)).collect();
     let explained = |line: &String| explaining.iter().any(|at| line.strip_prefix(at.as_str()).is_some_and(|rest| rest.starts_with([' ', ':', '/'])));
     let details = flag_arg(args, "details");
-    let mut out = if details || (count == 1 && edits[0].did.is_none()) { told(&edits, &next, &kept, &racks) } else { format!("Applied {}", counted(count, "edit")) };
+    let mut out = if details || (count == 1 && edits[0].did.is_none()) { told(&edits, &operations, &next, &kept, &racks) } else { format!("Applied {}", counted(count, "edit")) };
     let changes = path::changes(&current, &kept);
     let sent = |at: &[String]| edits.iter().any(|edit| edit.did.is_none() && edit.sent != Json::Null && at.starts_with(&edit.steps));
     let (mut lines, mut arps, mut seen) = (Vec::new(), Vec::new(), Vec::new());
@@ -662,8 +679,6 @@ fn applied(host: &mut dyn Host, args: &Json) -> Result<String, String> {
                 out.push_str(&format!(" · {label}: {count}"));
             }
         }
-        let mut operations: Vec<String> = edits.iter().filter_map(|edit| edit.did.clone()).collect();
-        operations.dedup();
         listed(&mut out, "Operations:", &operations);
     }
     listed(&mut out, STRAYED, &strayed);
@@ -1424,9 +1439,24 @@ fn replayed(then: &Json, edits: &[Edit], typed: &[Json], again: &[Option<Vec<Str
     Ok(was)
 }
 
-fn told(edits: &[Edit], next: &Json, kept: &Json, racks: &Racks) -> String {
-    let mut said: Vec<String> = edits.iter().filter_map(|edit| edit.did.clone()).collect();
-    said.dedup();
+fn operations(done: &[Did]) -> Vec<String> {
+    let mut folded: Vec<(&Did, Vec<&str>)> = Vec::new();
+    for did in done {
+        match (folded.last_mut(), did.on.as_deref()) {
+            (Some((held, on)), Some(track)) if !on.is_empty() && !on.contains(&track) && held.lead == did.lead && held.rest == did.rest => on.push(track),
+            (_, track) => folded.push((did, track.into_iter().collect())),
+        }
+    }
+    let line = |(did, on): (&Did, Vec<&str>)| match on.as_slice() {
+        [] => format!("{}{}", did.lead, did.rest),
+        [one] => format!("{} on {one}{}", did.lead, did.rest),
+        [first @ .., last] => format!("{} on each of {} and {last}{}", did.lead, first.join(", "), did.rest),
+    };
+    folded.into_iter().map(line).collect()
+}
+
+fn told(edits: &[Edit], operations: &[String], next: &Json, kept: &Json, racks: &Racks) -> String {
+    let mut said = operations.to_vec();
     let plain: Vec<&Edit> = edits.iter().filter(|edit| edit.did.is_none()).collect();
     match plain.as_slice() {
         [] => {}
@@ -1454,11 +1484,9 @@ fn shortened(next: &Json, kept: &Json, steps: &[String]) -> bool {
     index.parse::<usize>().is_ok() && matches!((count(next), count(kept)), (Some(meant), Some(landed)) if landed <= meant)
 }
 
-fn previewed(revision: u64, elsewhere: Option<String>, edits: &[Edit], current: &Json, next: &Json, strayed: &[String]) -> String {
+fn previewed(revision: u64, elsewhere: Option<String>, operations: &[String], current: &Json, next: &Json, strayed: &[String]) -> String {
     let mut lines = vec![format!("Nothing written at revision {revision}; write with unchangedSince {revision}{}", elsewhere.unwrap_or_default())];
-    let mut operations: Vec<String> = edits.iter().filter_map(|edit| edit.did.clone()).collect();
-    operations.dedup();
-    lines.extend(operations);
+    lines.extend(operations.iter().cloned());
     let changes = path::changes(current, next);
     lines.extend(changes.iter().take(MOST_PREVIEWED).map(|change| format!("{}: was {}, now {}", path::joined(&change.at), shown(change.before.as_ref()), shown(path::locate(next, &change.at)))));
     if changes.len() > MOST_PREVIEWED {
@@ -2047,10 +2075,11 @@ fn edit(host: &dyn Host, args: &Json, steps: Vec<String>, document: &Json, missi
         return arrange::rolled(operation, given, document, &steps, &filter);
     }
     let mut kept = Vec::new();
+    let on = || if steps.is_empty() { at.clone() } else { arrange::spoken(document, &steps) };
     let (sent, did) = match operation {
-        "transpose" => notes::transposed(found("transpose needs a clip or track")?, given, &at, &filter).map(|(sent, did)| (sent, Some(did)))?,
-        "scale" => notes::scaled(found("scale needs a curve, clip or track")?, given, &at, &filter).map(|(sent, did)| (sent, Some(did)))?,
-        "fit" => notes::fitted(found("fit needs a clip or track")?, given, &at, &filter).map(|(sent, did)| (sent, Some(did)))?,
+        "transpose" => notes::transposed(found("transpose needs a clip or track")?, given, &on(), &filter).map(|(sent, did)| (sent, Some(Did::plain(did))))?,
+        "scale" => notes::scaled(found("scale needs a curve, clip or track")?, given, &on(), &filter).map(|(sent, did)| (sent, Some(Did::plain(did))))?,
+        "fit" => notes::fitted(found("fit needs a clip or track")?, given, &on(), &filter).map(|(sent, did)| (sent, Some(Did::plain(did))))?,
         _ if filter.any() => return Err(String::from("fromBeat, untilBeat, above, below and picked choose notes for transpose, scale, fit or quantize; value takes none")),
         _ => match arrange::regrouped(given, document, &steps)? {
             Some(edits) => return Ok(edits),

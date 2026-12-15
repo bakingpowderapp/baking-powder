@@ -174,19 +174,15 @@ pub struct Utility {
     compensation: f32,
     limiter: Limiter,
     primed: bool,
-    gr_meter: f32,
+    reduction_db: f32,
 }
 
 impl Unit for Utility {
     type Params = params::Utility;
 
     fn gauge(&self) -> f32 {
-        self.gr_meter
-    }
-
-    fn mixed(&self) -> f32 {
         let mix = f64::from(self.mix.z);
-        diluted(self.gr_meter, 1.0 - mix, mix * dsp::db_to_gain(f64::from(self.gain_db)))
+        diluted(self.reduction_db, 1.0 - mix, mix * dsp::db_to_gain(f64::from(self.gain_db)))
     }
 
     fn new(sample_rate: f64, max_frames: usize) -> Utility {
@@ -211,7 +207,7 @@ impl Unit for Utility {
             compensation: 1.0,
             limiter: Limiter::new(sample_rate, frames),
             primed: false,
-            gr_meter: 0.0,
+            reduction_db: 0.0,
         }
     }
 
@@ -352,6 +348,6 @@ impl Utility {
         }
         self.gain_db = gain_db;
         self.balance = balance;
-        self.gr_meter = deepest;
+        self.reduction_db = deepest;
     }
 }

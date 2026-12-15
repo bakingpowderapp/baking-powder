@@ -102,7 +102,7 @@ pub struct Compressor {
     ring_r: Ring,
     control: Control,
     dry: f64,
-    gr_meter: f32,
+    reduction_db: f32,
 }
 
 impl Compressor {
@@ -116,7 +116,7 @@ impl Unit for Compressor {
 
     fn new(sample_rate: f64, _: usize) -> Compressor {
         let ring = ring_frames(sample_rate);
-        Compressor { sample_rate, ring_l: Ring::new(ring), ring_r: Ring::new(ring), control: Control::fresh(), dry: params::Compressor::DEFAULT.dry, gr_meter: 0.0 }
+        Compressor { sample_rate, ring_l: Ring::new(ring), ring_r: Ring::new(ring), control: Control::fresh(), dry: params::Compressor::DEFAULT.dry, reduction_db: 0.0 }
     }
 
     fn restart(&mut self) {
@@ -128,12 +128,8 @@ impl Unit for Compressor {
     }
 
     fn gauge(&self) -> f32 {
-        self.gr_meter
-    }
-
-    fn mixed(&self) -> f32 {
         let Control { mix, makeup_db, .. } = self.control;
-        diluted(self.gr_meter, 1.0 - mix + self.dry * mix, mix * db_to_gain(makeup_db))
+        diluted(self.reduction_db, 1.0 - mix + self.dry * mix, mix * db_to_gain(makeup_db))
     }
 
     fn process(&mut self, l: &mut [f32], r: &mut [f32], params: &params::Compressor, wet: f32, _: &Clock) {
@@ -228,6 +224,6 @@ impl Unit for Compressor {
         }
         self.control = Control { primed: true, auto_was_on: params.auto, tickle, mean_square, held, fast, slow, threshold_db, slope, knee_db, range_db, mix, makeup_db, auto_makeup_db, gated };
         self.dry = params.dry;
-        self.gr_meter = block_max_db as f32;
+        self.reduction_db = block_max_db as f32;
     }
 }

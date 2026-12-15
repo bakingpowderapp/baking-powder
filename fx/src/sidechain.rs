@@ -142,7 +142,7 @@ pub struct Sidechain {
     range_db: f64,
     settled: bool,
     mix: Option<f64>,
-    gr_meter: f32,
+    reduction_db: f32,
     signal_meter: f32,
 }
 
@@ -167,7 +167,7 @@ impl Unit for Sidechain {
             range_db: d.range(),
             settled: false,
             mix: None,
-            gr_meter: 0.0,
+            reduction_db: 0.0,
             signal_meter: f32::NEG_INFINITY,
         }
     }
@@ -193,12 +193,8 @@ impl Unit for Sidechain {
     }
 
     fn gauge(&self) -> f32 {
-        self.gr_meter
-    }
-
-    fn mixed(&self) -> f32 {
         let mix = self.mix.unwrap_or(1.0);
-        diluted(self.gr_meter, 1.0 - mix, mix)
+        diluted(self.reduction_db, 1.0 - mix, mix)
     }
 
     fn signal(&self) -> f32 {
@@ -248,7 +244,7 @@ impl Unit for Sidechain {
         self.settled = true;
         self.mix = Some(mix);
         self.read = (read + n).min(fed);
-        self.gr_meter = block_max_db as f32;
+        self.reduction_db = block_max_db as f32;
         self.signal_meter = block_signal_db as f32;
     }
 }

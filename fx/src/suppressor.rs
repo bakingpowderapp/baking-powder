@@ -268,7 +268,7 @@ pub struct Suppressor {
     left: [Svf; CELLS],
     right: [Svf; CELLS],
     hop: usize,
-    gauge: f32,
+    deepest_db: f32,
     heard: [f32; BANDS],
     heard_smooth: f32,
     fresh: bool,
@@ -314,8 +314,9 @@ impl Suppressor {
             }
             most = most.max(*env);
         }
-        self.gauge = most as f32;
-        self.shown = self.env.map(|env| env as f32);
+        self.deepest_db = most as f32;
+        let mix = f64::from(self.mix.z);
+        self.shown = self.env.map(|env| diluted(env as f32, 1.0 - mix, mix));
         for i in 0..CELLS {
             let mut cut = 0.0;
             for j in i.saturating_sub(UNMIX_REACH)..=(i + UNMIX_REACH).min(CELLS - 1) {
@@ -428,7 +429,7 @@ impl Unit for Suppressor {
             left: [Svf::default(); CELLS],
             right: [Svf::default(); CELLS],
             hop: 0,
-            gauge: 0.0,
+            deepest_db: 0.0,
             heard: [1.0; BANDS],
             heard_smooth: smoothing(HEARD_SECONDS, sample_rate) as f32,
             fresh: true,
@@ -452,17 +453,13 @@ impl Unit for Suppressor {
         self.left = [Svf::default(); CELLS];
         self.right = [Svf::default(); CELLS];
         self.hop = 0;
-        self.gauge = 0.0;
+        self.deepest_db = 0.0;
         self.split.restart();
     }
 
     fn gauge(&self) -> f32 {
-        self.gauge
-    }
-
-    fn mixed(&self) -> f32 {
         let mix = f64::from(self.mix.z);
-        diluted(self.gauge, 1.0 - mix, mix)
+        diluted(self.deepest_db, 1.0 - mix, mix)
     }
 
     fn strips(&self) -> [[f32; 2]; params::FREAK_BANDS] {

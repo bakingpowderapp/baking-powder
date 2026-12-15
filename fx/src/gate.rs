@@ -26,7 +26,7 @@ pub struct Gate {
     floor: Option<f64>,
     mix: Option<f64>,
     level_meter: f32,
-    cut_meter: f32,
+    cut_db: f32,
 }
 
 impl Unit for Gate {
@@ -34,7 +34,7 @@ impl Unit for Gate {
 
     fn new(sample_rate: f64, max_frames: usize) -> Gate {
         let ring = ring_frames(sample_rate);
-        Gate { sample_rate, signal_l: vec![0.0; max_frames], signal_r: vec![0.0; max_frames], fed: 0, read: 0, ring_l: Ring::new(ring), ring_r: Ring::new(ring), open: false, held: 0, gain: None, threshold_db: None, floor: None, mix: None, level_meter: f32::NEG_INFINITY, cut_meter: 0.0 }
+        Gate { sample_rate, signal_l: vec![0.0; max_frames], signal_r: vec![0.0; max_frames], fed: 0, read: 0, ring_l: Ring::new(ring), ring_r: Ring::new(ring), open: false, held: 0, gain: None, threshold_db: None, floor: None, mix: None, level_meter: f32::NEG_INFINITY, cut_db: 0.0 }
     }
 
     fn restart(&mut self) {
@@ -57,12 +57,8 @@ impl Unit for Gate {
     }
 
     fn gauge(&self) -> f32 {
-        self.cut_meter
-    }
-
-    fn mixed(&self) -> f32 {
         let mix = self.mix.unwrap_or(1.0);
-        diluted(self.cut_meter, 1.0 - mix, mix)
+        diluted(self.cut_db, 1.0 - mix, mix)
     }
 
     fn signal(&self) -> f32 {
@@ -129,6 +125,6 @@ impl Unit for Gate {
         self.held = held;
         self.read = (read + n).min(fed);
         self.level_meter = block_level_db as f32;
-        self.cut_meter = block_cut_db.min(SHUT_DB) as f32;
+        self.cut_db = block_cut_db.min(SHUT_DB) as f32;
     }
 }

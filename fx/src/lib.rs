@@ -104,10 +104,6 @@ pub trait Unit {
         0.0
     }
 
-    fn mixed(&self) -> f32 {
-        self.gauge()
-    }
-
     fn signal(&self) -> f32 {
         f32::NEG_INFINITY
     }
@@ -324,12 +320,6 @@ macro_rules! effects {
             pub fn gauge(&self) -> f32 {
                 match self {
                     $(Effect::$kind(unit) => unit.gauge(),)+
-                }
-            }
-
-            pub fn mixed(&self) -> f32 {
-                match self {
-                    $(Effect::$kind(unit) => unit.mixed(),)+
                 }
             }
 

@@ -56,7 +56,7 @@ pub struct Space {
     mix: Mix,
     hear: Mix,
     shown: [f32; CURVE],
-    gauge: f32,
+    deepest_db: f32,
     signal_meter: f32,
 }
 
@@ -120,7 +120,7 @@ impl Unit for Space {
             mix: Mix::new(sample_rate),
             hear: Mix::new(sample_rate),
             shown: [0.0; CURVE],
-            gauge: 0.0,
+            deepest_db: 0.0,
             signal_meter: f32::NEG_INFINITY,
         }
     }
@@ -150,17 +150,13 @@ impl Unit for Space {
         self.mix = Mix::new(self.sample_rate);
         self.hear = Mix::new(self.sample_rate);
         self.shown = [0.0; CURVE];
-        self.gauge = 0.0;
+        self.deepest_db = 0.0;
         self.signal_meter = f32::NEG_INFINITY;
     }
 
     fn gauge(&self) -> f32 {
-        self.gauge
-    }
-
-    fn mixed(&self) -> f32 {
         let mix = f64::from(self.mix.z);
-        diluted(self.gauge, 1.0 - mix, mix)
+        diluted(self.deepest_db, 1.0 - mix, mix)
     }
 
     fn signal(&self) -> f32 {
@@ -238,8 +234,12 @@ impl Space {
         }
         self.lookahead.ahead(timing.lookahead, &mut self.ahead);
         let deepest = self.envelope.step(&self.ahead, &timing, &mut self.cut);
-        self.gauge = deepest as f32;
+        self.deepest_db = deepest as f32;
         self.grid.curve(&self.cut, &mut self.shown);
+        let mix = f64::from(self.mix.z);
+        for cut in &mut self.shown {
+            *cut = diluted(*cut, 1.0 - mix, mix);
+        }
         if self.count <= ALIGN {
             self.present = [false; 2];
             return;

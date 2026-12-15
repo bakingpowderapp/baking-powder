@@ -461,11 +461,15 @@ fn applied(host: &mut dyn Host, args: &Json) -> Result<String, String> {
     let mut bounces = tools::Bounces { render: !preview, waves: Vec::new(), named: Vec::new() };
     let mut wholes = Vec::new();
     let mut given = Vec::new();
+    let mut occupants: Vec<Vec<String>> = Vec::new();
     let mut done: Vec<Did> = Vec::new();
     for (asked, missing) in requests {
         let mut at = path::steps(text_arg(asked, "path").unwrap_or(""));
         let pinned = path::pinned(&mut at, &next)?;
         path::ended(&mut at, &next);
+        if !pinned {
+            occupants.extend(occupant(&at, &next, &current));
+        }
         numbering.check(asked, &at, pinned, &next);
         ids_given(asked, &at, &mut given)?;
         let asked = &pinned_edit(asked, &at, &next)?;
@@ -551,7 +555,7 @@ fn applied(host: &mut dyn Host, args: &Json) -> Result<String, String> {
     }
     let elsewhere = match &stale {
         Some((revision, then, moved)) => {
-            let mut reached: Vec<Vec<String>> = edits.iter().map(|edit| edit.steps.clone()).collect();
+            let mut reached: Vec<Vec<String>> = edits.iter().map(|edit| edit.steps.clone()).chain(occupants).collect();
             let plain = |(edit, again): &(&Edit, &Option<Vec<String>>)| edit.did.is_none() && again.is_none();
             let hosts: Vec<&[String]> = edits.iter().zip(&again).filter(plain).filter_map(|(edit, _)| presets::reshaped(&edit.steps)).collect();
             if !moved.is_empty() && (!sounds.rewritten.is_empty() || !hosts.is_empty()) {
@@ -1410,6 +1414,15 @@ fn said<'a>(edits: &'a [Edit], typed: &'a [Json], at: &str) -> Option<&'a Json> 
 
 fn found<'a>(document: &'a Json, at: &[String]) -> &'a Json {
     path::locate(document, at).unwrap_or(&Json::Null)
+}
+
+fn occupant(at: &[String], next: &Json, current: &Json) -> Option<Vec<String>> {
+    let track = match at {
+        [tracks, _, _, ..] if tracks == "tracks" => path::locate(next, &at[..2])?,
+        _ => return None,
+    };
+    let index = path::track_index(current, track.get(ID)?.as_str()?).ok()?;
+    Some(vec![at[0].clone(), index.to_string(), String::from(ID)])
 }
 
 fn footprint(owner: &[String], then: &Json, current: &Json, landed: Option<&Json>, was: Option<&Json>, reached: &mut Vec<Vec<String>>) {

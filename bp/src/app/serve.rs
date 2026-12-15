@@ -24,6 +24,7 @@ const REPLACED: &str = "The project was replaced in the app while this call wait
 const MOST_PROMPTS: usize = 8;
 const PROMPTS_READ: &str = "read at folderPrompt lists each ask with its state: waiting, open, picked or cancelled";
 const DRY: &str = "its wet stays at 0 through the render, so it plays dry";
+const UNHELD: &str = "is stopped, as only this reply could give its URL; render less, fromBeat and untilBeat nearer together or a lower repeat, or export into a browser folder, where the file lands however long it renders";
 
 pub(super) struct Hearing {
     call: mcp::Call,
@@ -267,8 +268,10 @@ impl Agent {
     }
 
     pub(super) fn shelve(&mut self, name: &str, bytes: Vec<u8>) {
-        let fetch = self.hold(name, bytes);
-        self.told(name, &fetch.told());
+        if self.landing.iter().any(|landing| landing.call.tool == mcp::EXPORT && landing.path == name && landing.call.awaited()) {
+            let fetch = self.hold(name, bytes);
+            self.told(name, &fetch.told());
+        }
     }
 
     pub(super) fn rendered(&mut self, result: Result<String, String>) {
@@ -393,6 +396,7 @@ impl App {
         self.agent.pulse.tick();
         let before = self.agent.status.calls();
         self.tick_browse();
+        self.tick_held();
         let staged = self.tick_staging();
         self.serve_arrived();
         while let Some(call) = self.agent.calls.as_ref().and_then(|calls| calls.try_recv().ok()) {
@@ -442,20 +446,19 @@ impl App {
             if call.tool == mcp::EXPORT && !reply.failed {
                 match mcp::Sink::of(&self.shelves(), &call.args, "path") {
                     Ok(Some(to)) if to.written() || self.disk.exporting.is_some() => {
-                        if self.disk.exporting.is_some() { call.release() } else { call.lands(writing(to.key())) }
+                        match (&to, self.disk.exporting.is_some()) {
+                            (_, false) => call.lands(writing(to.key())),
+                            (mcp::Sink::File(path), true) => call.renders(&format!("the render into {path}"), "may yet land; library shows whether it has"),
+                            (mcp::Sink::Held { name }, true) => call.renders(&format!("the render of {name}"), UNHELD),
+                        }
                         self.agent.landing.push(Landing { call, path: String::from(to.key()), reply: mcp::Reply::ok(reply.text), unlanded: unwritten(to.key()) });
                     }
                     _ => call.answer(reply),
                 }
                 continue;
             }
-            if [mcp::SWELL, mcp::BOUNCE, mcp::FLATTEN_TOOL].contains(&call.tool.as_str()) && !reply.failed {
-                call.release();
-                self.agent.rendering = Some(call);
-                continue;
-            }
-            if call.tool == mcp::DUCK && !reply.failed && self.agent.unducked.is_some() {
-                call.release();
+            if !reply.failed && ([mcp::SWELL, mcp::BOUNCE, mcp::FLATTEN_TOOL].contains(&call.tool.as_str()) || (call.tool == mcp::DUCK && self.agent.unducked.is_some())) {
+                call.renders(&format!("the render for {}", call.tool), "may yet land, changing the song; read with since, the revision of a read before this call, shows whether it has");
                 self.agent.rendering = Some(call);
                 continue;
             }
@@ -548,10 +551,20 @@ impl App {
         }
         match start_staging(&self.project, self.document(), &self.pool.waves, self.analyses(), (start, end), asked.1) {
             Some(levels) => {
-                call.release();
+                call.renders("the render for headroom", "is stopped, the song left as it was; render less, fromBeat and untilBeat nearer together");
                 self.agent.staging = Some(Staging { call, levels, measured: self.project.clone(), asked, span: (beats(start), beats(end)) });
             }
             None => call.answer(mcp::Reply::refused("The render would not start")),
+        }
+    }
+
+    fn tick_held(&mut self) {
+        let forsaken = match &self.disk.exporting {
+            Some(files::Exporting { rendering: files::Rendering::Sound(files::Bound::File(to @ mcp::Sink::Held { .. }), _), .. }) => self.agent.landing.iter().any(|landing| landing.path == to.key() && !landing.call.awaited()),
+            _ => false,
+        };
+        if forsaken {
+            self.cancel_export();
         }
     }
 
@@ -563,6 +576,9 @@ impl App {
             return false;
         }
         if self.edit_waits() {
+            if let Some(staging) = &self.agent.staging {
+                staging.call.release();
+            }
             return false;
         }
         let Some(mut staging) = self.agent.staging.take().filter(|staging| staging.call.claim()) else {
@@ -643,7 +659,7 @@ impl App {
                     listen.cancel();
                     return call.answer(mcp::Reply::refused(text));
                 }
-                call.release();
+                call.renders("the render for listen", "is stopped; render less, fromBeat and untilBeat nearer together");
                 self.agent.hearing = Some(Hearing { call, listen, asked, spans, details, kept, preview });
             }
             None => call.answer(mcp::Reply::refused("The render would not start")),

@@ -2,7 +2,7 @@ use sdk::json::Json;
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -145,13 +145,13 @@ pub struct Call {
     pub args: Json,
     reply: Sender<Reply>,
     state: Arc<AtomicU8>,
-    landing: Arc<OnceLock<(String, Instant)>>,
+    landing: Arc<Mutex<Option<(String, Instant)>>>,
 }
 
 impl Call {
     pub fn new(tool: &str, args: Json) -> (Call, Waiting) {
         let (reply, replied) = mpsc::channel();
-        let (state, landing) = (Arc::new(AtomicU8::new(WAITING)), Arc::new(OnceLock::new()));
+        let (state, landing) = (Arc::new(AtomicU8::new(WAITING)), Arc::new(Mutex::new(None)));
         (Call { tool: String::from(tool), args, reply, state: state.clone(), landing: landing.clone() }, Waiting { replied, state, landing })
     }
 
@@ -160,11 +160,11 @@ impl Call {
     }
 
     pub fn claim(&self) -> bool {
-        self.state.compare_exchange(WAITING, CLAIMED, Ordering::SeqCst, Ordering::SeqCst).is_ok()
+        self.state.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |state| matches!(state, WAITING | LANDING).then_some(CLAIMED)).is_ok()
     }
 
     pub fn release(&self) {
-        let _ = self.state.compare_exchange(CLAIMED, WAITING, Ordering::SeqCst, Ordering::SeqCst);
+        let _ = self.state.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |state| matches!(state, CLAIMED | LANDING).then_some(WAITING));
     }
 
     pub fn walking(&self) -> Walking {
@@ -173,9 +173,16 @@ impl Call {
     }
 
     pub fn lands(&self, doing: String) {
-        if self.landing.set((doing, Instant::now())).is_ok() {
-            let _ = self.state.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |state| matches!(state, WAITING | CLAIMED).then_some(LANDING));
-        }
+        self.lags(format!("{doing} was still unconfirmed after {} s and may yet land; library shows whether it has", LAND_PATIENCE.as_secs()));
+    }
+
+    pub fn renders(&self, doing: &str, then: &str) {
+        self.lags(format!("{doing} was still running after {} s and {then}", LAND_PATIENCE.as_secs()));
+    }
+
+    fn lags(&self, late: String) {
+        *self.landing.lock().unwrap_or_else(PoisonError::into_inner) = Some((late, Instant::now()));
+        let _ = self.state.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |state| matches!(state, WAITING | CLAIMED).then_some(LANDING));
     }
 
     pub fn answer(self, reply: Reply) {
@@ -196,7 +203,7 @@ impl Walking {
 pub struct Waiting {
     replied: Receiver<Reply>,
     state: Arc<AtomicU8>,
-    landing: Arc<OnceLock<(String, Instant)>>,
+    landing: Arc<Mutex<Option<(String, Instant)>>>,
 }
 
 impl Waiting {
@@ -208,10 +215,11 @@ impl Waiting {
                 Ok(reply) => return reply,
                 Err(RecvTimeoutError::Disconnected) => return Reply::refused(CLOSED),
                 Err(RecvTimeoutError::Timeout) => {
-                    if let Some((doing, begun)) = self.landing.get().filter(|_| self.state.load(Ordering::SeqCst) == LANDING) {
+                    let landing = self.landing.lock().unwrap_or_else(PoisonError::into_inner).clone();
+                    if let Some((late, begun)) = landing.filter(|_| self.state.load(Ordering::SeqCst) == LANDING) {
                         match LAND_PATIENCE.checked_sub(begun.elapsed()).filter(|left| !left.is_zero()) {
                             Some(left) => wait = left,
-                            None if self.abandoned(LANDING) => return Reply::refused(format!("Baking Powder did not answer in time: {doing} was still unconfirmed after {} s and may yet land; library shows whether it has", LAND_PATIENCE.as_secs())),
+                            None if self.abandoned(LANDING) => return Reply::refused(format!("Baking Powder did not answer in time: {late}")),
                             None => wait = CLAIM_PATIENCE,
                         }
                         continue;

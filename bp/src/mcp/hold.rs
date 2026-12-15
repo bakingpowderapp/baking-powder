@@ -55,11 +55,30 @@ pub struct Fetch {
     pub url: String,
     pub bytes: usize,
     name: String,
+    displaced: Vec<(String, String)>,
 }
 
 impl Fetch {
     pub fn told(&self) -> String {
-        format!("held in the app, {} bytes: curl -o {} {} saves it, a plain GET of that URL, which works until newer held files displace it, {MOST_HELD} staying and {} GB in all", self.bytes, quoted(&self.name), quoted(&self.url), MOST_HELD_BYTES / GIGABYTE)
+        format!("held in the app, {} bytes: curl -o {} {} saves it, a plain GET of that URL, which works {}{}", self.bytes, quoted(&self.name), quoted(&self.url), Fetch::lasting(), self.displacing())
+    }
+
+    pub fn lasting() -> String {
+        format!("until newer held files displace it, {MOST_HELD} staying and {} GB in all", MOST_HELD_BYTES / GIGABYTE)
+    }
+
+    pub fn displaced(&self) -> impl Iterator<Item = &str> {
+        self.displaced.iter().map(|(_, url)| url.as_str())
+    }
+
+    fn displacing(&self) -> String {
+        let named: Vec<String> = self.displaced.iter().map(|(name, url)| format!("{name} at {}", quoted(url))).collect();
+        let listed = match named.as_slice() {
+            [] => return String::new(),
+            [one] => one.clone(),
+            [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+        };
+        format!("; holding it displaced {listed}, no longer held, so a GET there now fails")
     }
 }
 
@@ -101,8 +120,9 @@ impl Held {
     pub fn export(&self, base: &str, name: &str, bytes: Vec<u8>) -> Fetch {
         let size = bytes.len();
         let (id, dropped) = open(&self.exports).push(String::from(name), bytes);
-        drop(dropped);
-        Fetch { url: format!("{base}{FETCH}/{id}/{}", spelled(name)), bytes: size, name: String::from(name) }
+        let url = |id: &str, name: &str| format!("{base}{FETCH}/{id}/{}", spelled(name));
+        let displaced = dropped.iter().map(|gone| (gone.name.clone(), url(&gone.id, &gone.name))).collect();
+        Fetch { url: url(&id, name), bytes: size, name: String::from(name), displaced }
     }
 
     pub(super) fn fetch(&self, id: &str) -> Result<(String, Arc<Vec<u8>>), String> {

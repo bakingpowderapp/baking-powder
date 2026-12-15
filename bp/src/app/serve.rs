@@ -40,7 +40,22 @@ type Kept = (mcp::Sink, bool);
 struct Wrote<'a> {
     at: &'a str,
     difference: bool,
-    bytes: Option<usize>,
+    held: Option<&'a mcp::Fetch>,
+}
+
+impl Wrote<'_> {
+    fn fields(&self) -> Vec<(&'static str, Json)> {
+        let mut fields = vec![("wav", mcp::text(self.at))];
+        if let Some(fetch) = self.held {
+            fields.push(("wavBytes", Json::Number(fetch.bytes as f64)));
+            fields.push(("wavHeld", Json::String(format!("in the app's memory: a plain GET of wav saves it {}", mcp::Fetch::lasting()))));
+            let displaced: Vec<Json> = fetch.displaced().map(mcp::text).collect();
+            if !displaced.is_empty() {
+                fields.push(("displaced", Json::Array(displaced)));
+            }
+        }
+        fields
+    }
 }
 type Asking = (Asked, Project, Option<Project>, Vec<(f64, f64)>, Option<Kept>);
 
@@ -703,7 +718,7 @@ impl App {
             let told = |wrote: Wrote| mcp::Reply { audio: remembered.previewed(hearing.preview), ..mcp::Reply::ok(report(&remembered, &hearing.spans, hearing.details, Some(wrote), hearing.preview)) };
             match to {
                 mcp::Sink::File(path) => {
-                    let reply = told(Wrote { at: &path, difference, bytes: None });
+                    let reply = told(Wrote { at: &path, difference, held: None });
                     self.requests.push(Request::Exported { path: path.clone(), bytes });
                     hearing.call.lands(writing(&path));
                     self.agent.landing.push(Landing { call: hearing.call, unlanded: unwritten(&path), path, reply });
@@ -711,7 +726,7 @@ impl App {
                 mcp::Sink::Held { name } => {
                     let fetch = self.agent.hold(&name, bytes);
                     self.note_export(&name, true);
-                    hearing.call.answer(told(Wrote { at: &fetch.url, difference, bytes: Some(fetch.bytes) }));
+                    hearing.call.answer(told(Wrote { at: &fetch.url, difference, held: Some(&fetch) }));
                 }
             }
         } else if hearing.call.awaited() {
@@ -1130,7 +1145,7 @@ fn report(remembered: &Remembered, spans: &[(f64, f64)], details: bool, wav: Opt
     if let Some(send) = asked.alone {
         fields.push(("return", Json::Number(send as f64)));
     }
-    let kept = |difference: bool| wav.iter().filter(move |wrote| wrote.difference == difference).flat_map(|wrote| std::iter::once(("wav", mcp::text(wrote.at))).chain(wrote.bytes.map(|bytes| ("wavBytes", Json::Number(bytes as f64)))));
+    let kept = |difference: bool| wav.iter().filter(move |wrote| wrote.difference == difference).flat_map(Wrote::fields);
     fields.extend(kept(false));
     if listened.preview.as_ref().is_some_and(|kept| preview && kept.cut) {
         fields.push(("previewUntilBeat", beat(PREVIEW_SECONDS)));

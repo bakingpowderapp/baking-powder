@@ -8,10 +8,10 @@ pub(super) enum Clipboard {
     Empty,
     Notes(Vec<Note>),
     Setting(Setting),
-    Rows { rows: Vec<Copied>, song: u64, gone: Vec<Track> },
+    Rows { rows: Vec<Copied>, song: u64, gone: Vec<String> },
     Clips(Vec<(usize, Piece)>),
     Region(Vec<(Covered, Passage)>),
-    Tracks { tracks: Vec<Track>, homes: Vec<Option<usize>>, song: u64, gone: Vec<Track> },
+    Tracks { tracks: Vec<Track>, homes: Vec<Option<usize>>, song: u64, gone: Vec<String> },
 }
 
 impl Clipboard {
@@ -33,7 +33,7 @@ impl Clipboard {
         }
     }
 
-    fn gone_from(&mut self, here: u64) -> Option<&mut Vec<Track>> {
+    fn gone_from(&mut self, here: u64) -> Option<&mut Vec<String>> {
         match self {
             Clipboard::Rows { song, gone, .. } | Clipboard::Tracks { song, gone, .. } if *song == here => Some(gone),
             Clipboard::Empty | Clipboard::Notes(_) | Clipboard::Setting(_) | Clipboard::Rows { .. } | Clipboard::Clips(_) | Clipboard::Region(_) | Clipboard::Tracks { .. } => None,
@@ -65,7 +65,7 @@ impl Clipboard {
         }
     }
 
-    pub(super) fn lose(&mut self, here: u64, index: usize, track: &Track) {
+    pub(super) fn lose(&mut self, here: u64, index: usize, id: &str) {
         let Some(parked) = self.gone_from(here).map(|gone| TRACKS + gone.len()) else {
             return;
         };
@@ -75,12 +75,12 @@ impl Clipboard {
             Some(if reference == index { parked } else { reference })
         });
         if let Some(gone) = self.gone_from(here).filter(|_| held.get()) {
-            gone.push(track.clone());
+            gone.push(String::from(id));
         }
     }
 
-    pub(super) fn find(&mut self, here: u64, found: impl Fn(&Track) -> Option<usize>) {
-        let Some(back) = self.gone_from(here).map(|gone| gone.iter().map(&found).collect::<Vec<Option<usize>>>()) else {
+    pub(super) fn find(&mut self, here: u64, found: impl Fn(&str) -> Option<usize>) {
+        let Some(back) = self.gone_from(here).map(|gone| gone.iter().map(|id| found(id)).collect::<Vec<Option<usize>>>()) else {
             return;
         };
         self.remap(|reference| Some(reference.checked_sub(TRACKS).and_then(|at| back.get(at).copied().flatten()).unwrap_or(reference)));

@@ -373,7 +373,7 @@ impl App {
     }
 
     pub(super) fn remove_track(&mut self, index: usize) -> bool {
-        let held = self.project.tracks.get(index).cloned();
+        let held = self.project.tracks.get(index).map(|track| track.id.clone());
         if !self.project.remove_track(index) {
             return false;
         }

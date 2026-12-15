@@ -366,7 +366,7 @@ impl Project {
     }
 
     pub fn track_by_id(&self, id: &str) -> Option<usize> {
-        self.tracks.iter().position(|track| track.id == id)
+        self.tracks.iter().position(|track| track.id == id).filter(|_| is_track_id(id))
     }
 
     fn unused_id(&self) -> String {

@@ -11,15 +11,8 @@ pub(super) fn pick_key(json: &Json) -> Option<(usize, i32)> {
     Some((pair.first()?.as_i64()?.try_into().ok()?, ticks(pair.get(1)?.as_f64()?)))
 }
 
-fn kin(old: &Track, new: &Track) -> bool {
-    let seeded = |seed: u64| old.rack.iter().any(|row| matches!(row, Row::Core(layer) if layer.seed == seed));
-    old == new || new.rack.iter().any(|row| matches!(row, Row::Core(layer) if seeded(layer.seed)))
-}
-
-fn origins(old: &[Track], new: &[Track]) -> Vec<Option<usize>> {
-    let stays = |at: usize| old.get(at).zip(new.get(at)).is_some_and(|(held, track)| kin(held, track));
-    let found = |at: usize| if stays(at) { Some(at) } else { (0..old.len()).find(|&from| !stays(from) && kin(&old[from], &new[at])) };
-    (0..new.len()).map(|at| found(at).or((old.len() == new.len()).then_some(at))).collect()
+fn origins(old: &Project, new: &Project) -> Vec<Option<usize>> {
+    new.tracks.iter().map(|track| old.track_by_id(&track.id)).collect()
 }
 
 impl App {
@@ -319,12 +312,12 @@ impl App {
     }
 
     fn carry_clipboard(&mut self, project: &Project) -> Vec<Option<usize>> {
-        let (song, origins) = (self.disk.song, origins(&self.project.tracks, &project.tracks));
+        let (song, origins) = (self.disk.song, origins(&self.project, project));
         for (index, track) in self.project.tracks.iter().enumerate().filter(|(index, _)| !origins.contains(&Some(*index))) {
-            self.clipboard.lose(song, index, track);
+            self.clipboard.lose(song, index, &track.id);
         }
         self.clipboard.renumber(song, |track| origins.iter().position(|&from| from == Some(track)));
-        self.clipboard.find(song, |gone| (0..project.tracks.len()).find(|&at| origins[at].is_none() && kin(gone, &project.tracks[at])));
+        self.clipboard.find(song, |gone| project.track_by_id(gone).filter(|&at| origins[at].is_none()));
         origins
     }
 

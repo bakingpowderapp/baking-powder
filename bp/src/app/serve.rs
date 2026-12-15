@@ -1649,6 +1649,10 @@ impl Host for App {
         self.pool.keep(wave, None);
     }
 
+    fn waves(&self, names: &[String]) -> Vec<Json> {
+        self.pool.waves_summary(names)
+    }
+
     fn keep(&mut self, path: String, text: String) {
         self.agent.lands_at = Some((path.clone(), unwritten(&path)));
         self.requests.push(Request::Exported { path, bytes: text.into_bytes() });

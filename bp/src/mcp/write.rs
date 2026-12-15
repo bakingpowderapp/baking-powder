@@ -2,7 +2,7 @@ use super::tools::{self, Host, flag_arg, revision_arg, text_arg};
 use super::{aim, arrange, bands, counted, harmony, library, notes, path, presets};
 use crate::arp::Arp;
 use sdk::json::{Json, tidy};
-use crate::project::codec::{Laned, clip_from_json, fade_to_json, fades_from_json, ceiling_from_json, lanes_landed, palette_column, palette_spelled, span_from_json, takes_decibels};
+use crate::project::codec::{Laned, clip_from_json, fade_to_json, fades_from_json, ceiling_from_json, lanes_landed, palette_column, palette_spelled, span_from_json, takes_decibels, wave_names};
 use crate::project::{BEATS_PER_BAR, Ceiling, Clip, DECKS, DEFAULT_BPM, File, Host as Owner, LEAST_BPM, LONGEST_TICKS, LfoField, MOST_BPM, Note, Project, RACK_ROWS, Rebanded, Row, SEND_COUNT, Slope, SongNote, Span, TRACKS, beats, moved_index, plays_no_core, removed_index, ticks, warp};
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -34,6 +34,7 @@ const BANDS: &str = "bands";
 const CROSSOVERS: &str = "crossoversHz";
 const IMPORTING: &str = "importing ";
 const UPLOADED: &str = "importing upload ";
+const WHOLE: &str = "whole sound";
 const OPERATIONS: [&str; 18] = [VALUE, "scale", "transpose", "fit", "insert", "remove", "copy", "cut", "join", "duplicate", "move", "match", "flatten", "quantize", "double", "halve", "reverse", "chords"];
 
 pub struct Revisions {
@@ -497,6 +498,7 @@ pub(super) fn written(host: &mut dyn Host, args: &Json) -> Result<String, String
         Cow::Owned(stopped) => Some(stopped),
         Cow::Borrowed(_) => None,
     };
+    held_spanned(&*host, &mut next, stopped.as_mut());
     if preview {
         let revision = host.revisions().mark(&current);
         let (asked, after) = (stopped.as_ref().unwrap_or(&next), settled(&current, stopped.as_ref().unwrap_or(&next)));
@@ -1258,7 +1260,12 @@ fn pending(host: &dyn Host, reach: (&[library::Shelf], &str), json: &mut Json, w
         Json::Object(fields) if wave => {
             let given = |key: &str| fields.iter().find(|(known, _)| known == key).and_then(|(_, value)| value.as_str()).map(String::from);
             let (asked, upload) = match (given("path"), given("upload")) {
-                (None, None) => return Ok(()),
+                (None, None) => {
+                    if given("name").is_some() && !fields.iter().any(|(key, _)| key == WHOLE) {
+                        fields.push((String::from(WHOLE), Json::Bool(true)));
+                    }
+                    return Ok(());
+                }
                 (Some(_), Some(_)) => return Err(String::from("A wave's path names a .wav in a browser folder and its upload a file sent to /upload; a wave takes one of the two")),
                 (Some(path), None) => (path, false),
                 (None, Some(handle)) => (String::from(handle.trim()), true),
@@ -1314,30 +1321,67 @@ fn imported(host: &mut dyn Host, next: &mut Json, mut stopped: Option<&mut Json>
         let from = if sound.upload { format!("upload {} of {file}", sound.asked) } else { file.clone() };
         let name = found.get("name").cloned().unwrap_or(Json::Null);
         lines.push(format!("{from} as wave {}, {seconds:.3} s", name.as_str().unwrap_or("")));
+        let ours = |wave: &Json| (wave.get("name").and_then(Json::as_str) == Some(sound.held.as_str())).then_some(played);
         for document in std::iter::once(&mut *next).chain(stopped.as_deref_mut()) {
-            spanned(document, &sound.held, &played);
+            spanned(document, &ours);
             pooled(document, &sound.held, &name, false);
         }
     }
     Ok(lines)
 }
 
+fn held_spanned(host: &dyn Host, next: &mut Json, stopped: Option<&mut Json>) {
+    let mut names = Vec::new();
+    wave_names(next, &mut names);
+    let bpm = sdk::schema::number(Some(next), "bpm", DEFAULT_BPM).clamp(LEAST_BPM, MOST_BPM);
+    let held: Vec<(String, Played)> = host
+        .waves(&names)
+        .iter()
+        .filter_map(|wave| {
+            let name = wave.get("name").and_then(Json::as_str)?;
+            let seconds = wave.get("seconds").and_then(Json::as_f64)?;
+            Some((String::from(name), Played { seconds, tempo: warp::tempo_of(name, seconds, bpm), bpm }))
+        })
+        .collect();
+    let ours = |wave: &Json| {
+        let name = wave.get(WHOLE).and(wave.get("name")).and_then(Json::as_str)?;
+        held.iter().find(|(known, _)| known == name).map(|(_, played)| *played)
+    };
+    for document in std::iter::once(next).chain(stopped) {
+        spanned(document, &ours);
+        unmarked(document);
+    }
+}
+
+fn unmarked(json: &mut Json) {
+    match json {
+        Json::Object(fields) => {
+            fields.retain(|(key, _)| key != WHOLE);
+            fields.iter_mut().for_each(|(_, value)| unmarked(value));
+        }
+        Json::Array(items) => items.iter_mut().for_each(unmarked),
+        _ => {}
+    }
+}
+
+#[derive(Clone, Copy)]
 struct Played {
     seconds: f64,
     tempo: Option<f64>,
     bpm: f64,
 }
 
-fn spanned(json: &mut Json, held: &str, sound: &Played) {
+fn spanned(json: &mut Json, ours: &dyn Fn(&Json) -> Option<Played>) {
     match json {
         Json::Object(fields) => {
-            let ours = fields.iter().any(|(key, value)| key == "wave" && value.get("name").and_then(Json::as_str) == Some(held));
-            if ours && !fields.iter().any(|(key, _)| key == "lengthBeats") {
-                spanning(fields, sound);
+            if let Some(sound) = fields.iter().find(|(key, _)| key == WAVE).and_then(|(_, wave)| ours(wave))
+                && !fields.iter().any(|(key, _)| key == "lengthBeats")
+            {
+                spanning(fields, &sound);
             }
-            fields.iter_mut().for_each(|(_, value)| spanned(value, held, sound));
+            fields.iter_mut().for_each(|(_, value)| spanned(value, ours));
         }
-        Json::Array(items) => items.iter_mut().for_each(|item| spanned(item, held, sound)),
+        Json::Array(items) => items.iter_mut().for_each(|item| spanned(item, ours)),
         _ => {}
     }
 }

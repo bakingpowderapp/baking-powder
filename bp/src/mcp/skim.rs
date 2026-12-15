@@ -1,16 +1,20 @@
-use crate::base64::Tally;
-use crate::wav::{Depth, Wave};
-use sdk::json::{self, Json};
+use crate::wav::{Depth, LONGEST_SECONDS, Wave};
+use sdk::json::Json;
 use std::fs::File;
 use std::io::{ErrorKind, Read};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 const WINDOW: usize = 1 << 20;
 const GLANCE: usize = 1 << 12;
+const NESTING: usize = 64;
 const KIND: &str = "kind";
 const WAVES: &str = "waves";
 const VERSIONS: &str = "versions";
+const SECONDS: &str = "seconds";
 const UNNAMED: &str = "one unnamed";
+const PAD: u8 = b'=';
+const BITS_PER_CHAR: u64 = 6;
+const BITS_PER_BYTE: u64 = 8;
 
 #[derive(Clone, Copy)]
 pub(super) enum Refusal {
@@ -215,7 +219,7 @@ impl<'a> Skim<'a> {
 
     fn deeper(&mut self) -> Option<()> {
         self.depth += 1;
-        (self.depth <= json::DEPTH).then_some(())
+        (self.depth <= NESTING).then_some(())
     }
 
     fn aside<T>(&mut self, read: fn(&mut Self) -> Option<T>) -> Option<T> {
@@ -234,7 +238,7 @@ impl<'a> Skim<'a> {
         }
         let keep = within != Within::Skimmed;
         let mut fields = Vec::new();
-        let mut sampled: Vec<(Depth, Option<Tally>)> = Vec::new();
+        let mut sampled: Vec<(String, Option<Tally>)> = Vec::new();
         self.stream.skip_ws();
         if !self.stream.eat(b'}') {
             loop {
@@ -244,11 +248,10 @@ impl<'a> Skim<'a> {
                 if !self.stream.eat(b':') {
                     return None;
                 }
-                let depth = if within == Within::Wave { Depth::keyed(&key) } else { None };
-                if let Some(depth) = depth {
+                if within == Within::Wave && encoded(&key) {
                     let tally = self.aside(Self::samples)?;
-                    if sampled.iter().all(|(known, _)| *known != depth) {
-                        sampled.push((depth, tally));
+                    if sampled.iter().all(|(known, _)| *known != key) {
+                        sampled.push((key, tally));
                     }
                 } else if within == Within::Root && key == VERSIONS {
                     let count = self.aside(Self::snapshots)?;
@@ -272,18 +275,17 @@ impl<'a> Skim<'a> {
         Some(self.outlined(fields, &sampled))
     }
 
-    fn outlined(&mut self, fields: Vec<(String, Json)>, sampled: &[(Depth, Option<Tally>)]) -> Json {
-        let entry = Json::Object(fields);
+    fn outlined(&mut self, fields: Vec<(String, Json)>, sampled: &[(String, Option<Tally>)]) -> Json {
         if sampled.is_empty() {
-            return entry;
+            return Json::Object(fields);
         }
-        let first = sampled.iter().filter_map(|(depth, tally)| Some((*depth, tally.as_ref()?))).min_by_key(|(depth, _)| *depth);
-        match first.and_then(|(depth, tally)| Wave::outline(&entry, depth, tally.bytes()?)) {
+        match outline(&fields, sampled) {
             Some(outline) => {
                 self.told += 1;
                 outline
             }
             None => {
+                let entry = Json::Object(fields);
                 self.unsound.push(entry.get("name").and_then(Json::as_str).map_or_else(|| String::from(UNNAMED), String::from));
                 entry
             }
@@ -435,5 +437,85 @@ impl<'a> Skim<'a> {
             self.stream.step();
         }
         digits.parse::<f64>().ok().filter(|number| number.is_finite()).map(Json::Number)
+    }
+}
+
+fn encoded(key: &str) -> bool {
+    Wave::encoded_in(&Json::Object(vec![(String::from(key), Json::Null)]))
+}
+
+fn unsampled(fields: &[(String, Json)], key: &str) -> Option<Wave> {
+    let mut emptied = fields.to_vec();
+    emptied.push((String::from(key), Json::Array(Vec::new())));
+    Wave::from_json(&Json::Object(emptied))
+}
+
+fn outline(fields: &[(String, Json)], sampled: &[(String, Option<Tally>)]) -> Option<Json> {
+    let (tally, wave) = sampled.iter().filter_map(|(key, tally)| Some((tally.as_ref()?, unsampled(fields, key)?))).min_by_key(|(_, wave)| wave.depth)?;
+    let frames = usize::try_from(tally.bytes()?).ok()? / (bytes_per_sample(wave.depth) * wave.channels);
+    if frames > wave.rate as usize * LONGEST_SECONDS {
+        return None;
+    }
+    let Json::Object(mut told) = wave.summary() else {
+        return None;
+    };
+    for (key, value) in &mut told {
+        if key == SECONDS {
+            *value = Json::Number(frames as f64 / wave.rate);
+        }
+    }
+    Some(Json::Object(told))
+}
+
+fn bytes_per_sample(depth: Depth) -> usize {
+    match depth {
+        Depth::Pcm16 => 2,
+        Depth::Pcm24 => 3,
+        Depth::Float32 => 4,
+    }
+}
+
+fn in_alphabet(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'/')
+}
+
+#[derive(Default)]
+struct Tally {
+    chars: u64,
+    padded: bool,
+    unread: bool,
+}
+
+impl Tally {
+    fn line(&mut self) {
+        self.padded = false;
+    }
+
+    fn read(&mut self, text: &[u8]) {
+        if self.padded || self.unread {
+            return;
+        }
+        if text.iter().all(|&byte| in_alphabet(byte)) {
+            self.chars += text.len() as u64;
+            return;
+        }
+        for &byte in text {
+            if byte == PAD {
+                self.padded = true;
+                return;
+            }
+            if byte.is_ascii_whitespace() {
+                continue;
+            }
+            if !in_alphabet(byte) {
+                self.unread = true;
+                return;
+            }
+            self.chars += 1;
+        }
+    }
+
+    fn bytes(&self) -> Option<u64> {
+        (!self.unread).then_some(self.chars * BITS_PER_CHAR / BITS_PER_BYTE)
     }
 }

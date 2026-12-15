@@ -52,47 +52,6 @@ pub fn bytes<'a>(lines: impl Iterator<Item = &'a str> + Clone) -> Option<Vec<u8>
 }
 
 #[derive(Default)]
-pub struct Tally {
-    chars: u64,
-    padded: bool,
-    unread: bool,
-}
-
-impl Tally {
-    pub fn line(&mut self) {
-        self.padded = false;
-    }
-
-    pub fn read(&mut self, text: &[u8]) {
-        if self.padded || self.unread {
-            return;
-        }
-        if text.iter().all(|&byte| DECODE[usize::from(byte)] != INVALID) {
-            self.chars += text.len() as u64;
-            return;
-        }
-        for &byte in text {
-            if byte == PAD {
-                self.padded = true;
-                return;
-            }
-            if byte.is_ascii_whitespace() {
-                continue;
-            }
-            if DECODE[usize::from(byte)] == INVALID {
-                self.unread = true;
-                return;
-            }
-            self.chars += 1;
-        }
-    }
-
-    pub fn bytes(&self) -> Option<u64> {
-        (!self.unread).then_some(self.chars * BITS_PER_CHAR as u64 / BITS_PER_BYTE as u64)
-    }
-}
-
-#[derive(Default)]
 struct Block {
     bits: u64,
     held: usize,

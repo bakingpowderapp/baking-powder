@@ -161,10 +161,6 @@ impl Depth {
         format!("{}Base64", self.name())
     }
 
-    pub fn keyed(key: &str) -> Option<Depth> {
-        Depth::ALL.into_iter().find(|depth| depth.key() == key)
-    }
-
     fn width(self) -> usize {
         match self {
             Depth::Pcm16 => 2,
@@ -324,32 +320,11 @@ impl Wave {
     }
 
     pub fn summary(&self) -> Json {
-        self.told(self.frames())
-    }
-
-    fn told(&self, frames: usize) -> Json {
         let mut fields = self.header();
-        fields.push((String::from("seconds"), Json::Number(frames as f64 / self.rate)));
+        fields.push((String::from("seconds"), Json::Number(self.frames() as f64 / self.rate)));
         fields.push((String::from("sampleFormat"), Json::from(self.depth.name())));
         self.sourced(&mut fields);
         Json::Object(fields)
-    }
-
-    pub fn outline(json: &Json, depth: Depth, bytes: u64) -> Option<Json> {
-        let (name, rate, channels) = Wave::heading(json)?;
-        let frames = usize::try_from(bytes).ok()? / (depth.width() * channels);
-        if frames > rate as usize * LONGEST_SECONDS {
-            return None;
-        }
-        let path = json.get("sourcePath").and_then(Json::as_str).map(String::from);
-        Some(Wave { rate, channels, depth, ..Wave::missing(name, path) }.told(frames))
-    }
-
-    fn heading(json: &Json) -> Option<(String, f64, usize)> {
-        let name = String::from(json.get("name").and_then(Json::as_str)?);
-        let rate = json.get("sampleRateHz").and_then(Json::as_f64).filter(|rate| (f64::from(RATE_LEAST)..=f64::from(RATE_MOST)).contains(rate))?;
-        let channels = json.get("channels").and_then(Json::as_i64).map_or(1, |channels| channels.clamp(1, 2) as usize);
-        Some((name, rate, channels))
     }
 
     pub fn to_json(&self) -> Json {
@@ -381,7 +356,9 @@ impl Wave {
     }
 
     pub fn from_json(json: &Json) -> Option<Wave> {
-        let (name, rate, channels) = Wave::heading(json)?;
+        let name = String::from(json.get("name").and_then(Json::as_str)?);
+        let rate = json.get("sampleRateHz").and_then(Json::as_f64).filter(|rate| (f64::from(RATE_LEAST)..=f64::from(RATE_MOST)).contains(rate))?;
+        let channels = json.get("channels").and_then(Json::as_i64).map_or(1, |channels| channels.clamp(1, 2) as usize);
         let (depth, lines) = Depth::ALL.iter().find_map(|&depth| Some((depth, json.get(&depth.key())?.as_array()?)))?;
         let bytes = base64::bytes(lines.iter().filter_map(Json::as_str))?;
         let stride = depth.width() * channels;

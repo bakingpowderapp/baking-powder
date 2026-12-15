@@ -329,9 +329,11 @@ fn fetched(shelves: &[Shelf], asked: &str) -> Result<Json, String> {
     file(asked, &path, metadata.len(), Look::WHOLE, &AtomicBool::new(false))
 }
 
+type Reading = Result<Rc<Json>, String>;
+
 pub(super) struct Fetched<'a> {
     shelves: &'a [Shelf],
-    known: RefCell<Vec<(String, Result<Rc<Json>, String>)>>,
+    known: RefCell<Vec<(String, Reading)>>,
 }
 
 impl<'a> Fetched<'a> {
@@ -339,7 +341,7 @@ impl<'a> Fetched<'a> {
         Fetched { shelves, known: RefCell::default() }
     }
 
-    pub(super) fn file(&self, asked: &str) -> Result<Rc<Json>, String> {
+    pub(super) fn file(&self, asked: &str) -> Reading {
         let asked = asked.trim();
         let known = self.known.borrow().iter().find(|(known, _)| known == asked).map(|(_, read)| read.clone());
         known.unwrap_or_else(|| {

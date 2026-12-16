@@ -328,7 +328,7 @@ impl Wave {
     }
 
     pub fn renamed(&self, name: &str) -> Wave {
-        Wave { name: String::from(name), path: self.path.clone(), rate: self.rate, channels: self.channels, depth: self.depth, samples: self.samples.clone(), fine: self.fine.clone(), coarse: self.coarse.clone(), written: OnceLock::new(), print: self.print.clone() }
+        Wave { name: String::from(name), path: self.path.clone(), rate: self.rate, channels: self.channels, depth: self.depth, samples: self.samples.clone(), fine: self.fine.clone(), coarse: self.coarse.clone(), written: OnceLock::new(), print: OnceLock::from(self.print()) }
     }
 
     pub fn sound(name: String, rate: f64, channels: usize, depth: Depth, samples: Vec<f32>) -> Wave {

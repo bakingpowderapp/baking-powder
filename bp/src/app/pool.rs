@@ -149,6 +149,7 @@ impl Pool {
 
     pub(super) fn keep(&mut self, wave: impl Into<Arc<Wave>>, origin: Option<&str>) {
         let wave = wave.into();
+        wave.print();
         if let Some(origin) = origin {
             self.origins.retain(|(name, _)| *name != wave.name);
             self.origins.push((wave.name.clone(), String::from(origin)));

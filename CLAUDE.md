@@ -6,7 +6,7 @@ A multi-platform DAW in Rust. Every rule here is 35 words at most.
 
 1. Writing and pushing code is the central focus: commit and push every time you finish, even untested. Unless the owner asks, no tests, proofs, renders, screenshots, health checks or notes.
 2. Before pushing, run only `cargo check`; push nothing that fails it, so parallel agents never inherit a broken tree.
-3. Spawn subagents for tasks instead of doing the work yourself, one agent per task, so each stays focused, works faster, and the overseer keeps its context for long conversations.
+3. Spawn subagents instead of doing the work yourself, one agent per task, on the latest Opus at xhigh effort, so each stays focused, works faster, and the overseer keeps its context for long conversations.
 4. Run the test suite only when the owner asks for changes or a suite fix. When asked for tests, write many that define the feature, run only those, and make every probe one of them.
 5. Don't edit this file unless the owner asks; flag ideas instead.
 6. This repo is public. Before committing, check the diff and message for anything sensitive: the owner's song names, personal names, emails, keys, home folder paths. If found, don't commit; flag it to the owner.

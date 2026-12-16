@@ -1,4 +1,5 @@
 use super::*;
+use crate::audio::Position;
 use crate::project::{LEAST_BPM, MOST_BPM};
 
 pub(super) const TEMPO_FINE_STEPS_PER_BPM: f64 = 100.0;
@@ -7,6 +8,46 @@ pub(super) const TEMPO_FINE_STEPS_PER_BPM: f64 = 100.0;
 pub(super) struct Latch {
     pub(super) chord: Chord,
     pub(super) tracks: Vec<usize>,
+}
+
+pub(super) struct Takes(Vec<(String, Take)>);
+
+fn hears(project: &Project, track: usize, source: usize) -> bool {
+    track == source || project.fed_by(track) & (1 << source) != 0
+}
+
+impl Takes {
+    fn opened(project: &Project, track: usize, at: Position, held: Vec<u8>) -> Takes {
+        let owner = &project.tracks[track];
+        Takes(if owner.generates() { vec![(owner.id.clone(), Take::new(at, held))] } else { Vec::new() })
+    }
+
+    fn of(&self, id: &str) -> Option<&Take> {
+        self.0.iter().find(|(owner, _)| owner == id).map(|(_, take)| take)
+    }
+
+    pub(super) fn strike(&mut self, project: &Project, track: usize, source: usize, at: Position, range: Option<(f64, f64)>, pitch: u8) {
+        let Some(owner) = project.tracks.get(track).filter(|owner| owner.generates() && hears(project, track, source)) else {
+            return;
+        };
+        let index = self.0.iter().position(|(id, _)| *id == owner.id).unwrap_or_else(|| {
+            self.0.push((owner.id.clone(), Take::new(at, std::iter::empty())));
+            self.0.len() - 1
+        });
+        self.0[index].1.note_on(at, range, pitch);
+    }
+
+    pub(super) fn lift(&mut self, project: &Project, source: usize, at: Position, range: Option<(f64, f64)>, pitch: u8) {
+        for (id, take) in &mut self.0 {
+            if project.track_by_id(id).is_some_and(|track| hears(project, track, source)) {
+                take.note_off(at, range, pitch);
+            }
+        }
+    }
+
+    fn settle(&mut self, project: &Project) {
+        self.0.retain(|(id, _)| project.track_by_id(id).is_some_and(|track| project.tracks[track].generates()));
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -33,7 +74,7 @@ impl App {
     }
 
     pub fn audio_stopped(&mut self) {
-        let taken = self.live.take.is_some();
+        let taken = self.live.takes.is_some();
         self.print_take();
         self.audio = None;
         self.live.sounding.clear();
@@ -127,8 +168,10 @@ impl App {
     pub(super) fn play(&mut self) {
         let from = beats(self.play_from);
         let range = self.loop_beats();
-        if let (Some((_, take)), Some(at)) = (self.live.take.as_mut(), self.audio.as_ref().map(Audio::position)) {
-            take.seek(at, range, from);
+        if let (Some(takes), Some(at)) = (self.live.takes.as_mut(), self.audio.as_ref().map(Audio::position)) {
+            for (_, take) in &mut takes.0 {
+                take.seek(at, range, from);
+            }
         }
         self.playing = true;
         self.playhead = from;
@@ -142,37 +185,35 @@ impl App {
     }
 
     pub(super) fn record(&mut self) {
-        if self.live.take.is_some() {
+        if self.live.takes.is_some() {
             self.print_take();
             return;
         }
         if !self.playing {
             self.play();
         }
-        if !self.project.tracks[self.selection.track].generates() {
-            return;
-        }
-        let mut held: Vec<u8> = self.live.keys.iter().map(|note| note.pitch).chain(self.live.sounding.iter().map(|(_, note)| *note)).collect();
+        let track = self.selection.track;
+        let mut held: Vec<u8> = self.live.keys.iter().map(|note| (note.track, note.pitch)).chain(self.live.sounding.iter().copied()).filter(|&(source, _)| hears(&self.project, track, source)).map(|(_, pitch)| pitch).collect();
         held.sort_unstable();
         held.dedup();
-        let track = self.project.tracks[self.selection.track].id.clone();
-        self.live.take = self.audio.as_ref().map(|audio| (track, Take::new(audio.position(), held)));
+        self.live.takes = self.audio.as_ref().map(|audio| Takes::opened(&self.project, track, audio.position(), held));
     }
 
     pub(super) fn take_track(&self) -> Option<usize> {
-        let (track, _) = self.live.take.as_ref()?;
-        self.project.track_by_id(track).filter(|&at| self.project.tracks[at].generates())
+        self.live.takes.as_ref()?;
+        Some(self.selection.track).filter(|&track| self.project.tracks[track].generates())
     }
 
     pub(super) fn take_preview(&self, track: usize) -> Option<Vec<Clip>> {
-        let (_, take) = self.live.take.as_ref().filter(|_| self.take_track() == Some(track))?;
+        let owner = self.project.tracks.get(track).filter(|owner| owner.generates())?;
+        let take = self.live.takes.as_ref()?.of(&owner.id)?;
         let audio = self.audio.as_ref()?;
-        Some(record::lay(&self.project.tracks[track].clips, &take.preview(audio.position(), self.loop_beats()), self.timeline.snap.beats()))
+        Some(record::lay(&owner.clips, &take.preview(audio.position(), self.loop_beats()), self.timeline.snap.beats()))
     }
 
     pub(super) fn settle_take(&mut self) {
-        if self.live.take.is_some() && self.take_track() != Some(self.selection.track) {
-            self.print_take();
+        if let Some(takes) = &mut self.live.takes {
+            takes.settle(&self.project);
         }
     }
 
@@ -184,17 +225,18 @@ impl App {
     }
 
     pub(super) fn print_take(&mut self) {
-        let track = self.take_track();
-        let (Some((_, take)), Some(audio)) = (self.live.take.take(), self.audio.as_ref()) else {
+        let (Some(takes), Some(at)) = (self.live.takes.take(), self.audio.as_ref().map(Audio::position)) else {
             return;
         };
-        let notes = take.close(audio.position(), self.loop_beats());
-        let Some(track) = track.filter(|_| !notes.is_empty()) else {
-            return;
-        };
-        let grid = self.timeline.snap.beats();
-        let track = &mut self.project.tracks[track];
-        track.clips = record::lay(&track.clips, &notes, grid);
+        let (range, grid) = (self.loop_beats(), self.timeline.snap.beats());
+        for (id, take) in takes.0 {
+            let notes = take.close(at, range);
+            let Some(track) = self.project.track_by_id(&id).filter(|&track| self.project.tracks[track].generates() && !notes.is_empty()) else {
+                continue;
+            };
+            let track = &mut self.project.tracks[track];
+            track.clips = record::lay(&track.clips, &notes, grid);
+        }
     }
 
     pub(super) fn loop_beats(&self) -> Option<(f64, f64)> {
@@ -331,19 +373,14 @@ impl App {
         let wanted: Vec<(usize, u8)> = tracks.iter().flat_map(|track| notes.iter().map(|note| (*track, *note))).collect();
         for (track, note) in self.live.sounding.iter().filter(|sounding| !wanted.contains(sounding)) {
             audio.note_off(*track, *note);
+            if let Some(takes) = &mut self.live.takes {
+                takes.lift(&self.project, *track, at, range, *note);
+            }
         }
         for (track, note) in wanted.iter().filter(|wanted| !self.live.sounding.contains(wanted)) {
             audio.note_on(*track, *note, VELOCITY);
-        }
-        if let Some((_, take)) = &mut self.live.take {
-            let mut held: Vec<u8> = self.live.sounding.iter().map(|(_, note)| *note).collect();
-            held.sort_unstable();
-            held.dedup();
-            for note in held.iter().filter(|note| !notes.contains(note)) {
-                take.note_off(at, range, *note);
-            }
-            for note in notes.iter().filter(|note| !held.contains(note)) {
-                take.note_on(at, range, *note);
+            if let Some(takes) = &mut self.live.takes {
+                takes.strike(&self.project, self.selection.track, *track, at, range, *note);
             }
         }
         self.live.sounding = wanted;

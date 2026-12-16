@@ -109,7 +109,7 @@ const fn mark(button: Button, on: fn(&App) -> bool, wears: fn(&App) -> Wears) ->
 pub(super) const HEADER: [Head; 23] = [
     mark(Button::Play, |app| app.playing, |_| Wears::Mark(Mark::Play)),
     mark(Button::Stop, |_| false, |_| Wears::Mark(Mark::Stop)),
-    mark(Button::Record, |app| app.live.take.is_some(), |_| Wears::Mark(Mark::Record)),
+    mark(Button::Record, |app| app.live.takes.is_some(), |_| Wears::Mark(Mark::Record)),
     mark(Button::Metronome, |app| app.project.metronome, |_| Wears::Mark(Mark::Metronome)),
     mark(Button::Keyboard, |app| app.live.keyboard, |_| Wears::Mark(Mark::Keyboard)),
     head(Hover::Clock, "00:00", "0:00", |_| false, |app| Wears::Readout(app.clock())),

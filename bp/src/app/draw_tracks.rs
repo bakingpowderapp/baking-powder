@@ -286,7 +286,7 @@ impl App {
 
     fn shows_empty(&self, track: usize) -> bool {
         let state = &self.project.tracks[track];
-        let taking = self.take_track() == Some(track);
+        let taking = self.take_track() == Some(track) || self.take_preview(track).is_some_and(|clips| !clips.is_empty());
         !state.group && state.clips.is_empty() && !taking
     }
 

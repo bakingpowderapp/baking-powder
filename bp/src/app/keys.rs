@@ -1,6 +1,6 @@
 use super::*;
 use super::files::FileAction;
-use super::transport::{Latch, TempoDrag};
+use super::transport::{Latch, Takes, TempoDrag};
 
 const NAME_CHARS: usize = font::glyphs_in(TILE - 2 * BORDER - HEADER_PAD, TEXT_SCALE);
 const COMMAND_KEYS: [char; 15] = ['a', 'c', 'd', 'f', 'g', 'i', 'j', 's', 'u', 'v', 'z', '-', '=', '+', '0'];
@@ -13,14 +13,14 @@ remembered!(Live {
     state latched: Option<Latch> = None;
     state restrike: bool = false;
     state sounding: Vec<(usize, u8)> = Vec::new();
-    state take: Option<(String, Take)> = None;
+    state takes: Option<Takes> = None;
 });
 
 impl Live {
     pub(super) fn install(&mut self) {
         self.sounding.clear();
         self.keys.clear();
-        self.take = None;
+        self.takes = None;
     }
 }
 
@@ -267,11 +267,12 @@ impl App {
         self.release_keys(|note| note.pitch == pitch);
         let range = self.loop_beats();
         if let Some(audio) = &self.audio {
+            let at = audio.position();
             for track in &tracks {
                 audio.note_on(*track, pitch, VELOCITY);
-            }
-            if let Some((_, take)) = &mut self.live.take {
-                take.note_on(audio.position(), range, pitch);
+                if let Some(takes) = &mut self.live.takes {
+                    takes.strike(&self.project, self.selection.track, *track, at, range, pitch);
+                }
             }
         }
         for track in tracks {
@@ -330,7 +331,7 @@ impl App {
         let range = self.loop_beats();
         let audio = self.audio.as_ref();
         let at = audio.map(Audio::position);
-        let take = &mut self.live.take;
+        let (takes, project) = (&mut self.live.takes, &self.project);
         self.live.keys.retain(|note| {
             if !chosen(note) {
                 return true;
@@ -338,8 +339,8 @@ impl App {
             if let Some(audio) = audio {
                 audio.note_off(note.track, note.pitch);
             }
-            if let (Some((_, take)), Some(at)) = (take.as_mut(), at) {
-                take.note_off(at, range, note.pitch);
+            if let (Some(takes), Some(at)) = (takes.as_mut(), at) {
+                takes.lift(project, note.track, at, range, note.pitch);
             }
             false
         });

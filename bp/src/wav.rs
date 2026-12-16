@@ -1,4 +1,5 @@
 use crate::base64;
+use sdk::hash::fnv1a;
 use sdk::json::Json;
 use std::sync::{Arc, LazyLock, OnceLock};
 
@@ -237,6 +238,34 @@ pub struct Wave {
     pub fine: Vec<u8>,
     pub coarse: Vec<u8>,
     written: OnceLock<(usize, Arc<str>)>,
+    print: OnceLock<Print>,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Print {
+    frames: usize,
+    rate: f64,
+    channels: usize,
+    hash: u64,
+}
+
+impl Print {
+    pub fn read(json: &Json) -> Option<Print> {
+        let frames = usize::try_from(json.get("frames")?.as_i64()?).ok()?;
+        let rate = json.get("sampleRateHz")?.as_f64()?;
+        let channels = usize::try_from(json.get("channels")?.as_i64()?).ok()?;
+        let hash = u64::from_str_radix(json.get("hash")?.as_str()?, 16).ok()?;
+        Some(Print { frames, rate, channels, hash })
+    }
+
+    pub fn spell(&self, fields: &mut Vec<(String, Json)>) {
+        let spelled = [("frames", Json::Number(self.frames as f64)), ("sampleRateHz", Json::Number(self.rate)), ("channels", Json::Number(self.channels as f64)), ("hash", Json::String(format!("{:016x}", self.hash)))];
+        for (key, value) in spelled {
+            if !fields.iter().any(|(known, _)| known == key) {
+                fields.push((String::from(key), value));
+            }
+        }
+    }
 }
 
 type Decode = fn(&[u8]) -> f32;
@@ -295,18 +324,26 @@ pub fn quantized(sample: f32) -> i16 {
 
 impl Wave {
     pub fn missing(name: String, path: Option<String>) -> Wave {
-        Wave { name, path, rate: f64::from(SAMPLE_RATE), channels: 1, depth: Depth::Pcm16, samples: Vec::new(), fine: Vec::new(), coarse: Vec::new(), written: OnceLock::new() }
+        Wave { name, path, rate: f64::from(SAMPLE_RATE), channels: 1, depth: Depth::Pcm16, samples: Vec::new(), fine: Vec::new(), coarse: Vec::new(), written: OnceLock::new(), print: OnceLock::new() }
     }
 
     pub fn renamed(&self, name: &str) -> Wave {
-        Wave { name: String::from(name), path: self.path.clone(), rate: self.rate, channels: self.channels, depth: self.depth, samples: self.samples.clone(), fine: self.fine.clone(), coarse: self.coarse.clone(), written: OnceLock::new() }
+        Wave { name: String::from(name), path: self.path.clone(), rate: self.rate, channels: self.channels, depth: self.depth, samples: self.samples.clone(), fine: self.fine.clone(), coarse: self.coarse.clone(), written: OnceLock::new(), print: self.print.clone() }
     }
 
     pub fn sound(name: String, rate: f64, channels: usize, depth: Depth, samples: Vec<f32>) -> Wave {
         let fine: Vec<u8> = samples.chunks(FINE * channels).map(loudest).collect();
         let coarse = fine.chunks(COARSE / FINE).map(|run| run.iter().copied().max().unwrap_or(0)).collect();
         LazyLock::force(&KERNEL);
-        Wave { name, path: None, rate, channels, depth, samples, fine, coarse, written: OnceLock::new() }
+        Wave { name, path: None, rate, channels, depth, samples, fine, coarse, written: OnceLock::new(), print: OnceLock::new() }
+    }
+
+    pub fn print(&self) -> Print {
+        *self.print.get_or_init(|| Print { frames: self.frames(), rate: self.rate, channels: self.channels, hash: fnv1a(self.samples.iter().flat_map(|sample| sample.to_bits().to_le_bytes())) })
+    }
+
+    pub fn holds(&self, print: Print) -> bool {
+        self.frames() == print.frames && self.rate == print.rate && self.channels == print.channels && self.print() == print
     }
 
     fn header(&self) -> Vec<(String, Json)> {
@@ -319,11 +356,21 @@ impl Wave {
         }
     }
 
-    pub fn summary(&self) -> Json {
+    fn summed(&self) -> Vec<(String, Json)> {
         let mut fields = self.header();
         fields.push((String::from("seconds"), Json::Number(self.frames() as f64 / self.rate)));
         fields.push((String::from("sampleFormat"), Json::from(self.depth.name())));
         self.sourced(&mut fields);
+        fields
+    }
+
+    pub fn summary(&self) -> Json {
+        Json::Object(self.summed())
+    }
+
+    pub fn outline(&self) -> Json {
+        let mut fields = self.summed();
+        self.print().spell(&mut fields);
         Json::Object(fields)
     }
 
@@ -419,6 +466,32 @@ impl Wave {
             file.append(&frame[..1], &frame[self.channels - 1..]);
         }
         file.finish()
+    }
+
+    pub fn lossless_wav(&self) -> Vec<u8> {
+        let width = self.depth.width();
+        let tag = if self.depth == Depth::Float32 { FORMAT_FLOAT } else { FORMAT_PCM };
+        let rate = self.rate.round() as u32;
+        let block = width * self.channels;
+        let data = self.samples.len() * width;
+        let mut bytes = Vec::with_capacity(PLAIN_HEADER_BYTES + data);
+        bytes.extend_from_slice(b"RIFF");
+        bytes.extend_from_slice(&((PLAIN_HEADER_BYTES - 8 + data) as u32).to_le_bytes());
+        bytes.extend_from_slice(b"WAVE");
+        bytes.extend_from_slice(b"fmt ");
+        bytes.extend_from_slice(&PLAIN_FORMAT_BYTES.to_le_bytes());
+        bytes.extend_from_slice(&tag.to_le_bytes());
+        bytes.extend_from_slice(&(self.channels as u16).to_le_bytes());
+        bytes.extend_from_slice(&rate.to_le_bytes());
+        bytes.extend_from_slice(&(rate * block as u32).to_le_bytes());
+        bytes.extend_from_slice(&(block as u16).to_le_bytes());
+        bytes.extend_from_slice(&((width * 8) as u16).to_le_bytes());
+        bytes.extend_from_slice(b"data");
+        bytes.extend_from_slice(&(data as u32).to_le_bytes());
+        for &sample in &self.samples {
+            self.depth.put(sample, &mut bytes);
+        }
+        bytes
     }
 
     pub fn reversed(self) -> Wave {

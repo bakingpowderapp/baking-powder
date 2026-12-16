@@ -1,5 +1,6 @@
 use super::*;
 use crate::project::warp::{self, ENVELOPE_MAX, Warped};
+use crate::wav::Print;
 
 pub(super) const NO_NOTES: &str = "NO NOTES";
 const ENTRY_DEPTH: usize = 2;
@@ -15,6 +16,7 @@ pub(super) struct Pool {
     peeking: Vec<String>,
     pub(super) origins: Vec<(String, String)>,
     pub(super) sources: Vec<(String, String)>,
+    pub(super) prints: Vec<(String, Print)>,
     tried: Vec<(String, String)>,
     pub(super) unread: Vec<String>,
     sought: Vec<Sought>,
@@ -34,13 +36,13 @@ pub(super) struct Lost {
 
 enum Scan {
     Awaited,
-    Empty,
-    Holds(String),
+    Holds(Vec<String>),
 }
 
 struct Sought {
     name: String,
     roots: Vec<(String, Scan)>,
+    reading: Option<String>,
     lost: Lost,
 }
 
@@ -98,7 +100,7 @@ pub(super) fn refused(refusal: Refusal) -> &'static str {
 
 impl Pool {
     pub(super) fn new() -> Pool {
-        Pool { waves: Vec::new(), pending: Vec::new(), scores: Vec::new(), peeks: Vec::new(), peeking: Vec::new(), origins: Vec::new(), sources: Vec::new(), tried: Vec::new(), unread: Vec::new(), sought: Vec::new(), audition: None, previewed: None, kept: 0, made: Vec::new(), stowing: Vec::new(), unstowed: Vec::new() }
+        Pool { waves: Vec::new(), pending: Vec::new(), scores: Vec::new(), peeks: Vec::new(), peeking: Vec::new(), origins: Vec::new(), sources: Vec::new(), prints: Vec::new(), tried: Vec::new(), unread: Vec::new(), sought: Vec::new(), audition: None, previewed: None, kept: 0, made: Vec::new(), stowing: Vec::new(), unstowed: Vec::new() }
     }
 
     pub(super) fn wave(&self, name: &str) -> Option<&Arc<Wave>> {
@@ -106,23 +108,43 @@ impl Pool {
     }
 
     pub(super) fn wave_at(&self, path: &str) -> Option<&Arc<Wave>> {
-        self.waves.iter().find(|wave| wave.path.as_deref() == Some(path))
+        let at = |wave: &&Arc<Wave>| wave.path.as_deref() == Some(path);
+        self.waves.iter().filter(|wave| wave.frames() > 0).find(at).or_else(|| self.waves.iter().find(at))
     }
 
     pub(super) fn wave_of(&self, clip: &Clip) -> Option<Arc<Wave>> {
         clip.file.as_ref().and_then(|file| self.wave(&file.name)).cloned()
     }
 
+    pub(super) fn print(&self, name: &str) -> Option<Print> {
+        match self.wave(name).filter(|wave| wave.frames() > 0) {
+            Some(wave) => Some(wave.print()),
+            None => self.prints.iter().find(|(known, _)| known == name).map(|(_, print)| *print),
+        }
+    }
+
+    pub(super) fn named_prints(&self, names: &[String]) -> Vec<(String, Print)> {
+        names.iter().filter_map(|name| Some((name.clone(), self.print(name)?))).collect()
+    }
+
+    fn recognises(&self, name: &str, wave: &Wave) -> bool {
+        self.print(name).is_none_or(|print| wave.holds(print))
+    }
+
+    fn lost_as(&self, name: &str, wave: &Wave) -> bool {
+        self.wave(name).is_none_or(|kept| kept.frames() == 0) && self.print(name).is_some_and(|print| wave.holds(print))
+    }
+
     pub(super) fn fresh_name(&self, stem: &str) -> String {
-        numbered(stem, |name| self.wave(name).is_some())
+        numbered(stem, |name| self.knows(name))
     }
 
     pub(super) fn knows(&self, name: &str) -> bool {
-        self.wave(name).is_some() || self.origins.iter().chain(&self.sources).any(|(known, _)| known == name)
+        self.wave(name).is_some() || self.origins.iter().chain(&self.sources).any(|(known, _)| known == name) || self.prints.iter().any(|(known, _)| known == name) || self.sought.iter().any(|sought| sought.name == name)
     }
 
-    fn claimable_name(&self, stem: &str) -> String {
-        if self.wave(stem).is_some_and(|wave| wave.frames() == 0) { String::from(stem) } else { self.fresh_name(stem) }
+    fn claimable_name(&self, stem: &str, wave: &Wave) -> String {
+        if self.lost_as(stem, wave) { String::from(stem) } else { self.fresh_name(stem) }
     }
 
     pub(super) fn keep(&mut self, wave: impl Into<Arc<Wave>>, origin: Option<&str>) {
@@ -156,6 +178,7 @@ impl Pool {
         self.waves.retain(|wave| wave.name != name);
         self.origins.retain(|(known, _)| known != name);
         self.sources.retain(|(known, _)| known != name);
+        self.prints.retain(|(known, _)| known != name);
     }
 
     pub(super) fn renumber(&mut self, place: impl Fn(&mut usize) -> bool) {
@@ -168,43 +191,89 @@ impl Pool {
         }
     }
 
-    fn seek(&mut self, name: &str, lost: Lost, roots: Vec<String>, scanning: impl Fn(&str) -> bool) -> Result<Vec<String>, Lost> {
+    fn seek(&mut self, name: &str, failed: Option<&str>, lost: Lost, roots: Vec<String>, scanning: impl Fn(&str) -> bool) -> Result<Vec<String>, Lost> {
         if roots.is_empty() {
             return Err(lost);
         }
         if let Some(sought) = self.sought.iter_mut().find(|sought| sought.name == name) {
             sought.lost = lost;
+            sought.reading.take_if(|reading| failed == Some(reading.as_str()));
             return Ok(Vec::new());
         }
         let awaited = |root: &String| self.sought.iter().flat_map(|sought| &sought.roots).any(|(kept, scan)| kept == root && matches!(scan, Scan::Awaited));
         let asking = roots.iter().filter(|root| !scanning(root) && !awaited(root)).cloned().collect();
-        self.sought.push(Sought { name: String::from(name), roots: roots.into_iter().map(|root| (root, Scan::Awaited)).collect(), lost });
+        self.sought.push(Sought { name: String::from(name), roots: roots.into_iter().map(|root| (root, Scan::Awaited)).collect(), reading: None, lost });
         Ok(asking)
     }
 
-    fn sought(&mut self, root: &str, found: &[Found]) -> Vec<(Sought, Option<String>)> {
-        let mut done = Vec::new();
-        for mut sought in std::mem::take(&mut self.sought) {
+    fn sought(&mut self, root: &str, found: &[Found]) {
+        for sought in &mut self.sought {
             let wanted = format!("{}.wav", sought.name).to_lowercase();
             if let Some((_, scan)) = sought.roots.iter_mut().find(|(kept, scan)| kept == root && matches!(scan, Scan::Awaited)) {
-                let hit = found.iter().find(|found| matches!(found.item, browser::Item::Wave(_)) && found.name.to_lowercase() == wanted && !self.tried.iter().any(|(known, tried)| *known == sought.name && *tried == found.path));
-                *scan = hit.map_or(Scan::Empty, |found| Scan::Holds(found.path.clone()));
-            }
-            let first = sought.roots.iter().rev().map(|(_, scan)| scan).find(|scan| !matches!(scan, Scan::Empty));
-            match first {
-                Some(Scan::Awaited) => self.sought.push(sought),
-                Some(Scan::Holds(path)) => {
-                    let path = path.clone();
-                    done.push((sought, Some(path)));
-                }
-                Some(Scan::Empty) | None => done.push((sought, None)),
+                let hits = found.iter().filter(|found| matches!(found.item, browser::Item::Wave(_)) && found.name.to_lowercase() == wanted);
+                *scan = Scan::Holds(hits.map(|found| found.path.clone()).collect());
             }
         }
-        done
     }
 
-    fn name_for(&self, path: &str) -> String {
-        self.wave_at(path).map_or_else(|| self.claimable_name(&stem_of(path)), |wave| wave.name.clone())
+    fn pursued(&mut self) -> Vec<(String, Result<String, Lost>)> {
+        let mut next = Vec::new();
+        for mut sought in std::mem::take(&mut self.sought) {
+            if self.wave(&sought.name).is_some_and(|wave| wave.frames() > 0) {
+                continue;
+            }
+            if sought.reading.is_some() {
+                self.sought.push(sought);
+                continue;
+            }
+            let tried = |path: &String| self.tried.iter().any(|(known, tried)| *known == sought.name && tried == path);
+            let mut waits = false;
+            let mut pick = None;
+            for (_, scan) in sought.roots.iter_mut().rev() {
+                match scan {
+                    Scan::Awaited => {
+                        waits = true;
+                        break;
+                    }
+                    Scan::Holds(paths) => {
+                        paths.retain(|path| !tried(path));
+                        if !paths.is_empty() {
+                            pick = Some(paths.remove(0));
+                            break;
+                        }
+                    }
+                }
+            }
+            match pick {
+                Some(path) => {
+                    next.push((sought.name.clone(), Ok(path.clone())));
+                    sought.reading = Some(path);
+                    self.sought.push(sought);
+                }
+                None if waits => self.sought.push(sought),
+                None => next.push((sought.name, Err(sought.lost))),
+            }
+        }
+        next
+    }
+
+    fn wanting(&self, path: &str) -> Vec<String> {
+        let from_origins = self.origins.iter().filter(|(_, from)| from == path).map(|(name, _)| name);
+        let from_search = self.sought.iter().filter(|sought| sought.reading.as_deref() == Some(path)).map(|sought| &sought.name);
+        let mut wanted: Vec<String> = Vec::new();
+        for name in from_origins.chain(from_search) {
+            if self.wave(name).is_none() && !wanted.contains(name) {
+                wanted.push(name.clone());
+            }
+        }
+        wanted
+    }
+
+    fn name_for(&self, path: &str, wave: &Wave) -> String {
+        match self.wave_at(path) {
+            Some(kept) if kept.frames() > 0 || self.print(&kept.name).is_none_or(|print| wave.holds(print)) => kept.name.clone(),
+            _ => self.claimable_name(&stem_of(path), wave),
+        }
     }
 
     fn absorb(&mut self, wave: Wave, path: &str) {
@@ -219,7 +288,7 @@ impl Pool {
     }
 
     pub(super) fn keep_file(&mut self, mut wave: Wave, path: &str) -> Json {
-        wave.name = self.name_for(path);
+        wave.name = self.name_for(path, &wave);
         let summary = self.wave(&wave.name).filter(|kept| kept.frames() > 0).map_or_else(|| wave.summary(), |kept| kept.summary());
         self.previewed.take_if(|previewed| *previewed == wave.name);
         self.absorb(wave, path);
@@ -231,7 +300,7 @@ impl Pool {
     }
 
     pub(super) fn keep_upload(&mut self, mut wave: Wave, file: &str) -> Json {
-        wave.name = self.claimable_name(&stem_of(file));
+        wave.name = self.claimable_name(&stem_of(file), &wave);
         let summary = wave.summary();
         self.previewed.take_if(|previewed| *previewed == wave.name);
         self.keep(wave, None);
@@ -246,12 +315,27 @@ impl Pool {
     }
 
     fn link(&self, name: &str) -> Option<Json> {
-        let (_, path) = self.sources.iter().find(|(known, _)| known == name)?;
-        Some(Json::Object(vec![(String::from("name"), Json::String(String::from(name))), (String::from("sourcePath"), Json::String(path.clone()))]))
+        let source = self.sources.iter().find(|(known, _)| known == name).map(|(_, path)| path);
+        let print = self.print(name);
+        if source.is_none() && print.is_none() {
+            return None;
+        }
+        let mut fields = vec![(String::from("name"), Json::String(String::from(name)))];
+        if let Some(path) = source {
+            fields.push((String::from("sourcePath"), Json::String(path.clone())));
+        }
+        if let Some(print) = print {
+            print.spell(&mut fields);
+        }
+        Some(Json::Object(fields))
     }
 
     pub(super) fn waves_summary(&self, names: &[String]) -> Vec<Json> {
         names.iter().filter_map(|name| self.wave(name)).filter(|wave| wave.frames() > 0).map(|wave| wave.summary()).collect()
+    }
+
+    pub(super) fn waves_outline(&self, names: &[String]) -> Vec<Json> {
+        names.iter().filter_map(|name| self.wave(name)).filter(|wave| wave.frames() > 0).map(|wave| wave.outline()).collect()
     }
 
     pub(super) fn peeked(&self, path: &str) -> Option<Peek> {
@@ -309,8 +393,12 @@ impl App {
         }
         match self.pool.sources.iter().find(|(known, _)| known == name).map(|(_, path)| path.clone()).filter(|path| !self.pool.tried.iter().any(|(known, tried)| known == name && tried == path)) {
             Some(path) => self.recover_from(name, path),
-            None => match self.pool.seek(name, lost, self.browser.folders(), |root| self.browser.scanning(root)) {
-                Ok(roots) => self.requests.extend(roots.into_iter().map(|path| Request::Scan { path })),
+            None if self.pool.print(name).is_none() => self.lose(String::from(name), lost),
+            None => match self.pool.seek(name, failed, lost, self.browser.folders(), |root| self.browser.scanning(root)) {
+                Ok(roots) => {
+                    self.requests.extend(roots.into_iter().map(|path| Request::Scan { path }));
+                    self.pursue();
+                }
                 Err(lost) => self.lose(String::from(name), lost),
             },
         }
@@ -333,18 +421,27 @@ impl App {
     }
 
     pub(super) fn sought(&mut self, root: &str, found: &[Found]) {
-        let done = self.pool.sought(root, found);
-        let missed = done.iter().any(|(_, hit)| hit.is_none());
-        for (Sought { name, lost, .. }, hit) in done {
-            match hit {
-                _ if self.pool.wave(&name).is_some_and(|wave| wave.frames() > 0) => {}
-                Some(path) => self.recover_from(&name, path),
-                None => self.lose(name, lost),
-            }
-        }
-        if missed {
+        self.pool.sought(root, found);
+        if self.pursue() {
             self.sync_audio();
         }
+    }
+
+    fn pursue(&mut self) -> bool {
+        let mut missed = false;
+        for (name, next) in self.pool.pursued() {
+            match next {
+                Ok(path) => {
+                    self.pool.tried.push((name, path.clone()));
+                    self.requests.push(Request::Read { path });
+                }
+                Err(lost) => {
+                    self.lose(name, lost);
+                    missed = true;
+                }
+            }
+        }
+        missed
     }
 
     pub(super) fn reread(&mut self) {
@@ -383,7 +480,7 @@ impl App {
         let Some(wave) = held.filter(|wave| wave.frames() > 0 && wave.path.is_none()) else {
             return;
         };
-        let bytes = wave.wav();
+        let bytes = wave.lossless_wav();
         self.pool.stowing.push((file.clone(), name, song));
         self.requests.push(Request::Stow { file, bytes });
     }
@@ -425,7 +522,11 @@ impl App {
             let lost = Lost { shown: String::from(name), path: None, forget: true };
             match wave {
                 Some(wave) => self.pool.keep(self.disk.shared(wave), Some(origin)),
-                None if !encoded => self.recover(name, None, lost),
+                None if !encoded => {
+                    self.pool.prints.retain(|(known, _)| known != name);
+                    self.pool.prints.extend(Print::read(entry).map(|print| (String::from(name), print)));
+                    self.recover(name, None, lost);
+                }
                 None => self.lose(String::from(name), lost),
             }
         }
@@ -505,58 +606,36 @@ impl App {
         if rehearsing {
             return;
         }
-        let wanted: Vec<String> = self.pool.origins.iter().filter(|(name, from)| *from == path && self.pool.wave(name).is_none()).map(|(name, _)| name.clone()).collect();
+        let wanted = self.pool.wanting(&path);
         let origin = self.pool.origins.iter().any(|(_, from)| *from == path);
         let landing = self.pool.pending.iter().any(|(pending, _)| *pending == path);
         let auditioning = awaited == Some(browser::Kind::Wave);
-        if !landing && !auditioning && (!origin || (peeked && wanted.is_empty())) {
+        let importing = landing || auditioning;
+        if !importing && wanted.is_empty() && (!origin || peeked) {
             return;
         }
-        let previewing = auditioning && !landing && !origin && self.pool.wave_at(&path).is_none();
+        let previewing = auditioning && !landing && !origin && wanted.is_empty() && self.pool.wave_at(&path).is_none();
         match bytes {
-            Some(bytes) if landing || auditioning || bytes.starts_with(b"RIFF") => {
-                let name = wanted.into_iter().next().unwrap_or_else(|| self.pool.name_for(&path));
-                match Wave::parse(name.clone(), path.clone(), &bytes) {
-                    Ok(wave) => {
-                        self.pool.absorb(wave, &path);
-                        if previewing {
-                            self.keep_one_preview(name);
-                        }
-                    }
-                    Err(refusal) => {
-                        self.notice = Some(Notice { band: AUDIO, name: stem_of(&path), reason: refused(refusal) });
-                        if self.pool.wave(&name).is_some_and(|wave| wave.frames() > 0) {
-                            self.pool.pending.retain(|(pending, _)| *pending != path);
-                        } else {
-                            self.pool.keep(Wave::missing(name, Some(path.clone())), None);
-                        }
-                    }
-                }
-            }
+            Some(bytes) if importing || bytes.starts_with(b"RIFF") => match Wave::parse(String::new(), path.clone(), &bytes) {
+                Ok(wave) => self.take_wave(wave, &path, wanted, importing, previewing),
+                Err(refusal) => self.unread_wave(&path, wanted, importing, refused(refusal)),
+            },
             Some(bytes) => {
                 let pool = std::str::from_utf8(&bytes).ok().and_then(json::parse);
                 let entries = pool.as_ref().and_then(|json| json.get("waves")).and_then(Json::as_array).unwrap_or(&[]);
                 for name in wanted {
-                    match entries.iter().find(|entry| entry.get("name").and_then(Json::as_str) == Some(name.as_str())).and_then(Wave::from_json) {
+                    match entries.iter().find(|entry| entry.get("name").and_then(Json::as_str) == Some(name.as_str())).and_then(Wave::from_json).filter(|wave| self.pool.recognises(&name, wave)) {
                         Some(wave) => self.pool.keep(wave, Some(&path)),
                         None => self.recover(&name, Some(&path), Lost { shown: name.clone(), path: None, forget: false }),
                     }
                 }
             }
             None if previewing => self.notice = Some(Notice { band: AUDIO, name: stem_of(&path), reason: UNREADABLE }),
-            None => {
-                let mut names = wanted;
-                if names.is_empty() {
-                    names.push(self.pool.claimable_name(&stem_of(&path)));
-                }
-                for name in names {
-                    self.recover(&name, Some(&path), Lost { shown: stem_of(&path), path: Some(path.clone()), forget: false });
-                }
-            }
+            None => self.unread_wave(&path, wanted, importing, UNREADABLE),
         }
-        if let Some(name) = self.pool.wave_at(&path).map(|wave| wave.name.clone()) {
-            let landings: Vec<Landing> = self.pool.pending.iter().filter(|(pending, _)| *pending == path).map(|(_, landing)| *landing).collect();
-            self.pool.pending.retain(|(pending, _)| *pending != path);
+        let landings: Vec<Landing> = self.pool.pending.iter().filter(|(pending, _)| *pending == path).map(|(_, landing)| *landing).collect();
+        self.pool.pending.retain(|(pending, _)| *pending != path);
+        if let Some(name) = self.pool.wave_at(&path).filter(|wave| wave.frames() > 0).map(|wave| wave.name.clone()) {
             for landing in landings {
                 self.land(landing, &name);
             }
@@ -565,6 +644,38 @@ impl App {
             self.start_audition();
         }
         self.sync_audio();
+    }
+
+    fn take_wave(&mut self, mut wave: Wave, path: &str, wanted: Vec<String>, importing: bool, previewing: bool) {
+        let (taken, refused): (Vec<String>, Vec<String>) = wanted.into_iter().partition(|name| self.pool.recognises(name, &wave));
+        for name in refused {
+            self.recover(&name, Some(path), Lost { shown: name.clone(), path: None, forget: false });
+        }
+        let name = match taken.split_first() {
+            Some((first, rest)) => {
+                for other in rest {
+                    self.pool.absorb(wave.renamed(other), path);
+                }
+                first.clone()
+            }
+            None if importing => self.pool.name_for(path, &wave),
+            None => return,
+        };
+        wave.name.clone_from(&name);
+        self.pool.absorb(wave, path);
+        if previewing {
+            self.keep_one_preview(name);
+        }
+    }
+
+    fn unread_wave(&mut self, path: &str, wanted: Vec<String>, importing: bool, reason: &'static str) {
+        if importing {
+            self.notice = Some(Notice { band: AUDIO, name: stem_of(path), reason });
+            self.pool.pending.retain(|(pending, _)| pending != path);
+        }
+        for name in wanted {
+            self.recover(&name, Some(path), Lost { shown: stem_of(path), path: Some(String::from(path)), forget: false });
+        }
     }
 
     fn keep_one_preview(&mut self, name: String) {

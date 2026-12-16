@@ -13,6 +13,7 @@ pub mod flatten;
 pub use sdk::font;
 pub use fx;
 pub mod grid;
+pub use sdk::hash;
 pub(crate) mod history;
 pub mod inflate;
 pub use sdk::json;

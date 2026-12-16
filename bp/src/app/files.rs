@@ -1,6 +1,7 @@
 use super::*;
 use super::settings::EDITS;
 use crate::factory;
+use crate::wav::Print;
 use crate::project::{Return, TRACKS};
 use crate::wav;
 
@@ -86,7 +87,7 @@ pub(super) const EXPORT_ITEMS: [(Export, &str); 4] = [
 ];
 
 const VERSIONS_MANUAL: &str = "a save file's snapshots of the document, each with savedAt; an export may drop them";
-const WAVES_MANUAL: &str = "wave pool: name, sampleRateHz, channels, sourcePath, and the samples, little-endian and interleaved, at their source's depth: pcm16Base64 for 8- or 16-bit, pcm24Base64 for 24, float32Base64 for float or 32-bit. Unloaded waves keep name/sourcePath; reads and audio-free exports give seconds and sampleFormat, pcm16, pcm24 or float32, in place of samples. Missing samples load from sourcePath or a matching WAV in browser folders; resaving embeds them.";
+const WAVES_MANUAL: &str = "wave pool: name, sampleRateHz, channels, sourcePath, and the samples, little-endian and interleaved, at their source's depth: pcm16Base64 for 8- or 16-bit, pcm24Base64 for 24, float32Base64 for float or 32-bit. Unloaded waves keep name/sourcePath; reads and audio-free exports give seconds and sampleFormat, pcm16, pcm24 or float32, in place of samples. Audio-free exports, and unloaded waves the app once held, add frames and hash, the FNV-1a 64 of the samples' f32 bits, little-endian, in 16 hex digits. Missing samples load from sourcePath, or from a WAV named for the wave in browser folders, searched only when frames and hash are given; either is taken only if it holds the same frames, sampleRateHz, channels and hash where given; resaving embeds them.";
 const FOLDERS_MANUAL: &str = "read only: absolute paths of the browser's folders, in order; left out for none; library with add true asks the user to add one";
 const FOLDER_PROMPT_MANUAL: &str = "read only: the app's folder prompts, asked by library with add true or the user's own add, oldest first: the last 8, and every unanswered one. Each holds asked, the folder it named, left out when it named none; state, waiting behind an earlier prompt, open while it waits for the user, picked once they chose a folder or cancelled once they closed it; and folder, the one picked, which joins folders and may differ from asked. Left out until one is asked";
 pub(super) type Fresh = fn() -> Track;
@@ -282,6 +283,7 @@ struct Shelved {
     waves: Vec<Arc<Wave>>,
     origins: Vec<(String, String)>,
     sources: Vec<(String, String)>,
+    prints: Vec<(String, Print)>,
     versions: Vec<Version>,
     spelled: Option<Arc<str>>,
 }
@@ -331,7 +333,7 @@ impl Version {
 
 impl Shelved {
     fn from_json(json: &Json) -> Option<Shelved> {
-        let mut shelved = Shelved { song: json.get("song")?.as_f64()?.max(0.0) as u64, origins: pairs(json, "origins", "from"), sources: pairs(json, "sources", "path"), versions: versions_from(json.get("versions")), ..Shelved::default() };
+        let mut shelved = Shelved { song: json.get("song")?.as_f64()?.max(0.0) as u64, origins: pairs(json, "origins", "from"), sources: pairs(json, "sources", "path"), prints: prints(json), versions: versions_from(json.get("versions")), ..Shelved::default() };
         shelved.spell();
         Some(shelved)
     }
@@ -341,6 +343,7 @@ impl Shelved {
         fields.lead("song", Json::Number(self.song as f64), true);
         fields.list("origins", spell_pairs(&self.origins, "from"));
         fields.list("sources", spell_pairs(&self.sources, "path"));
+        fields.list("prints", spell_prints(&self.prints));
         fields.list("versions", self.versions.iter().map(Version::to_json).collect());
         self.spelled = fields.into_object().map(|shelved| shelved.write_at(2).into());
     }
@@ -789,7 +792,7 @@ impl App {
         for version in versions {
             wave_names(&version.document, &mut names);
         }
-        let pool = if waves { self.pool.waves_json(&names) } else { self.pool.waves_summary(&names) };
+        let pool = if waves { self.pool.waves_json(&names) } else { self.pool.waves_outline(&names) };
         if let Json::Object(fields) = &mut document {
             if !waves && !names.is_empty() {
                 fields.insert(0, (String::from("note"), Json::String(without_audio(&names))));
@@ -819,12 +822,14 @@ impl App {
             }
             let names = self.song_names();
             let mut shelved = self.disk.shelf.iter().position(|shelved| shelved.song == song).map(|at| self.disk.shelf.remove(at)).unwrap_or_default();
+            self.pool.prints = self.pool.named_prints(&names);
             self.pool.waves.retain(|wave| names.contains(&wave.name));
             self.pool.origins.retain(|(name, _)| names.contains(name));
             self.pool.sources.retain(|(name, _)| names.contains(name));
             std::mem::swap(&mut self.pool.waves, &mut shelved.waves);
             std::mem::swap(&mut self.pool.origins, &mut shelved.origins);
             std::mem::swap(&mut self.pool.sources, &mut shelved.sources);
+            std::mem::swap(&mut self.pool.prints, &mut shelved.prints);
             self.pool.previewed = None;
             std::mem::swap(&mut self.disk.versions, &mut shelved.versions);
             shelved.song = std::mem::replace(&mut self.disk.song, song);
@@ -839,7 +844,8 @@ impl App {
     pub(super) fn carry_waves(&mut self) {
         let names: Vec<&String> = self.clipboard.clips().into_iter().filter_map(|clip| clip.file.as_ref()).map(|file| &file.name).collect();
         let named = |pairs: &[(String, String)]| pairs.iter().filter(|(name, _)| names.contains(&name)).cloned().collect();
-        self.disk.carried = Shelved { song: self.disk.song, waves: self.pool.waves.iter().filter(|wave| names.contains(&&wave.name)).cloned().collect(), origins: named(&self.pool.origins), sources: named(&self.pool.sources), ..Shelved::default() };
+        let prints = self.pool.prints.iter().filter(|(name, _)| names.contains(&name)).cloned().collect();
+        self.disk.carried = Shelved { song: self.disk.song, waves: self.pool.waves.iter().filter(|wave| names.contains(&&wave.name)).cloned().collect(), origins: named(&self.pool.origins), sources: named(&self.pool.sources), prints, ..Shelved::default() };
     }
 
     pub(super) fn borrow_waves(&mut self) -> bool {
@@ -899,8 +905,10 @@ impl App {
         let renamed = name != under;
         self.pool.origins.retain(|(known, _)| known != under);
         self.pool.sources.retain(|(known, _)| known != under);
+        self.pool.prints.retain(|(known, _)| known != under);
         self.pool.origins.extend(carried.origins.iter().filter(|(known, from)| known == name && (!renamed || pool::wave_file(from))).map(|(_, from)| (String::from(under), from.clone())));
         self.pool.sources.extend(carried.sources.iter().filter(|(known, _)| known == name).map(|(_, path)| (String::from(under), path.clone())));
+        self.pool.prints.extend(carried.prints.iter().filter(|(known, _)| known == name).map(|(_, print)| (String::from(under), *print)));
         self.pool.waves.extend(carried.waves.iter().filter(|wave| wave.name == name).map(|wave| if renamed { Arc::new(wave.renamed(under)) } else { Arc::clone(wave) }));
     }
 
@@ -1395,7 +1403,7 @@ pub(super) fn manual() -> Json {
 }
 
 fn without_audio(names: &[String]) -> String {
-    format!("Audio left out: {}. Each wave.name needs a sourcePath or a matching WAV in a browser folder, or it plays silent.", names.join(", "))
+    format!("Audio left out: {}. Each wave.name needs its sourcePath, or a WAV of its name in a browser folder, to hold the same frames, sampleRateHz, channels and hash, or it plays silent.", names.join(", "))
 }
 
 fn versions_from(json: Option<&Json>) -> Vec<Version> {
@@ -1414,6 +1422,18 @@ fn linked<'a>(pairs: &'a [(String, String)], name: &str) -> Option<&'a str> {
 
 pub(super) fn spell_pairs<'a>(pairs: impl IntoIterator<Item = &'a (String, String)>, to: &str) -> Vec<Json> {
     pairs.into_iter().map(|(name, value)| Json::Object(vec![(String::from("name"), Json::String(name.clone())), (String::from(to), Json::String(value.clone()))])).collect()
+}
+
+pub(super) fn prints(json: &Json) -> Vec<(String, Print)> {
+    items(Some(json), "prints").iter().filter_map(|item| Some((String::from(item.get("name")?.as_str()?), Print::read(item)?))).collect()
+}
+
+pub(super) fn spell_prints(prints: &[(String, Print)]) -> Vec<Json> {
+    prints.iter().map(|(name, print)| {
+        let mut fields = vec![(String::from("name"), Json::String(name.clone()))];
+        print.spell(&mut fields);
+        Json::Object(fields)
+    }).collect()
 }
 
 fn step_names<'a>(steps: impl Iterator<Item = &'a Step>, names: &mut Vec<String>) {

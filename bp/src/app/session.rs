@@ -140,6 +140,7 @@ impl App {
             }
         }
         self.pool.sources = files::pairs(&json, "sources", "path");
+        self.pool.prints = files::prints(&json);
         let preview = self.settings.preview;
         self.settings.resume(&json);
         if self.settings.preview != preview && let Some(audio) = &self.audio {
@@ -242,6 +243,7 @@ impl App {
         fields.push("edits", Json::Raw(edits));
         fields.list("origins", files::spell_pairs(names.iter().filter_map(|name| self.pool.origins.iter().find(|(known, _)| known == name)), "from"));
         fields.list("sources", files::spell_pairs(names.iter().filter_map(|name| self.pool.sources.iter().find(|(known, _)| known == name)), "path"));
+        fields.list("prints", files::spell_prints(&self.pool.named_prints(&names)));
         fields.list("shelved", self.disk.shelved());
         self.settings.session(&mut fields);
         self.selection.session(&mut fields);

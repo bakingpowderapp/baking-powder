@@ -26,7 +26,7 @@ pub trait Host {
     fn document(&self) -> Json;
     fn manual(&self) -> Json;
     fn adopt(&mut self, document: &Json) -> Result<(), String>;
-    fn rebanded(&mut self, _moved: &[(Owner, usize, Rebanded)]) {}
+    fn rebanded(&mut self, moved: &[(Owner, usize, Rebanded)]);
     fn connected(&mut self, client: String);
     fn import(&mut self, path: &str) -> Result<Json, String>;
     fn import_upload(&mut self, handle: &str) -> Result<(String, Json), String>;
@@ -65,15 +65,9 @@ pub trait Host {
     fn bounce_clip(&self, clip: &Clip, bpm: f64, bounces: &mut Bounces) -> Result<Option<File>, String>;
     fn keep_wave(&mut self, wave: Arc<Wave>);
     fn waves(&self, names: &[String]) -> Vec<Json>;
-    fn alike(&self, _clips: &[Clip], _like: usize) -> Vec<usize> {
-        Vec::new()
-    }
-    fn heard_until(&self, _clip: &Clip) -> Option<f64> {
-        None
-    }
-    fn export_clip(&mut self, track: usize, clip: usize, _span: Option<(f64, f64)>, _pcm: bool, _to: Sink) -> Result<String, String> {
-        Err(format!("tracks/{track}/clips/{clip} cannot be written as a wave here"))
-    }
+    fn alike(&self, clips: &[Clip], like: usize) -> Vec<usize>;
+    fn heard_until(&self, clip: &Clip) -> Option<f64>;
+    fn export_clip(&mut self, track: usize, clip: usize, span: Option<(f64, f64)>, pcm: bool, to: Sink) -> Result<String, String>;
 }
 
 const MOST_SPANS: usize = 64;

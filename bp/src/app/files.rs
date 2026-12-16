@@ -288,6 +288,7 @@ struct Shelved {
     spelled: Option<Arc<str>>,
 }
 
+#[derive(Default)]
 pub(super) struct Disk {
     pub(super) path: Option<String>,
     pub(super) song: u64,
@@ -350,10 +351,6 @@ impl Shelved {
 }
 
 impl Disk {
-    pub(super) fn new() -> Disk {
-        Disk { path: None, song: 0, songs: 0, carried: Shelved::default(), shelf: Vec::new(), saves: 0, saving: Vec::new(), recent: Vec::new(), versions: Vec::new(), versions_changed: 0, edits_spelled: None, versions_spelled: None, remembered: String::new(), exporting: None, export_stem: None, saved_note: None }
-    }
-
     pub(super) fn replace(&mut self, path: Option<String>) {
         self.path = path;
         self.saving.clear();

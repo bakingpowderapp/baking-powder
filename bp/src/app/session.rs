@@ -62,7 +62,7 @@ impl App {
             sorry: Sorry::new(),
             command: false,
             requests: Vec::new(),
-            disk: files::Disk::new(),
+            disk: files::Disk::default(),
             screen: Screen::Main,
             hover: Hover::Nothing,
             bar_under: None,
@@ -98,7 +98,7 @@ impl App {
             ducks: ducks::Ducks::default(),
             cut_flash: None,
             clipboard: Clipboard::Empty,
-            pool: pool::Pool::new(),
+            pool: pool::Pool::default(),
             agent: serve::Agent::new(),
             list: DrawList::new(),
         }

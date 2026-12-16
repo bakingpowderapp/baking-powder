@@ -507,13 +507,16 @@ impl App {
     fn flat_report(&self, flat: Vec<Flat>, unlanded: &str) -> Result<String, String> {
         let (landed, left): (Vec<Flat>, Vec<Flat>) = flat.into_iter().partition(|flat| flat.failed.is_none() && self.project.tracks.get(flat.track).is_some_and(|now| *now != flat.was));
         let failed: Vec<String> = left.iter().rev().map(|flat| format!("{}: {}", tracked(flat.track, &flat.was.name), flat.failed.map_or(unlanded, |unflat| unflat_told(unflat)))).collect();
-        let failed = headed(if failed.len() == 1 { "Not flattened, left as it was:" } else { "Not flattened, left as they were:" }, &failed);
+        let mut unflattened = String::new();
+        mcp::listed(&mut unflattened, if failed.len() == 1 { "Not flattened, left as it was:" } else { "Not flattened, left as they were:" }, &failed);
         if landed.is_empty() {
-            return Err(format!("Nothing was flattened.{failed}"));
+            return Err(format!("Nothing was flattened.{unflattened}"));
         }
         let held: Vec<String> = landed.iter().rev().map(|flat| self.flat_held(flat.track)).collect();
         let each = if landed.len() == 1 { "" } else { " each" };
-        Ok(format!("Flattened {} to audio, one undo step{each}. The clip, rendered through its tail with the notes of the tracks it follows, takes the place of the track's clips; its rack, sound, follows and other lanes are cleared, its name, brief, mix, gain and send lanes and group kept.{}{failed}", mcp::counted(landed.len(), "track"), headed("Turned audio:", &held)))
+        let mut said = format!("Flattened {} to audio, one undo step{each}. The clip, rendered through its tail with the notes of the tracks it follows, takes the place of the track's clips; its rack, sound, follows and other lanes are cleared, its name, brief, mix, gain and send lanes and group kept.", mcp::counted(landed.len(), "track"));
+        mcp::listed(&mut said, "Turned audio:", &held);
+        Ok(said + &unflattened)
     }
 
     fn flat_held(&self, track: usize) -> String {
@@ -960,13 +963,6 @@ fn unflat_told(unflat: files::Unflat) -> &'static str {
     }
 }
 
-fn headed(title: &str, lines: &[String]) -> String {
-    if lines.is_empty() {
-        return String::new();
-    }
-    format!("\n{title}{}", lines.iter().map(|line| format!("\n  {line}")).collect::<String>())
-}
-
 fn tracked(track: usize, name: &str) -> String {
     String::from(format!("tracks/{track} {name}").trim_end())
 }
@@ -976,7 +972,7 @@ fn absent((track, count): (usize, usize)) -> String {
 }
 
 fn lineup_told(project: &Project, lineup: &mcp::Lineup) -> String {
-    let spoken = |chosen: &dyn Fn(usize) -> bool| -> Vec<String> { project.tracks.iter().enumerate().filter(|(track, _)| chosen(*track)).map(|(track, owner)| String::from(format!("tracks/{track} {}", owner.name).trim_end())).collect() };
+    let spoken = |chosen: &dyn Fn(usize) -> bool| -> Vec<String> { project.tracks.iter().enumerate().filter(|(track, _)| chosen(*track)).map(|(track, owner)| tracked(track, &owner.name)).collect() };
     let listed = |tracks: &[String]| named(&tracks.iter().map(String::as_str).collect::<Vec<&str>>());
     let told = match lineup {
         mcp::Lineup::Every => String::new(),
@@ -994,7 +990,7 @@ fn lineup_told(project: &Project, lineup: &mcp::Lineup) -> String {
 fn still_keyed(project: &Project, lineup: &mcp::Lineup, alone: Option<usize>) -> Vec<String> {
     let heard = audio::heard(project);
     let count = project.tracks.len().min(crate::project::TRACKS);
-    let spoken = |track: usize| String::from(format!("tracks/{track} {}", project.tracks[track].name).trim_end());
+    let spoken = |track: usize| tracked(track, &project.tracks[track].name);
     let out = |track: usize| match lineup {
         mcp::Lineup::Every => false,
         mcp::Lineup::Only(_) => !heard[track],

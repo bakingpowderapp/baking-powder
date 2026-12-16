@@ -8,6 +8,7 @@ const PEEK_BYTES: u64 = 3_000_000;
 const PEEKS: usize = 8;
 const ONE_SHOT_SECONDS: f64 = 3.0;
 
+#[derive(Default)]
 pub(super) struct Pool {
     pub(super) waves: Vec<Arc<Wave>>,
     pending: Vec<(String, Landing)>,
@@ -99,10 +100,6 @@ pub(super) fn refused(refusal: Refusal) -> &'static str {
 }
 
 impl Pool {
-    pub(super) fn new() -> Pool {
-        Pool { waves: Vec::new(), pending: Vec::new(), scores: Vec::new(), peeks: Vec::new(), peeking: Vec::new(), origins: Vec::new(), sources: Vec::new(), prints: Vec::new(), tried: Vec::new(), unread: Vec::new(), sought: Vec::new(), audition: None, previewed: None, kept: 0, made: Vec::new(), stowing: Vec::new(), unstowed: Vec::new() }
-    }
-
     pub(super) fn wave(&self, name: &str) -> Option<&Arc<Wave>> {
         self.waves.iter().find(|wave| wave.name == name)
     }

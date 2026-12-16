@@ -2592,7 +2592,7 @@ fn overlapping(kept: &Json, changes: &[path::Change]) -> Vec<String> {
     out
 }
 
-pub(super) fn listed(out: &mut String, title: &str, lines: &[String]) {
+pub(crate) fn listed(out: &mut String, title: &str, lines: &[String]) {
     if !lines.is_empty() {
         out.push('\n');
         out.push_str(title);

@@ -176,7 +176,7 @@ pub fn source_of(slot: &fx::Slot, track: usize, count: usize) -> u64 {
     slot.source().filter(|&(source, _)| !slot.bypass && source != track && source < count).map_or(0, |(source, _)| 1 << source)
 }
 
-fn sources_of(track: &Track, index: usize, count: usize) -> u64 {
+pub(super) fn sources_of(track: &Track, index: usize, count: usize) -> u64 {
     track.rack.iter().filter_map(Row::effect).fold(0, |sources, slot| sources | source_of(slot, index, count))
 }
 

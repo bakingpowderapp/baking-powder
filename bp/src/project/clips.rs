@@ -1,5 +1,5 @@
 use std::ops::{Range, RangeInclusive};
-use super::{BEATS_PER_BAR, Curve, LONGEST_TICKS, TICKS_PER_BAR, TICKS_PER_BEAT, Track, VELOCITY, beats, bowed, ticks};
+use super::{BEATS_PER_BAR, Curve, LONGEST_TICKS, Project, TICKS_PER_BAR, TICKS_PER_BEAT, Track, VELOCITY, beats, bowed, ticks};
 use crate::arp::Articulation;
 use super::warp::{ENVELOPE_MAX, Loop};
 use crate::theory::{self, Fit};
@@ -775,6 +775,61 @@ impl Track {
         within
     }
 
+    pub fn join<E>(&mut self, start: i32, end: i32, bpm: f64, bounce: impl FnOnce(&[Clip], (i32, i32)) -> Result<File, E>) -> Result<Vec<Clip>, E> {
+        let before = self.clips.clone();
+        let parts = self.take_between(start, end, bpm);
+        self.lay_joined(before, parts, (start, end), bpm, bounce)
+    }
+
+    pub fn join_clips<E>(&mut self, starts: &[i32], bpm: f64, bounce: impl FnOnce(&[Clip], (i32, i32)) -> Result<File, E>) -> Result<Option<Vec<Clip>>, E> {
+        let before = self.clips.clone();
+        let mut parts = Vec::new();
+        self.clips.retain(|clip| {
+            let picked = starts.contains(&clip.start);
+            if picked {
+                parts.push(clip.clone());
+            }
+            !picked
+        });
+        if parts.len() < 2 {
+            self.clips.extend(parts);
+            self.clips.sort_by_key(|clip| clip.start);
+            return Ok(None);
+        }
+        let start = parts[0].start;
+        let end = parts.iter().map(Clip::end).max().unwrap_or(start);
+        self.lay_joined(before, parts, (start, end), bpm, bounce).map(Some)
+    }
+
+    fn lay_joined<E>(&mut self, before: Vec<Clip>, parts: Vec<Clip>, (start, end): (i32, i32), bpm: f64, bounce: impl FnOnce(&[Clip], (i32, i32)) -> Result<File, E>) -> Result<Vec<Clip>, E> {
+        let file = match parts.iter().find_map(|part| part.file.clone()) {
+            Some(_) if !plays_on(&parts, start, end, bpm) => match bounce(&parts, (start, end)) {
+                Ok(file) => Some(file),
+                Err(fault) => {
+                    self.clips = before;
+                    return Err(fault);
+                }
+            },
+            first => first,
+        };
+        self.place(joined(&parts, start, end, file), bpm);
+        Ok(parts)
+    }
+
+    pub fn consolidate<E>(&mut self, start: i32, bounce: impl FnOnce(&Clip, &File) -> Result<Option<File>, E>) -> Result<bool, E> {
+        let Some(clip) = self.clips.iter_mut().find(|clip| clip.start == start) else {
+            return Ok(false);
+        };
+        let Some(file) = &clip.file else {
+            return Ok(false);
+        };
+        let Some(cut) = bounce(clip, file)? else {
+            return Ok(false);
+        };
+        clip.file = Some(cut);
+        Ok(true)
+    }
+
     pub fn insert(&mut self, at: i32, by: i32, bpm: f64) {
         self.cut(at, bpm);
         for clip in &mut self.clips {
@@ -783,6 +838,20 @@ impl Track {
             }
         }
         self.automation.open(at, by);
+    }
+}
+
+impl Project {
+    pub fn stack(&mut self, picked: &[(usize, Clip)]) -> Option<((i32, i32), Vec<Clip>)> {
+        let (top, first) = picked.first().map(|(track, clip)| (*track, clip.start)).filter(|_| picked.len() > 1)?;
+        let start = picked.iter().map(|(_, clip)| clip.start).min().unwrap_or(first);
+        let end = picked.iter().map(|(_, clip)| clip.end()).max().unwrap_or(start);
+        let bpm = self.bpm;
+        let mut parts = self.tracks[top].take_between(start, end, bpm);
+        parts.sort_by_key(|clip| clip.start != first);
+        parts.extend(picked.iter().filter(|(track, _)| *track != top).map(|(_, clip)| clip.clone()));
+        self.tracks[top].place(stacked(&parts, start, end), bpm);
+        Some(((start, end), parts))
     }
 }
 
@@ -822,6 +891,11 @@ pub fn stacked(parts: &[Clip], start: i32, end: i32) -> Clip {
     let mut notes: Vec<Note> = kept.into_iter().map(|(_, _, note)| note).collect();
     notes.sort_by(|a, b| a.start.total_cmp(&b.start).then(a.pitch.cmp(&b.pitch)));
     Clip { start, length: end - start, label, notes, file: None }
+}
+
+fn plays_on(parts: &[Clip], start: i32, end: i32, bpm: f64) -> bool {
+    let whole = parts.first().is_some_and(|part| part.start == start) && parts.last().is_some_and(|part| part.end() == end);
+    whole && parts.windows(2).all(|pair| continues(&pair[0], &pair[1], bpm))
 }
 
 const CONTINUES_EPSILON: f64 = 1e-9;

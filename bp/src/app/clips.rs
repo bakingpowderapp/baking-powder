@@ -115,14 +115,10 @@ impl App {
         let bpm = self.project.bpm;
         let mut done = Vec::new();
         for track in tracks {
-            let before = self.project.tracks[track].clips.clone();
-            let parts = self.project.tracks[track].take_between(range.start, range.end, bpm);
-            match self.joined_file(&parts, range.start, range.end) {
-                Ok(file) => {
-                    self.project.tracks[track].place(joined(&parts, range.start, range.end, file), bpm);
-                    done.push(track);
-                }
-                Err(reason) => self.refuse_join(track, before, reason),
+            let joined = self.project.tracks[track].join(range.start, range.end, bpm, |parts, span| keep_bounce(&mut self.pool, parts, span, bpm, "join"));
+            match joined {
+                Ok(_) => done.push(track),
+                Err(reason) => self.refuse_join(track, reason),
             }
         }
         done.sort_by_key(|track| *track == self.selection.track);
@@ -137,31 +133,15 @@ impl App {
                 bounced |= starts.first().is_some_and(|&start| self.consolidate(track, start));
                 continue;
             }
-            let before = self.project.tracks[track].clips.clone();
-            let clips = &mut self.project.tracks[track].clips;
-            let mut parts: Vec<Clip> = Vec::new();
-            clips.retain(|clip| {
-                let picked = starts.contains(&clip.start);
-                if picked {
-                    parts.push(clip.clone());
-                }
-                !picked
-            });
-            if parts.len() < 2 {
-                clips.extend(parts);
-                clips.sort_by_key(|clip| clip.start);
-                continue;
-            }
-            let start = parts[0].start;
-            let end = parts.iter().map(Clip::end).max().unwrap_or(start);
             let bpm = self.project.bpm;
-            match self.joined_file(&parts, start, end) {
-                Ok(file) => {
-                    self.project.tracks[track].place(joined(&parts, start, end, file), bpm);
+            let joined = self.project.tracks[track].join_clips(&starts, bpm, |parts, span| keep_bounce(&mut self.pool, parts, span, bpm, "join"));
+            match joined {
+                Ok(None) => continue,
+                Ok(Some(parts)) => {
                     self.selection.clips.retain(|(t, _)| *t != track);
-                    self.selection.clips.push((track, start));
+                    self.selection.clips.push((track, parts[0].start));
                 }
-                Err(reason) => self.refuse_join(track, before, reason),
+                Err(reason) => self.refuse_join(track, reason),
             }
             along = true;
         }
@@ -172,85 +152,35 @@ impl App {
         let mut picked: Vec<(usize, Clip)> = self.picked_clips().into_iter().filter(|(track, _)| !self.project.tracks[*track].audio).collect();
         picked.sort_by_key(|(track, clip)| (*track, clip.start));
         picked.dedup_by_key(|(track, clip)| (*track, clip.start));
-        let Some((top, first)) = picked.first().map(|(track, clip)| (*track, clip.start)).filter(|_| picked.len() > 1) else {
+        let Some(((start, _), _)) = self.project.stack(&picked) else {
             return false;
         };
-        let start = picked.iter().map(|(_, clip)| clip.start).min().unwrap_or(first);
-        let end = picked.iter().map(|(_, clip)| clip.end()).max().unwrap_or(start);
-        let bpm = self.project.bpm;
-        let mut parts = self.project.tracks[top].take_between(start, end, bpm);
-        parts.sort_by_key(|clip| clip.start != first);
         self.selection.clips.retain(|&(track, at)| !picked.iter().any(|(owner, clip)| (*owner, clip.start) == (track, at)));
-        parts.extend(picked.into_iter().filter(|(track, _)| *track != top).map(|(_, clip)| clip));
-        self.project.tracks[top].place(stacked(&parts, start, end), bpm);
-        self.selection.clips.push((top, start));
+        self.selection.clips.push((picked[0].0, start));
         true
     }
 
-    fn refuse_join(&mut self, track: usize, before: Vec<Clip>, reason: &'static str) {
-        let name = before.iter().find_map(|clip| clip.file.as_ref()).map_or_else(|| String::from(AUDIO), |file| file.name.clone());
-        self.project.tracks[track].clips = before;
+    fn refuse_join(&mut self, track: usize, reason: &'static str) {
+        let name = self.project.tracks[track].clips.iter().find_map(|clip| clip.file.as_ref()).map_or_else(|| String::from(AUDIO), |file| file.name.clone());
         self.notice = Some(Notice { band: AUDIO, name, reason });
     }
 
     fn consolidate(&mut self, track: usize, start: i32) -> bool {
-        let Some(clip) = self.project.tracks[track].clips.iter().find(|clip| clip.start == start).cloned() else {
-            return false;
-        };
-        let Some(file) = clip.file.clone() else {
-            return false;
-        };
         let bpm = self.project.bpm;
-        if self.pool.wave(&file.name).is_some_and(|wave| file.plays_whole(clip.length, wave.frames(), wave.rate, bpm)) {
-            return false;
-        }
-        match self.bounced_file(std::slice::from_ref(&clip), clip.start, clip.end(), "cut") {
-            Ok(cut) => {
-                if let Some(held) = self.project.tracks[track].clips.iter_mut().find(|clip| clip.start == start) {
-                    held.file = Some(cut);
-                }
-                true
+        let cut = self.project.tracks[track].consolidate(start, |clip, file| {
+            if self.pool.wave(&file.name).is_some_and(|wave| file.plays_whole(clip.length, wave.frames(), wave.rate, bpm)) {
+                return Ok(None);
             }
-            Err(reason) => {
-                self.notice = Some(Notice { band: AUDIO, name: file.name, reason });
-                false
-            }
-        }
-    }
-
-    fn joined_file(&mut self, parts: &[Clip], start: i32, end: i32) -> Result<Option<File>, &'static str> {
-        let Some(first) = parts.iter().find_map(|part| part.file.clone()) else {
-            return Ok(None);
-        };
-        let bpm = self.project.bpm;
-        let whole = parts.first().is_some_and(|part| part.start == start) && parts.last().is_some_and(|part| part.end() == end);
-        if whole && parts.windows(2).all(|pair| continues(&pair[0], &pair[1], bpm)) {
-            return Ok(Some(first));
-        }
-        self.bounced_file(parts, start, end, "join").map(Some)
+            keep_bounce(&mut self.pool, std::slice::from_ref(clip), (clip.start, clip.end()), bpm, "cut").map(Some).map_err(|reason| (file.name.clone(), reason))
+        });
+        cut.unwrap_or_else(|(name, reason)| {
+            self.notice = Some(Notice { band: AUDIO, name, reason });
+            false
+        })
     }
 
     pub(super) fn bounced(&mut self, parts: &[Clip], start: i32, end: i32, named: impl FnOnce(&str) -> String) -> Result<(Wave, f64), &'static str> {
-        let name = self.bounce_name(parts, |name| self.pool.wave(name).map(|wave| wave.frames() > 0), named)?;
-        audio::bounce(name, parts, &self.pool.waves, self.project.bpm, start, end).ok_or(TOO_LONG)
-    }
-
-    pub(super) fn bounce_name(&self, parts: &[Clip], held: impl Fn(&str) -> Option<bool>, named: impl FnOnce(&str) -> String) -> Result<String, &'static str> {
-        let files: Vec<&File> = parts.iter().filter_map(|part| part.file.as_ref()).collect();
-        let Some(first) = files.first() else {
-            return Err(UNREADABLE);
-        };
-        if !files.iter().all(|file| held(&file.name) == Some(true)) {
-            return Err(UNREADABLE);
-        }
-        Ok(pool::numbered(&named(&first.name), |name| held(name).is_some()))
-    }
-
-    fn bounced_file(&mut self, parts: &[Clip], start: i32, end: i32, suffix: &str) -> Result<File, &'static str> {
-        let (wave, level) = self.bounced(parts, start, end, |first| format!("{first} {suffix}"))?;
-        let name = wave.name.clone();
-        self.pool.keep(wave, None);
-        Ok(File { level, ..File::new(name) })
+        bounce_in(&self.pool, parts, (start, end), self.project.bpm, named)
     }
 
     pub(super) fn picked_clips(&self) -> Vec<(usize, Clip)> {
@@ -521,4 +451,27 @@ impl App {
         self.drag = Some(Drag::Clip(ClipDrag { track, index, hit, grab: x - lane.x_of(start), origin: (x, y), at: (x, y), armed: false, held: 0.0 }));
         true
     }
+}
+
+fn bounce_in(pool: &pool::Pool, parts: &[Clip], (start, end): (i32, i32), bpm: f64, named: impl FnOnce(&str) -> String) -> Result<(Wave, f64), &'static str> {
+    let name = bounce_name(parts, |name| pool.wave(name).map(|wave| wave.frames() > 0), named)?;
+    audio::bounce(name, parts, &pool.waves, bpm, start, end).ok_or(TOO_LONG)
+}
+
+fn keep_bounce(pool: &mut pool::Pool, parts: &[Clip], span: (i32, i32), bpm: f64, suffix: &str) -> Result<File, &'static str> {
+    let (wave, level) = bounce_in(pool, parts, span, bpm, |first| format!("{first} {suffix}"))?;
+    let name = wave.name.clone();
+    pool.keep(wave, None);
+    Ok(File { level, ..File::new(name) })
+}
+
+pub(super) fn bounce_name(parts: &[Clip], held: impl Fn(&str) -> Option<bool>, named: impl FnOnce(&str) -> String) -> Result<String, &'static str> {
+    let files: Vec<&File> = parts.iter().filter_map(|part| part.file.as_ref()).collect();
+    let Some(first) = files.first() else {
+        return Err(UNREADABLE);
+    };
+    if !files.iter().all(|file| held(&file.name) == Some(true)) {
+        return Err(UNREADABLE);
+    }
+    Ok(pool::numbered(&named(&first.name), |name| held(name).is_some()))
 }

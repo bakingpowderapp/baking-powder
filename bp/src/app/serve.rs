@@ -1831,7 +1831,7 @@ impl App {
     fn bounce_for(&self, parts: &[Clip], (start, end): (i32, i32), bpm: f64, suffix: &str, bounces: &mut mcp::Bounces) -> Result<File, String> {
         let pending = |name: &str| bounces.waves.iter().find(|wave| wave.name == name).map(|wave| wave.frames() > 0).or_else(|| bounces.named.iter().any(|known| known == name).then_some(true));
         let held = |name: &str| self.pool.wave(name).map(|wave| wave.frames() > 0).or_else(|| pending(name));
-        let name = self.bounce_name(parts, held, |first| format!("{first} {suffix}")).map_err(|_| String::from("a wave its audio plays there is missing or empty, so the bounce ⌘J makes of it has nothing to play; import it first"))?;
+        let name = clips::bounce_name(parts, held, |first| format!("{first} {suffix}")).map_err(|_| String::from("a wave its audio plays there is missing or empty, so the bounce ⌘J makes of it has nothing to play; import it first"))?;
         let seconds = beats(end - start) * 60.0 / bpm.max(1.0);
         let too_long = || format!("⌘J bounces its audio there into one wave of {seconds:.1} s, past the {} s a wave holds; join a shorter span", crate::wav::LONGEST_SECONDS);
         if seconds > crate::wav::LONGEST_SECONDS as f64 {

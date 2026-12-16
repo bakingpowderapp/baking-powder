@@ -393,6 +393,10 @@ impl Faced for Params {
         face::assign_named(&CORE, self, band, param, value)
     }
 
+    fn pick_setting(&self, face: &mut Face, cell: usize) {
+        face.pick_setting(&CORE, self, cell)
+    }
+
     fn restore(&mut self, cell: usize) -> Option<(&'static str, &'static str)> {
         let restored = face::restore_at(&CORE, self, cell)?;
         if let Some((which, stage)) = tv::stage_of(cell) {

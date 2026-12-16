@@ -87,6 +87,8 @@ pub trait Faced {
 
     fn assign(&mut self, band: &str, param: &str, value: f64) -> Option<usize>;
 
+    fn pick_setting(&self, face: &mut Face, cell: usize);
+
     fn restore(&mut self, cell: usize) -> Option<(&'static str, &'static str)>;
 
     fn armable(&self, cell: usize) -> Option<(&'static str, &'static str)>;
@@ -153,6 +155,8 @@ impl Faced for Blank {
     fn assign(&mut self, _: &str, _: &str, _: f64) -> Option<usize> {
         None
     }
+
+    fn pick_setting(&self, _: &mut Face, _: usize) {}
 
     fn restore(&mut self, _: usize) -> Option<(&'static str, &'static str)> {
         None
@@ -334,6 +338,20 @@ impl Face {
         self.picked = Some(index);
     }
 
+    pub fn pick_setting<P>(&mut self, cells: &[Cell<P>], patch: &P, index: usize) {
+        let view = self.view();
+        self.unpick();
+        let Some(assigned) = cells.get(index) else {
+            return;
+        };
+        if let Some(shown) = cells.iter().enumerate().position(|(at, cell)| {
+            cell.param.band == assigned.param.band && cell.param.name == assigned.param.name && can_pick(cells, patch, view, at)
+        }) {
+            self.pick(shown);
+            self.tray = view.tray;
+        }
+    }
+
     pub fn open(&mut self, index: usize, tray: usize) {
         self.picked = Some(index);
         self.tray = Some(tray);
@@ -345,7 +363,7 @@ impl Face {
 
     pub fn keep<P>(&mut self, cells: &[Cell<P>], patch: &P, kept: Kept) {
         let view = View { page: self.page, tray: kept.tray };
-        if cells.get(kept.cell).is_some_and(|cell| pickable(cell) && !(cell.refuses)(patch)) && live_at(cells, patch, view, kept.cell) == Some(kept.cell) {
+        if can_pick(cells, patch, view, kept.cell) {
             (self.picked, self.tray, self.entry) = (Some(kept.cell), kept.tray, kept.entry);
         }
     }

@@ -298,6 +298,10 @@ impl Faced for MidiRow {
         face::assign_named(&CELLS, self, band, param, value)
     }
 
+    fn pick_setting(&self, face: &mut Face, cell: usize) {
+        face.pick_setting(&CELLS, self, cell)
+    }
+
     fn restore(&mut self, cell: usize) -> Option<(&'static str, &'static str)> {
         face::restore_at(&CELLS, self, cell)
     }

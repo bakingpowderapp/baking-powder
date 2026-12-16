@@ -465,7 +465,7 @@ impl App {
             }
             self.regain_strip(held);
         }
-        self.face.pick(index);
+        self.project.rack(host)[row].faced().pick_setting(&mut self.face, index);
         self.unpick_rows();
         true
     }

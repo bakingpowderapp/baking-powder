@@ -169,6 +169,10 @@ impl Faced for Slot {
         each!(&mut self.params, |cells, p| face::assign_named(cells, p, band, param, value))
     }
 
+    fn pick_setting(&self, face: &mut Face, cell: usize) {
+        each!(&self.params, |cells, p| face.pick_setting(cells, p, cell))
+    }
+
     fn restore(&mut self, cell: usize) -> Option<(&'static str, &'static str)> {
         each!(&mut self.params, |cells, p| face::restore_at(cells, p, cell))
     }

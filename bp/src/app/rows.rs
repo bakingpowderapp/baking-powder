@@ -228,6 +228,7 @@ impl App {
         self.open = self.open.and_then(to);
         self.rack.remap(to);
         self.parallel.remap(to);
+        self.grips_moved(host, &to);
         if let Some(armed) = &mut self.armed
             && !armed.aim.remap(&to)
         {

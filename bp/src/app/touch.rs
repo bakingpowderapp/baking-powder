@@ -20,6 +20,11 @@ fn aimed(mut lanes: Automation, aim: &Aim) -> Automation {
     lanes
 }
 
+fn carry(grips: &mut Vec<(Grip, Option<Automation>)>, touch: &mut Option<Touch>, follow: impl Fn(&Grip) -> Option<Grip>) {
+    *grips = grips.iter().filter_map(|(grip, kept)| follow(grip).map(|now| (now.clone(), kept.clone().map(|kept| aimed(kept, &now.aim))))).collect();
+    *touch = touch.take().map(|touch| Touch { bases: touch.bases.iter().filter_map(|(grip, base)| follow(grip).map(|now| (now, *base))).collect(), held: touch.held.iter().filter_map(&follow).collect(), seeded: touch.seeded });
+}
+
 fn touchable(target: Hover) -> bool {
     matches!(target, Hover::Face | Hover::Rack | Hover::Bands | Hover::Chain(_) | Hover::Lfo(_) | Hover::Volume(_) | Hover::Master | Hover::TrackSend(..))
 }
@@ -162,9 +167,14 @@ impl App {
             let rows = landings(self.project.rack(grip.host), landed.rack(at));
             armed_landed(landed, rebanded, &rows, at, armed_of(grip)).map(|Armed { aim, lfo }| Grip { host: at, aim, lfo })
         };
-        let grips = self.grips.iter().filter_map(|(grip, kept)| follow(grip).map(|now| (now.clone(), kept.clone().map(|kept| aimed(kept, &now.aim))))).collect();
-        let touch = self.touch.take().map(|touch| Touch { bases: touch.bases.iter().filter_map(|(grip, base)| follow(grip).map(|now| (now, *base))).collect(), held: touch.held.iter().filter_map(&follow).collect(), seeded: touch.seeded });
-        (self.grips, self.touch) = (grips, touch);
+        carry(&mut self.grips, &mut self.touch, follow);
+    }
+
+    pub(super) fn grips_moved(&mut self, host: Host, to: &impl Fn(usize) -> Option<usize>) {
+        carry(&mut self.grips, &mut self.touch, |grip: &Grip| {
+            let mut aim = grip.aim.clone();
+            (grip.host != host || aim.remap(to)).then(|| Grip { aim, ..grip.clone() })
+        });
     }
 
     pub(super) fn release_grips(&mut self) {

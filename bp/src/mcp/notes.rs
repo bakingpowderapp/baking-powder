@@ -1,6 +1,6 @@
 use super::arrange::bars;
 use super::harmony::{arp_described, clip_described};
-use super::path::pitch_name;
+use super::path::{self, pitch_name};
 use sdk::json::{self, Json, tidy};
 use crate::project::{Clip, File, Note, SongNote, VELOCITY, ticks};
 use crate::theory::{Root, ScaleName};
@@ -65,7 +65,71 @@ impl Filter {
     }
 }
 
-pub(super) fn filter(args: &Json, document: &Json, at: &str) -> Result<Filter, String> {
+const MOVED: &str = "moved or removed it";
+const RENOTED: &str = "changed its notes other than by transpose or scale, so which notes the picks name is not known";
+
+pub(super) struct Open {
+    was: String,
+    track: String,
+    start: i32,
+    notes: Result<Json, &'static str>,
+    picked: Vec<usize>,
+}
+
+impl Open {
+    pub(super) fn of(document: &Json) -> Option<Open> {
+        let was = document.get("openClip")?.as_str()?;
+        let steps = path::steps(was);
+        let track = path::locate(document, steps.get(..2)?)?.get("id")?.as_str()?;
+        let clip = path::locate(document, &steps)?;
+        let picked = document.get("pickedNotes").and_then(Json::as_array).unwrap_or(&[]).iter().filter_map(Json::as_f64).map(|slot| slot as usize).collect();
+        Some(Open { was: String::from(was), track: String::from(track), start: started(clip), notes: Ok(notes_in(clip)), picked })
+    }
+
+    fn found<'a>(&self, document: &'a Json) -> Option<(String, &'a Json)> {
+        let track = path::track_index(document, &self.track).ok()?;
+        let clips = document.get("tracks")?.as_array()?.get(track)?.get("clips")?.as_array()?;
+        let index = clips.iter().position(|clip| started(clip) == self.start)?;
+        Some((format!("tracks/{track}/clips/{index}"), &clips[index]))
+    }
+
+    pub(super) fn follow(&mut self, document: &Json, asked: &Json) {
+        let Ok(held) = &self.notes else {
+            return;
+        };
+        let in_place = ["transpose", "scale"].into_iter().any(|key| asked.get(key).is_some_and(|given| !matches!(given, Json::Null | Json::Bool(false))));
+        match self.found(document).map(|(_, clip)| notes_in(clip)) {
+            None => self.notes = Err(MOVED),
+            Some(now) if now == *held => {}
+            Some(now) if in_place => self.notes = Ok(now),
+            Some(_) => self.notes = Err(RENOTED),
+        }
+    }
+
+    fn picked(&self, document: &Json, at: &str) -> Result<Vec<usize>, String> {
+        let began = |why: &str| format!("picked takes the notes picked in {}, the app's open clip as this write began, and an earlier edit in this write {why}; write picked edits before that one", self.was);
+        let (now, _) = self.found(document).ok_or_else(|| began(MOVED))?;
+        if now != at {
+            let moved = if now == self.was { String::new() } else { format!(" since earlier edits in this write moved it from {}", self.was) };
+            return Err(format!("picked takes the open clip, {now}{moved}; path is {at}"));
+        }
+        if self.picked.is_empty() {
+            return Err(String::from("No notes are picked in the app's piano roll"));
+        }
+        self.notes.as_ref().map_err(|why| began(why))?;
+        Ok(self.picked.clone())
+    }
+}
+
+fn started(clip: &Json) -> i32 {
+    ticks(clip.get("startBeat").and_then(Json::as_f64).unwrap_or(0.0))
+}
+
+fn notes_in(clip: &Json) -> Json {
+    clip.get("notes").cloned().unwrap_or(Json::Null)
+}
+
+pub(super) fn filter(args: &Json, open: Option<&Open>, document: &Json, at: &str) -> Result<Filter, String> {
     let number = |key: &str| match args.get(key) {
         None | Some(Json::Null) => Ok(None),
         Some(value) => value.as_f64().filter(|value| value.is_finite()).map(Some).ok_or_else(|| format!("{key} is a number")),
@@ -80,17 +144,7 @@ pub(super) fn filter(args: &Json, document: &Json, at: &str) -> Result<Filter, S
         return Err(String::from("untilBeat is after fromBeat"));
     }
     let picked = match args.get("picked").and_then(Json::as_bool) {
-        Some(true) => {
-            let open = document.get("openClip").and_then(Json::as_str).ok_or("picked takes the clip open in the app's piano roll, and none is open")?;
-            if open != at {
-                return Err(format!("picked takes the open clip, {open}; path is {at}"));
-            }
-            let slots: Vec<usize> = document.get("pickedNotes").and_then(Json::as_array).unwrap_or(&[]).iter().filter_map(Json::as_f64).map(|slot| slot as usize).collect();
-            if slots.is_empty() {
-                return Err(String::from("No notes are picked in the app's piano roll"));
-            }
-            Some(slots)
-        }
+        Some(true) => Some(open.ok_or("picked takes the clip open in the app's piano roll, and none is open")?.picked(document, at)?),
         _ => None,
     };
     Ok(Filter { from, until, above, below, picked })

@@ -463,6 +463,7 @@ fn applied(host: &mut dyn Host, args: &Json) -> Result<String, String> {
     let mut given = Vec::new();
     let mut occupants: Vec<String> = Vec::new();
     let mut done: Vec<Did> = Vec::new();
+    let mut open = notes::Open::of(&current);
     for (asked, missing) in requests {
         let mut at = path::steps(text_arg(asked, "path").unwrap_or(""));
         let pinned = path::pinned(&mut at, &next)?;
@@ -474,7 +475,7 @@ fn applied(host: &mut dyn Host, args: &Json) -> Result<String, String> {
         ids_given(asked, &at, &mut given)?;
         let asked = &pinned_edit(asked, &at, &next)?;
         let own = done.len();
-        for mut edit in edit(&*host, asked, at, &next, missing, &mut bounces, &fetch)? {
+        for mut edit in edit(&*host, asked, at, &next, missing, &mut bounces, &fetch, open.as_ref())? {
             done.extend(edit.did.clone().filter(|did| !done[own..].contains(did)));
             let seat = arrange::seat(&next, &edit.steps);
             match (edit.did.is_some(), edit.steps.as_slice()) {
@@ -535,6 +536,7 @@ fn applied(host: &mut dyn Host, args: &Json) -> Result<String, String> {
             numbering.settle(&next);
             edits.push(edit);
         }
+        open.iter_mut().for_each(|open| open.follow(&next, asked));
     }
     let rebanded = numbering.rebanded();
     let strayed = numbering.strayed();
@@ -2034,7 +2036,7 @@ fn asked(args: &Json) -> Result<Vec<(&Json, &'static str)>, String> {
     Ok(edits.iter().map(|each| (each, "each edit needs value, scale, transpose, fit, insert, remove, copy, cut, join, duplicate, move, match, flatten, quantize, double, halve, reverse or chords")).collect())
 }
 
-fn edit(host: &dyn Host, args: &Json, steps: Vec<String>, document: &Json, missing: &str, bounces: &mut tools::Bounces, fetch: &dyn Fn(&str) -> Option<Rc<Json>>) -> Result<Vec<Edit>, String> {
+fn edit(host: &dyn Host, args: &Json, steps: Vec<String>, document: &Json, missing: &str, bounces: &mut tools::Bounces, fetch: &dyn Fn(&str) -> Option<Rc<Json>>, open: Option<&notes::Open>) -> Result<Vec<Edit>, String> {
     let meant = |key: &&str| args.get(key).is_some_and(|given| *key == VALUE || !matches!(given, Json::Null | Json::Bool(false)));
     let mut named: Vec<&str> = OPERATIONS.into_iter().filter(meant).collect();
     if named.len() > 1 && args.get(VALUE) == Some(&Json::Null) {
@@ -2081,7 +2083,7 @@ fn edit(host: &dyn Host, args: &Json, steps: Vec<String>, document: &Json, missi
     let given = args.get(operation).unwrap_or(&Json::Null);
     let at = if steps.is_empty() { String::from("the document") } else { path::joined(&steps) };
     let found = |what: &str| path::locate(document, &steps).ok_or_else(|| format!("{what}; nothing is at {at}"));
-    let filter = notes::filter(args, document, &at)?;
+    let filter = notes::filter(args, open, document, &at)?;
     if let "quantize" | "double" | "halve" | "reverse" | "chords" = operation {
         return arrange::rolled(operation, given, document, &steps, &filter);
     }

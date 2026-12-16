@@ -13,7 +13,7 @@ remembered!(Live {
     state latched: Option<Latch> = None;
     state restrike: bool = false;
     state sounding: Vec<(usize, u8)> = Vec::new();
-    state take: Option<Take> = None;
+    state take: Option<(String, Take)> = None;
 });
 
 impl Live {
@@ -270,7 +270,7 @@ impl App {
             for track in &tracks {
                 audio.note_on(*track, pitch, VELOCITY);
             }
-            if let Some(take) = &mut self.live.take {
+            if let Some((_, take)) = &mut self.live.take {
                 take.note_on(audio.position(), range, pitch);
             }
         }
@@ -338,7 +338,7 @@ impl App {
             if let Some(audio) = audio {
                 audio.note_off(note.track, note.pitch);
             }
-            if let (Some(take), Some(at)) = (take.as_mut(), at) {
+            if let (Some((_, take)), Some(at)) = (take.as_mut(), at) {
                 take.note_off(at, range, note.pitch);
             }
             false

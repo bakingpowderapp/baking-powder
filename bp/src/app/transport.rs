@@ -127,7 +127,7 @@ impl App {
     pub(super) fn play(&mut self) {
         let from = beats(self.play_from);
         let range = self.loop_beats();
-        if let (Some(take), Some(at)) = (self.live.take.as_mut(), self.audio.as_ref().map(Audio::position)) {
+        if let (Some((_, take)), Some(at)) = (self.live.take.as_mut(), self.audio.as_ref().map(Audio::position)) {
             take.seek(at, range, from);
         }
         self.playing = true;
@@ -155,13 +155,25 @@ impl App {
         let mut held: Vec<u8> = self.live.keys.iter().map(|note| note.pitch).chain(self.live.sounding.iter().map(|(_, note)| *note)).collect();
         held.sort_unstable();
         held.dedup();
-        self.live.take = self.audio.as_ref().map(|audio| Take::new(audio.position(), held));
+        let track = self.project.tracks[self.selection.track].id.clone();
+        self.live.take = self.audio.as_ref().map(|audio| (track, Take::new(audio.position(), held)));
+    }
+
+    pub(super) fn take_track(&self) -> Option<usize> {
+        let (track, _) = self.live.take.as_ref()?;
+        self.project.track_by_id(track).filter(|&at| self.project.tracks[at].generates())
     }
 
     pub(super) fn take_preview(&self, track: usize) -> Option<Vec<Clip>> {
-        let take = self.live.take.as_ref().filter(|_| track == self.selection.track)?;
+        let (_, take) = self.live.take.as_ref().filter(|_| self.take_track() == Some(track))?;
         let audio = self.audio.as_ref()?;
         Some(record::lay(&self.project.tracks[track].clips, &take.preview(audio.position(), self.loop_beats()), self.timeline.snap.beats()))
+    }
+
+    pub(super) fn settle_take(&mut self) {
+        if self.live.take.is_some() && self.take_track() != Some(self.selection.track) {
+            self.print_take();
+        }
     }
 
     pub(super) fn under_playhead(&self) -> Option<Sounding> {
@@ -172,15 +184,16 @@ impl App {
     }
 
     pub(super) fn print_take(&mut self) {
-        let (Some(take), Some(audio)) = (self.live.take.take(), self.audio.as_ref()) else {
+        let track = self.take_track();
+        let (Some((_, take)), Some(audio)) = (self.live.take.take(), self.audio.as_ref()) else {
             return;
         };
         let notes = take.close(audio.position(), self.loop_beats());
-        if notes.is_empty() {
+        let Some(track) = track.filter(|_| !notes.is_empty()) else {
             return;
-        }
+        };
         let grid = self.timeline.snap.beats();
-        let track = &mut self.project.tracks[self.selection.track];
+        let track = &mut self.project.tracks[track];
         track.clips = record::lay(&track.clips, &notes, grid);
     }
 
@@ -322,7 +335,7 @@ impl App {
         for (track, note) in wanted.iter().filter(|wanted| !self.live.sounding.contains(wanted)) {
             audio.note_on(*track, *note, VELOCITY);
         }
-        if let Some(take) = &mut self.live.take {
+        if let Some((_, take)) = &mut self.live.take {
             let mut held: Vec<u8> = self.live.sounding.iter().map(|(_, note)| *note).collect();
             held.sort_unstable();
             held.dedup();

@@ -354,6 +354,7 @@ impl App {
         if self.lfo_strip.is_none() {
             self.lfo_face.close();
         }
+        self.settle_take();
     }
 
     fn close_track_menu(&mut self) {

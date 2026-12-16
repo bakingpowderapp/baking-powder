@@ -277,6 +277,7 @@ impl App {
         }
         self.view.palette_shown = false;
         self.selection.clear();
+        self.settle_take();
     }
 
     pub(super) fn select_host(&mut self, host: Host) {
@@ -397,6 +398,7 @@ impl App {
             }
             self.settle_armed();
         }
+        self.settle_take();
         true
     }
 

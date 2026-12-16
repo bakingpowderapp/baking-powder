@@ -94,7 +94,7 @@ fn core_row() -> Json {
     let mut fields = Fields::new();
     fields.push("kind", Json::from("core"));
     Layer::document(&Layer::DEFAULT, &mut fields);
-    fields.push("seed", Json::from("whole number 1 or more: which run of random draws its drift and scatter take; left out, the row's place gives one, and the row keeps it when it or its track moves; no two Cores share one"));
+    fields.push("seed", Json::from("whole number 1 or more: the run of random draws its drift and scatter take, moving with the Core; left out, one no Core holds; one written twice stays with the first in the song"));
     coresynth::manual(&mut fields);
     fields.into_json()
 }

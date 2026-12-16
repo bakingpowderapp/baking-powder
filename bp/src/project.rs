@@ -293,20 +293,21 @@ impl Project {
 
     pub fn seed(&mut self) {
         let (mut taken, mut unset) = (Vec::new(), Vec::new());
-        for (track, owner) in self.tracks.iter_mut().enumerate() {
-            for (row, entry) in owner.rack.iter_mut().enumerate() {
+        for (track, owner) in self.tracks.iter().enumerate() {
+            for (row, entry) in owner.rack.iter().enumerate() {
                 if let Row::Core(layer) = entry {
-                    if layer.seed == 0 || taken.contains(&layer.seed) {
-                        unset.push((track, row));
+                    if layer.seed == 0 {
+                        unset.push((track, row, Some((track * RACK_ROWS + row) as u64)));
+                    } else if taken.contains(&layer.seed) {
+                        unset.push((track, row, None));
                     } else {
                         taken.push(layer.seed);
                     }
                 }
             }
         }
-        for (track, row) in unset {
-            let place = (track * RACK_ROWS + row) as u64;
-            let seed = if place == 0 || taken.contains(&place) { (SEEDS..).find(|seed| !taken.contains(seed)).unwrap_or(SEEDS) } else { place };
+        for (track, row, implied) in unset {
+            let seed = implied.filter(|place| *place != 0 && !taken.contains(place)).unwrap_or_else(|| (SEEDS..).find(|seed| !taken.contains(seed)).unwrap_or(SEEDS));
             taken.push(seed);
             if let Row::Core(layer) = &mut self.tracks[track].rack[row] {
                 layer.seed = seed;

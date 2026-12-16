@@ -99,13 +99,12 @@ impl Return {
 
 const MOST_SEED: f64 = 9_007_199_254_740_991.0;
 
-fn seeded_rows_to_json(track: usize, rows: &[Row]) -> Json {
+fn seeded_rows_to_json(rows: &[Row]) -> Json {
     let mut spelled = rows_to_json(rows);
     if let Json::Array(entries) = &mut spelled {
-        for (row, (entry, json)) in rows.iter().zip(entries).enumerate() {
+        for (entry, json) in rows.iter().zip(entries) {
             if let (Row::Core(layer), Json::Object(fields)) = (entry, json)
                 && layer.seed != 0
-                && layer.seed != (track * RACK_ROWS + row) as u64
             {
                 fields.push((String::from("seed"), Json::Number(layer.seed as f64)));
             }
@@ -238,11 +237,12 @@ impl Preset {
         match json.get("kind")?.as_str()? {
             "rack" => {
                 let (rack, landed) = rows_from_json(json.get("rack"));
+                let rack: Vec<Row> = rack.into_iter().map(Row::unseeded).collect();
                 let lfos = rowed_lfos(json.get("lfos"), &|at| landing(&landed, &rack, at));
                 Some(Preset::Rack(Sound { rack, lfos }))
             }
             "chords" => Some(Preset::Chords(columns_from_json(json.get("palette")))),
-            _ => Row::from_json(json).map(|row| {
+            _ => Row::from_json(json).map(Row::unseeded).map(|row| {
                 let (chain, landed) = if row.parallel().is_some() { rows_from_json(json.get(CHAIN)) } else { (Vec::new(), Vec::new()) };
                 let mut rows: Vec<Row> = std::iter::once(row).chain(chain).collect();
                 settle_chains(&mut rows);
@@ -292,7 +292,7 @@ params!(pub(super) impl Track (mixer, read_mixer, mixer_document) {
 impl Project {
     pub fn to_json(&self) -> Json {
         let blank = Track::blank();
-        let tracks = self.tracks.iter().enumerate().map(|(index, track)| {
+        let tracks = self.tracks.iter().map(|track| {
             let mut fields = Fields::new();
             if !track.id.is_empty() {
                 fields.push("id", Json::String(track.id.clone()));
@@ -307,7 +307,7 @@ impl Project {
             fields.flag("folded", track.folded, false);
             track.mixer(&blank, &mut fields);
             fields.push("sendLevels", gains_to_json(&track.sends));
-            fields.push("rack", seeded_rows_to_json(index, &track.rack));
+            fields.push("rack", seeded_rows_to_json(&track.rack));
             fields.list("clips", track.clips.iter().map(clip_to_json).collect());
             let rows = |row: usize| track.rack.get(row).copied();
             automation_to_json(&mut fields, &track.automation, &rows);

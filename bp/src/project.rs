@@ -31,7 +31,7 @@ pub const VELOCITY: u8 = 127;
 pub const DEFAULT_BPM: f64 = 120.0;
 pub use fx::Rebanded;
 pub use sdk::division::{LEAST_BPM, MOST_BPM};
-pub use sdk::id::{LENGTH as ID_LENGTH, RowId};
+pub use sdk::id::RowId;
 pub const TRACKS: usize = 64;
 pub const SEND_COUNT: usize = 16;
 pub const RACK_ROWS: usize = 40;
@@ -277,7 +277,6 @@ impl Project {
         let mut project = Project::blank();
         project.add_midi_track(0);
         project.add_midi_track(1);
-        project.identify();
         project.seed();
         project
     }
@@ -353,6 +352,7 @@ impl Project {
         if !is_track_id(&track.id) || self.track_by_id(&track.id).is_some() {
             track.id = self.unused_id();
         }
+        track.rack = self.yielded(std::mem::take(&mut track.rack));
         track.inside = inside;
         self.tracks.insert(at, track);
     }
@@ -380,6 +380,24 @@ impl Project {
         RowId::fresh(|id| self.id_taken(id.as_str()))
     }
 
+    pub fn same_row_ids(&self, other: &Project) -> bool {
+        self.hosts().zip(other.hosts()).all(|(mine, theirs)| self.rack(mine).len() == other.rack(theirs).len() && self.rack(mine).iter().zip(other.rack(theirs)).all(|(a, b)| a.id().same(b.id())))
+    }
+
+    pub fn yielded(&self, rows: Vec<Row>) -> Vec<Row> {
+        let mut kept: Vec<RowId> = Vec::with_capacity(rows.len());
+        rows.into_iter()
+            .map(|mut row| {
+                let taken = |id: RowId, kept: &[RowId]| self.id_taken(id.as_str()) || kept.iter().any(|known| known.same(id));
+                if row.id().is_none() || taken(row.id(), &kept) {
+                    row.set_id(RowId::fresh(|id| taken(id, &kept)));
+                }
+                kept.push(row.id());
+                row
+            })
+            .collect()
+    }
+
     pub fn identify(&mut self) {
         for index in 0..self.tracks.len() {
             let id = &self.tracks[index].id;
@@ -387,18 +405,14 @@ impl Project {
                 self.tracks[index].id = self.unused_id();
             }
         }
-        let mut named: Vec<RowId> = Vec::new();
-        for host in self.hosts() {
-            for row in 0..self.rack(host).len() {
-                let id = self.rack(host)[row].id();
-                if id.is_none() || named.iter().any(|earlier| earlier.same(id)) {
-                    let fresh = self.unused_row_id();
-                    self.rack_mut(host)[row].set_id(fresh);
-                    named.push(fresh);
-                } else {
-                    named.push(id);
-                }
-            }
+        let mut named = std::collections::HashSet::new();
+        let unnamed: Vec<(Host, usize)> = self.hosts().flat_map(|host| (0..self.rack(host).len()).map(move |row| (host, row))).filter(|&(host, row)| {
+            let id = self.rack(host)[row].id();
+            id.is_none() || !named.insert(String::from(id.as_str()))
+        }).collect();
+        for (host, row) in unnamed {
+            let fresh = self.unused_row_id();
+            self.rack_mut(host)[row].set_id(fresh);
         }
     }
 

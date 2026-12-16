@@ -240,7 +240,8 @@ impl Project {
         self.relay(host, rows, &items)
     }
 
-    pub fn insert_rows(&mut self, host: Host, at: usize, mut new: Vec<Row>) -> (Vec<Option<usize>>, Range<usize>) {
+    pub fn insert_rows(&mut self, host: Host, at: usize, new: Vec<Row>) -> (Vec<Option<usize>>, Range<usize>) {
+        let mut new = self.yielded(new);
         settle_chains(&mut new);
         let mut rows = self.rack(host).clone();
         let before = rows.len();
@@ -254,7 +255,7 @@ impl Project {
     }
 
     pub fn insert_in_band(&mut self, host: Host, head: usize, band: usize, position: usize, new: Vec<Row>) -> (Vec<Option<usize>>, Range<usize>) {
-        let new: Vec<Row> = new.into_iter().filter(Row::chainable).collect();
+        let new = self.yielded(new.into_iter().filter(Row::chainable).collect());
         let mut rows = self.rack(host).clone();
         let before = rows.len();
         let mut items = layout(&rows, 0);

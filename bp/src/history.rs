@@ -102,6 +102,9 @@ impl History {
             && last.marks.range == marks.range
         {
             last.marks.from = marks.from;
+            if !last.project.same_row_ids(project) {
+                self.renamed(project);
+            }
             return;
         }
         self.push(step(project, path, song, marks));
@@ -173,6 +176,18 @@ impl History {
 
     pub fn every(&self) -> impl Iterator<Item = &Step> {
         self.past.iter().chain(&self.future)
+    }
+
+    fn renamed(&mut self, project: &Project) {
+        let tip = spelled(project);
+        let count = self.past.len();
+        if let Some(below) = count.checked_sub(2).and_then(|below| self.past[below].back.onto(&self.tip)) {
+            self.past[count - 2].back = Splice::between(&tip, &below);
+        }
+        if let Some(last) = self.past.last_mut() {
+            last.project = project.clone();
+        }
+        self.tip = tip;
     }
 
     fn push(&mut self, step: Step) {

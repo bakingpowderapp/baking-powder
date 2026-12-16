@@ -151,7 +151,7 @@ impl App {
         self.selection.track_picks = items(Some(&json), "picked_tracks").iter().filter_map(Json::as_i64).map(|track| track.max(0) as usize).collect();
         self.selection.settle(self.project.tracks.len());
         self.generators = items(Some(&json), "generators").iter().map(Generator::from_json).collect();
-        self.defaults = items(Some(&json), "defaults").iter().filter_map(Row::from_json).filter(Row::is_effect).collect();
+        self.defaults = items(Some(&json), "defaults").iter().filter_map(Row::from_json).filter(Row::is_effect).map(Row::unnamed).collect();
         settle_chains(&mut self.defaults);
         self.soloed = index(Some(&json), "send_solo", SEND_COUNT);
         self.open = json.get("open").and_then(Json::as_i64).map(|index| index.max(0) as usize);
@@ -204,6 +204,7 @@ impl App {
     }
 
     pub(super) fn commit(&mut self) {
+        self.project.identify();
         self.history.commit(&self.project, self.disk.path.as_deref(), self.disk.song, self.marks());
     }
 

@@ -282,6 +282,11 @@ pub fn row(project: &mut Project, index: usize, row: usize, sent: &Sent) -> Flat
     let copied = cored && moved.iter().any(|&at| rack[at].is_effect());
     let split = Track { id: String::new(), name: String::new(), brief: String::new(), sound: track.sound.clone(), sound_desc: track.sound_desc.clone(), solo: track.solo, mute: track.mute || !cored, gain: track.gain, delay_ms: track.delay_ms, sends: track.sends, rack: split_rack, clips, automation: Automation { curves, lfos }, audio: false, group: false, inside: false, folded: false, follows: None };
     let carries = last.is_some_and(|last| chain.contains(&last));
+    let removed: Vec<usize> = chain.iter().copied().filter(|&at| !rack[at].is_effect()).collect();
+    for &at in removed.iter().rev() {
+        project.remove_row(Host::Track(index), at);
+    }
+    project.tidy_rack(Host::Track(index));
     project.add_track(index + 1, split);
     project.settle_signals(Host::Track(index + 1));
     if carries {
@@ -291,10 +296,5 @@ pub fn row(project: &mut Project, index: usize, row: usize, sent: &Sent) -> Flat
             }
         }
     }
-    let removed: Vec<usize> = chain.iter().copied().filter(|&at| !rack[at].is_effect()).collect();
-    for &at in removed.iter().rev() {
-        project.remove_row(Host::Track(index), at);
-    }
-    project.tidy_rack(Host::Track(index));
     Flattened::Split { removed: removed.iter().fold(0, |bits, &at| bits | 1 << at), copied, muted: !cored }
 }

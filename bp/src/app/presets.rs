@@ -243,7 +243,7 @@ impl App {
         if !rack.get(index).is_some_and(Row::is_effect) {
             return;
         }
-        let kept = rack[group(rack, index)].to_vec();
+        let kept: Vec<Row> = rack[group(rack, index)].iter().map(|row| row.unnamed()).collect();
         let label = kept[0].label();
         match tops(&self.defaults).into_iter().find(|&top| self.defaults[top].same_kind(&kept[0])) {
             Some(top) => {
@@ -257,7 +257,7 @@ impl App {
 
     pub(super) fn fresh_effect(&self, kind: Kind) -> Vec<Row> {
         let known = tops(&self.defaults).into_iter().find(|&top| matches!(self.defaults[top], Row::Effect(slot) if slot.kind() == kind));
-        known.map_or_else(|| vec![Row::Effect(Slot::new(kind))], |top| self.defaults[group(&self.defaults, top)].iter().map(|row| row.renumbered(|_| None)).collect())
+        known.map_or_else(|| vec![Row::Effect(Slot::new(kind))], |top| self.defaults[group(&self.defaults, top)].iter().map(|row| row.renumbered(|_| None).unnamed()).collect())
     }
 
     pub(super) fn save_chords(&mut self, deck: usize) {

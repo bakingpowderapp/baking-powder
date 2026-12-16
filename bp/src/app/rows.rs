@@ -362,7 +362,9 @@ impl App {
 
     fn overwrite(&mut self, host: Host, copied: &Copied, carry: bool) -> usize {
         let held = self.held_strip();
+        let id = self.project.rack(host)[0].id();
         self.project.rack_mut(host)[0] = copied.row;
+        self.project.rack_mut(host)[0].set_id(id);
         self.project.automation_mut(host).clear_row(0);
         if carry {
             self.carry_lanes(host, 0, copied);

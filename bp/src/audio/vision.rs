@@ -453,7 +453,7 @@ fn keyed(project: &Project, rounds: &[Vec<(Host, usize)>]) -> Project {
     let mut key = project.clone();
     for &(host, index) in rounds.iter().flatten() {
         if let Some(Row::Effect(slot)) = key.rack_mut(host).get_mut(index) {
-            *slot = fx::Slot::new(slot.kind());
+            *slot = fx::Slot { id: slot.id, ..fx::Slot::new(slot.kind()) };
         }
         remove_levels(key.automation_mut(host), |aim| aim.row_or_top() == index);
     }

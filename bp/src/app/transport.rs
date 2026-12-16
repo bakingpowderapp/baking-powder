@@ -339,6 +339,7 @@ impl App {
     }
 
     pub(super) fn sync_audio(&mut self) {
+        self.project.identify();
         for (track, generator) in self.generators.iter_mut().enumerate() {
             if let Some(solo) = generator.core
                 && !self.project.tracks.get(track).is_some_and(|owner| owner.rack.get(solo.row).is_some_and(Row::is_core))

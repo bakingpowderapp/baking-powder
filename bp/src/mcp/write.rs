@@ -638,6 +638,7 @@ fn applied(host: &mut dyn Host, args: &Json) -> Result<String, String> {
         let revision = host.revisions().mark(&current);
         let (asked, mut after) = (stopped.as_ref().unwrap_or(&next), settled(&current, stopped.as_ref().unwrap_or(&next)));
         drawn(&mut after, &current, &given);
+        rows_drawn(&mut after, &current, asked);
         let displaced = aim::displaced(asked, &after);
         let mut out = previewed(revision, elsewhere, &operations, &current, &after, &strayed);
         let (racks, clips) = (Racks::of(&next, &held), Lists::clips(&next));
@@ -1808,6 +1809,44 @@ fn drawn(after: &mut Json, current: &Json, given: &[String]) {
         if let Json::Object(keys) = track
             && let Some((_, id)) = keys.iter_mut().find(|(key, _)| key == ID)
             && id.as_str().is_some_and(|id| !held.iter().chain(given).any(|known| known == id))
+        {
+            *id = Json::String(String::from(DRAWN));
+        }
+    }
+}
+
+fn racks_mut(document: &mut Json) -> Vec<&mut Vec<Json>> {
+    let Json::Object(fields) = document else {
+        return Vec::new();
+    };
+    let mut racks = Vec::new();
+    for (key, value) in fields.iter_mut() {
+        match (key.as_str(), value) {
+            ("tracks" | "returns", Json::Array(hosts)) => racks.extend(hosts.iter_mut().filter_map(rack)),
+            ("master", master) => racks.extend(rack(master)),
+            _ => {}
+        }
+    }
+    racks
+}
+
+fn rack(host: &mut Json) -> Option<&mut Vec<Json>> {
+    match host {
+        Json::Object(keys) => keys.iter_mut().find(|(key, _)| key == "rack").and_then(|(_, rows)| if let Json::Array(rows) = rows { Some(rows) } else { None }),
+        _ => None,
+    }
+}
+
+fn row_ids(document: &Json) -> Vec<String> {
+    racks_mut(&mut document.clone()).into_iter().flatten().filter_map(|row| row.get(ID)?.as_str().map(String::from)).collect()
+}
+
+fn rows_drawn(after: &mut Json, current: &Json, asked: &Json) {
+    let held: Vec<String> = row_ids(current).into_iter().chain(row_ids(asked)).collect();
+    for row in racks_mut(after).into_iter().flatten() {
+        if let Json::Object(keys) = row
+            && let Some((_, id)) = keys.iter_mut().find(|(key, _)| key == ID)
+            && id.as_str().is_some_and(|id| !held.iter().any(|known| known == id))
         {
             *id = Json::String(String::from(DRAWN));
         }

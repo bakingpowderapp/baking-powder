@@ -1,4 +1,4 @@
-use super::{Cores, Host, LaneLfo, Preset, Project, RACK_ROWS, Row, Sound, forced_ties, group, locked_arp, moved_lfos, pour, room, settle_chains, struck_at, taken, tops, transposed_at};
+use super::{Cores, Host, LaneLfo, Preset, Project, RACK_ROWS, Row, RowId, Sound, forced_ties, group, locked_arp, moved_lfos, pour, room, settle_chains, struck_at, taken, tops, transposed_at};
 use crate::arp::{Arp, Ties};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -56,6 +56,125 @@ fn keep_midi<'a>(rows: impl Iterator<Item = &'a mut Row>, locked: Option<Arp>, s
             }
         }
     }
+}
+
+enum Reshape {
+    Remove(usize),
+    Insert(usize),
+    Move(usize, usize),
+}
+
+fn alike(mine: &[Row], theirs: &[Row]) -> bool {
+    mine.len() == theirs.len() && mine.iter().zip(theirs).all(|(a, b)| a.same_kind(b))
+}
+
+fn pairs(count: usize) -> impl Iterator<Item = (usize, usize)> {
+    (0..count).flat_map(move |from| (0..count).map(move |to| (from, to))).filter(|(from, to)| from != to)
+}
+
+fn ahead(mine: &[Row], theirs: &[Row], same: impl Fn(&Row, &Row) -> bool) -> usize {
+    mine.iter().zip(theirs).take_while(|(a, b)| same(a, b)).count()
+}
+
+fn behind(mine: &[Row], theirs: &[Row], same: impl Fn(&Row, &Row) -> bool) -> usize {
+    mine.iter().rev().zip(theirs.iter().rev()).take_while(|(a, b)| same(a, b)).count()
+}
+
+fn spare(longer: &[Row], shorter: &[Row], same: impl Fn(&Row, &Row) -> bool + Copy) -> Option<usize> {
+    let at = shorter.len() - behind(longer, shorter, same);
+    (at <= ahead(longer, shorter, same)).then_some(at)
+}
+
+fn relocated(old: &[Row], new: &[Row], same: impl Fn(&Row, &Row) -> bool + Copy) -> Option<(usize, usize)> {
+    let (ahead, behind) = (ahead(old, new, same), behind(old, new, same));
+    let up: Vec<bool> = old.iter().skip(1).zip(new).map(|(mine, theirs)| same(mine, theirs)).collect();
+    let down: Vec<bool> = old.iter().zip(new.iter().skip(1)).map(|(mine, theirs)| same(mine, theirs)).collect();
+    pairs(old.len()).find(|&(from, to)| {
+        let (first, last) = (from.min(to), from.max(to));
+        let shifted = if from < to { &up } else { &down };
+        first <= ahead && last + behind + 1 >= old.len() && shifted[first..last].iter().all(|&fits| fits) && same(&old[from], &new[to])
+    })
+}
+
+fn reordered(old: &[Row], new: &[Row]) -> Option<(usize, usize)> {
+    let first = old.iter().zip(new).position(|(mine, theirs)| mine != theirs)?;
+    let last = old.iter().zip(new).rposition(|(mine, theirs)| mine != theirs)?;
+    if first == last {
+        None
+    } else if old[first] == new[last] && old[first + 1..=last] == new[first..last] {
+        Some((first, last))
+    } else if old[last] == new[first] && old[first..last] == new[first + 1..=last] {
+        Some((last, first))
+    } else {
+        None
+    }
+}
+
+fn stays(mine: &Row, theirs: &Row) -> bool {
+    let bare = |row: &Row| {
+        let mut row = *row;
+        row.set_times(1);
+        if let Row::Bus(bus) = &mut row {
+            bus.master = 0;
+        }
+        row
+    };
+    mine == theirs || mine.same_kind(theirs) && bare(mine) == bare(theirs)
+}
+
+fn reshape(old: &[Row], new: &[Row]) -> Reshape {
+    let ahead = ahead(old, new, stays);
+    let behind = behind(&old[ahead..], &new[ahead..], stays);
+    if old.len() > new.len() && ahead + behind == new.len() {
+        return Reshape::Remove(ahead);
+    }
+    if new.len() > old.len() && ahead + behind == old.len() {
+        return Reshape::Insert(ahead);
+    }
+    if old.len() == new.len() + 1
+        && let Some(at) = spare(old, new, Row::eq).or_else(|| spare(old, new, Row::same_kind))
+    {
+        return Reshape::Remove(at);
+    }
+    if new.len() == old.len() + 1
+        && let Some(at) = spare(new, old, Row::eq).or_else(|| spare(new, old, Row::same_kind))
+    {
+        return Reshape::Insert(at);
+    }
+    if old.len() == new.len()
+        && let Some((from, to)) = relocated(old, new, Row::eq).or_else(|| relocated(old, new, Row::same_kind))
+    {
+        return Reshape::Move(from, to);
+    }
+    let disagree = old.iter().zip(new).position(|(a, b)| !a.same_kind(b)).unwrap_or(old.len().min(new.len()));
+    if old.len() >= new.len() { Reshape::Remove(disagree) } else { Reshape::Insert(disagree) }
+}
+
+fn patched(old: &[Row], new: &[Row]) -> Vec<Option<usize>> {
+    let (mut rows, mut kept): (Vec<Row>, Vec<Option<usize>>) = (old.to_vec(), (0..old.len()).map(Some).collect());
+    let shift = |rows: &mut Vec<Row>, kept: &mut Vec<Option<usize>>, from: usize, to: usize| {
+        let row = rows.remove(from);
+        rows.insert(to, row);
+        let held = kept.remove(from);
+        kept.insert(to, held);
+    };
+    while !alike(&rows, new) {
+        match reshape(&rows, new) {
+            Reshape::Remove(at) => {
+                rows.remove(at);
+                kept.remove(at);
+            }
+            Reshape::Insert(at) => {
+                rows.insert(at, new[at]);
+                kept.insert(at, None);
+            }
+            Reshape::Move(from, to) => shift(&mut rows, &mut kept, from, to),
+        }
+    }
+    if let Some((from, to)) = reordered(&rows, new) {
+        shift(&mut rows, &mut kept, from, to);
+    }
+    kept
 }
 
 fn cores_of(rows: Vec<Row>, lfos: Vec<LaneLfo>) -> (Vec<Row>, Vec<LaneLfo>) {
@@ -139,8 +258,9 @@ impl Project {
             Preset::Row(row, chain, lfos) => (std::iter::once(row).chain(chain).collect(), lfos),
             Preset::Rack(Sound { rack, lfos }) => (rack, lfos),
         };
-        rows.iter_mut().for_each(|row| *row = row.renumbered(|_| None));
+        rows.iter_mut().for_each(|row| *row = row.renumbered(|_| None).unnamed());
         settle_chains(&mut rows);
+        let before = self.rack(host).clone();
         let rack = self.rack(host);
         let transposed = match (plan, swapped) {
             (Plan::Replaces | Plan::Cores, _) => transposed_at(rack),
@@ -173,7 +293,24 @@ impl Project {
             self.tracks[track].name_sound(named.0, named.1);
         }
         self.settle_lanes(host);
+        self.repatch(host, &before);
         landed
+    }
+
+    fn repatch(&mut self, host: Host, before: &[Row]) {
+        let after = self.rack(host).clone();
+        let held = |id: RowId| after.iter().any(|row| row.id().same(id));
+        for (at, from) in patched(before, &after).into_iter().enumerate() {
+            if let Some(id) = from.map(|from| before[from].id()).filter(|id| after[at].id().is_none() && !id.is_none() && !held(*id)) {
+                self.rack_mut(host)[at].set_id(id);
+            }
+        }
+        for at in 0..after.len() {
+            if self.rack(host)[at].id().is_none() {
+                let fresh = self.unused_row_id();
+                self.rack_mut(host)[at].set_id(fresh);
+            }
+        }
     }
 
     pub fn settle_lanes(&mut self, host: Host) {

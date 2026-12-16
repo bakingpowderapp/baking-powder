@@ -358,11 +358,8 @@ fn consolidated(project: &mut Project, scope: Scope, from: Beat, length: Beat, h
         return Err(format!("join {} at beat {} would run past beat {}, the song's limit", length.said, from.said, beats(LONGEST_TICKS)));
     }
     let bpm = project.bpm;
-    let (mut tracks, mut clips, mut cut, mut notes, mut silent, mut bounced) = (0, 0, 0, 0, 0, Vec::new());
+    let (mut tracks, mut clips, mut cut, mut empty, mut notes, mut silent, mut bounced) = (0, 0, 0, 0, 0, 0, Vec::new());
     for (index, track) in project.tracks.iter_mut().enumerate().filter(|(index, _)| scope.holds(*index)) {
-        if track.clone().take_between(start, end, bpm).is_empty() {
-            continue;
-        }
         let past = track.clips.iter().any(|clip| (clip.start < start && start < clip.end()) || (clip.start < end && end < clip.end()));
         let parts = track
             .join(start, end, bpm, |parts, span| {
@@ -371,6 +368,10 @@ fn consolidated(project: &mut Project, scope: Scope, from: Beat, length: Beat, h
                 Ok(file)
             })
             .map_err(|why: String| format!("tracks/{index}: {why}"))?;
+        if parts.is_empty() {
+            empty += 1;
+            continue;
+        }
         if past && matches!(parts.as_slice(), [part] if part.start == start && part.end() == end) {
             cut += 1;
         } else {
@@ -379,9 +380,9 @@ fn consolidated(project: &mut Project, scope: Scope, from: Beat, length: Beat, h
         silent += silent_in(&parts);
         (tracks, notes) = (tracks + 1, notes + merged_at(track, start).1);
     }
-    let none = if scope.whole() { "no track held clips to join there" } else { "no clips to join there" };
-    let said = listed([tally(tracks, "track", " joined").filter(|_| scope.whole()), tally(clips, "clip", " merged"), tally(cut, "clip", " running past them split at their edges"), tally(notes, "note", " kept"), tally(silent, "silent note", " lying beyond a clip's end dropped rather than sounded")].into_iter().chain(bounced.into_iter().map(Some)), none);
-    Ok(Did { lead: format!("Joined beats {} to {}", from.said, tidy(from.said + length.said)), on: None, rest: format!(", {}: {said}", bars(&[(start, end)])) })
+    let held = if scope.whole() { " laid where a track held nothing" } else { " laid where the track held nothing" };
+    let said: Vec<String> = [tally(tracks, "track", " joined").filter(|_| scope.whole()), tally(clips, "clip", " merged"), tally(cut, "clip", " running past them split at their edges"), tally(notes, "note", " kept"), tally(silent, "silent note", " lying beyond a clip's end dropped rather than sounded"), tally(empty, "empty clip", held)].into_iter().chain(bounced.into_iter().map(Some)).flatten().collect();
+    Ok(Did { lead: format!("Joined beats {} to {}", from.said, tidy(from.said + length.said)), on: None, rest: format!(", {}: {}", bars(&[(start, end)]), said.join(", ")) })
 }
 
 pub(super) fn stacked_clips(list: &[Json], document: &Json, steps: &[String], host: &dyn tools::Host, bounces: &mut tools::Bounces) -> Result<Vec<Edit>, String> {

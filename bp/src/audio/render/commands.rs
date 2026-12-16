@@ -236,25 +236,25 @@ impl Renderer {
                 self.seek_cursors();
                 self.resettle_notes();
             }
-            Message::Curves(curves) => {
-                self.gliding |= regained(&self.curves, &curves);
+            Message::Curves(curves, origins) => {
+                self.gliding = origins.bits(self.gliding) | regained(&self.curves, &curves, |index| origins.get(index));
                 let old = std::mem::replace(&mut self.curves, curves);
                 self.retire(Displaced::Curves(old));
             }
-            Message::Lfos(lfos, mut lagged) => {
-                carry(&mut lagged, &lfos, &self.lagged, &self.lfos);
+            Message::Lfos(lfos, mut lagged, origins) => {
+                carry(&mut lagged, &lfos, &self.lagged, &self.lfos, |index| origins.get(index));
                 let old = std::mem::replace(&mut self.lfos, lfos);
                 self.retire(Displaced::Lfos(old));
                 let old = std::mem::replace(&mut self.lagged, lagged);
                 self.retire(Displaced::Lagged(old));
             }
             Message::ReturnCurves(curves) => {
-                self.return_gliding |= regained(&self.return_curves, &curves);
+                self.return_gliding |= regained(&self.return_curves, &curves, Some);
                 let old = std::mem::replace(&mut self.return_curves, curves);
                 self.retire(Displaced::Curves(old));
             }
             Message::ReturnLfos(lfos, mut lagged) => {
-                carry(&mut lagged, &lfos, &self.return_lagged, &self.return_lfos);
+                carry(&mut lagged, &lfos, &self.return_lagged, &self.return_lfos, Some);
                 let old = std::mem::replace(&mut self.return_lfos, lfos);
                 self.retire(Displaced::Lfos(old));
                 let old = std::mem::replace(&mut self.return_lagged, lagged);
@@ -714,17 +714,21 @@ fn shift(from: usize, to: usize, mut swap: impl FnMut(usize)) {
     }
 }
 
-fn carry(fresh: &mut Lagged, lfos: &Lfos, held: &Lagged, known: &Lfos) {
-    for ((fresh, lfos), (held, known)) in fresh.iter_mut().zip(lfos).zip(held.iter().zip(known)) {
+fn carry(fresh: &mut Lagged, lfos: &Lfos, held: &Lagged, known: &Lfos, origin: impl Fn(usize) -> Option<usize>) {
+    for (index, (fresh, lfos)) in fresh.iter_mut().zip(lfos).enumerate() {
+        let Some((smoothed, aimed)) = origin(index).and_then(|from| held.get(from).zip(known.get(from))) else {
+            continue;
+        };
         for (slot, lfo) in fresh.iter_mut().zip(lfos) {
-            if let Some(at) = known.iter().position(|old| old.aim == lfo.aim) {
-                *slot = held.get(at).copied().flatten();
+            if let Some(at) = aimed.iter().position(|old| old.aim == lfo.aim) {
+                *slot = smoothed.get(at).copied().flatten();
             }
         }
     }
 }
 
-fn regained(old: &Curves, new: &Curves) -> u64 {
+fn regained(old: &Curves, new: &Curves, origin: impl Fn(usize) -> Option<usize>) -> u64 {
     let gained = |lanes: &[Curve]| lanes.iter().any(|curve| curve.aim == Aim::Gain && curve.lfo.is_none());
-    old.iter().zip(new.iter()).enumerate().filter(|(_, (old, new))| !gained(old) && gained(new)).fold(0, |mask, (index, _)| mask | 1u64.checked_shl(index as u32).unwrap_or(0))
+    let was_plain = |index: usize| origin(index).and_then(|from| old.get(from)).is_some_and(|old| !gained(old));
+    new.iter().enumerate().filter(|(index, new)| was_plain(*index) && gained(new)).fold(0, |mask, (index, _)| mask | 1u64.checked_shl(index as u32).unwrap_or(0))
 }

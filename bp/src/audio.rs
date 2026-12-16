@@ -303,6 +303,23 @@ pub(crate) struct Alone {
     effects: bool,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct Origins([Option<u8>; TRACKS]);
+
+impl Origins {
+    fn of(kept: &[Option<usize>]) -> Origins {
+        Origins(std::array::from_fn(|index| kept.get(index).copied().flatten().and_then(|from| u8::try_from(from).ok())))
+    }
+
+    fn get(&self, index: usize) -> Option<usize> {
+        self.0.get(index).copied().flatten().map(usize::from)
+    }
+
+    fn bits(&self, held: u64) -> u64 {
+        (0..TRACKS).filter(|&index| self.get(index).is_some_and(|from| held >> from & 1 != 0)).fold(0, |bits, index| bits | 1 << index)
+    }
+}
+
 impl Alone {
     fn of(solo: CoreSolo, places: &[usize]) -> Alone {
         let rows = copies(places, solo.row);
@@ -518,8 +535,8 @@ pub(crate) enum Message {
     NoteOff { track: usize, midi: u8 },
     Song(Box<Song>),
     Leaders { leaders: [u8; TRACKS], order: [u8; TRACKS] },
-    Curves(Box<Curves>),
-    Lfos(Box<Lfos>, Lagged),
+    Curves(Box<Curves>, Origins),
+    Lfos(Box<Lfos>, Lagged, Origins),
     ReturnCurves(Box<Curves>),
     ReturnLfos(Box<Lfos>, Lagged),
     Tempo { bpm: f64 },
@@ -545,7 +562,7 @@ impl Message {
             Message::Remove { .. } => RACK_ROWS + STRIP_PARTS,
             Message::Timing(_) => TRACKS + 1,
             Message::Twins { .. } => RACK_ROWS + 2,
-            Message::InsertRow { .. } | Message::RemoveRow { .. } | Message::Vision { .. } | Message::Plays { .. } | Message::Preview(_) | Message::Rehearse(_) | Message::Song(_) | Message::Curves(_) | Message::ReturnCurves(_) => 1,
+            Message::InsertRow { .. } | Message::RemoveRow { .. } | Message::Vision { .. } | Message::Plays { .. } | Message::Preview(_) | Message::Rehearse(_) | Message::Song(_) | Message::Curves(..) | Message::ReturnCurves(_) => 1,
             Message::Row { .. } | Message::Forget { .. } | Message::Lfos(..) | Message::ReturnLfos(..) => 2,
             Message::RenewRow { .. } => 3,
             Message::Move { .. } | Message::MoveRow { .. } | Message::Strip { .. } | Message::Sends { .. } | Message::Master { .. } | Message::Return { .. } | Message::SendSolo { .. } | Message::CoreSolo { .. } | Message::PreviewGain { .. } | Message::PreviewFrom { .. } | Message::NoteOn { .. } | Message::NoteOff { .. } | Message::Leaders { .. } | Message::Tempo { .. } | Message::Key { .. } | Message::Metronome { .. } | Message::Play { .. } | Message::Export { .. } | Message::Measure { .. } | Message::Place { .. } | Message::Stop | Message::Loop { .. } | Message::Begin | Message::Split | Message::Commit => 0,

@@ -10,6 +10,7 @@ const QUEUE: usize = 4096;
 
 #[derive(Clone, PartialEq)]
 struct Mirror {
+    id: String,
     gain: f32,
     heard: bool,
     pours: bool,

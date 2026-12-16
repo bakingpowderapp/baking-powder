@@ -293,7 +293,7 @@ impl Audio {
         let played = played(&track.rack, at);
         let rack = self.link.rack(&played);
         self.link.send(Message::Insert { at, rack, strip: Strip::fresh(self.link.max_frames, cap(self.link.sample_rate)) });
-        self.tracks.insert(at, Mirror { gain: 1.0, heard: true, pours: true, unmuted: true, twinned: false, group: None, sends: [0.0; SEND_COUNT], rack: played, places: places(&track.rack), written: track.rack.clone(), lingering: Vec::new(), solo: None, level: (0.0, 0.0), gauges: [0.0; RACK_ROWS], signals: [0.0; RACK_ROWS], strips: NO_STRIPS, plays: Vec::new(), was: None });
+        self.tracks.insert(at, Mirror { id: track.id.clone(), gain: 1.0, heard: true, pours: true, unmuted: true, twinned: false, group: None, sends: [0.0; SEND_COUNT], rack: played, places: places(&track.rack), written: track.rack.clone(), lingering: Vec::new(), solo: None, level: (0.0, 0.0), gauges: [0.0; RACK_ROWS], signals: [0.0; RACK_ROWS], strips: NO_STRIPS, plays: Vec::new(), was: None });
     }
 
     pub fn remove(&mut self, at: usize) {
@@ -307,6 +307,58 @@ impl Audio {
         self.link.send(Message::Move { from, to });
         let mirror = self.tracks.remove(from);
         self.tracks.insert(to, mirror);
+    }
+
+    fn follow(&mut self, tracks: &[Track]) {
+        let mut claimed = vec![false; tracks.len()];
+        let partners: Vec<Option<usize>> = self
+            .tracks
+            .iter()
+            .map(|mirror| {
+                let at = (0..tracks.len()).find(|&at| !claimed[at] && tracks[at].id == mirror.id)?;
+                claimed[at] = true;
+                Some(at)
+            })
+            .collect();
+        for at in (0..partners.len()).rev().filter(|&at| partners[at].is_none()) {
+            self.remove(at);
+        }
+        let mut seats: Vec<usize> = partners.into_iter().flatten().collect();
+        for (at, track) in tracks.iter().enumerate() {
+            match seats.iter().position(|&seat| seat == at) {
+                Some(from) if from == at => {}
+                Some(from) => {
+                    self.move_track(from, at);
+                    let seat = seats.remove(from);
+                    seats.insert(at, seat);
+                }
+                None => {
+                    self.insert(at, track);
+                    seats.insert(at, at);
+                }
+            }
+        }
+    }
+
+    fn restore(&self, project: &Project, gone: &Gone) {
+        for &index in &gone.volume {
+            self.resend_strip(index);
+        }
+        for &index in &gone.sends {
+            self.resend_sends(index);
+        }
+        for &(track, row) in &gone.rows {
+            self.resend_row(project, track, row);
+        }
+    }
+
+    fn restore_returns(&self, project: &Project, gone: &Gone) {
+        for &index in &gone.volume {
+            self.resend_return_gain(index);
+        }
+        for &(index, row) in &gone.rows {
+            self.resend_return_row(project, index, row);
+        }
     }
 
     pub fn clear(&mut self) {
@@ -343,12 +395,7 @@ impl Audio {
         self.link.open();
         let loose = project.loosened(&self.grips);
         let written = &*loose;
-        while self.tracks.len() > written.tracks.len() {
-            self.remove(self.tracks.len() - 1);
-        }
-        for (at, track) in written.tracks.iter().enumerate().skip(self.tracks.len()) {
-            self.insert(at, track);
-        }
+        self.follow(&written.tracks);
         for (mirror, track) in self.tracks.iter_mut().zip(&written.tracks).filter(|(mirror, track)| mirror.written != track.rack) {
             mirror.lingering = carried(&mirror.written, &mirror.lingering, &track.rack);
             mirror.written.clone_from(&track.rack);
@@ -451,67 +498,40 @@ impl Audio {
             self.leaders = leaders;
             self.link.send(Message::Leaders { leaders: leaders.0, order: leaders.1 });
         }
+        let origin = |index: usize| kept.tracks.get(index).copied().flatten();
+        let origins = Origins::of(&kept.tracks);
+        let reordered = (0..kept.tracks.len()).any(|index| origin(index) != Some(index));
+        let rows: Vec<&[Option<usize>]> = kept.rows.iter().map(Vec::as_slice).collect();
         let curves: Curves = tracks.iter().map(|track| track.automation.curves.clone()).collect();
-        if curves != self.curves {
-            let restored: Vec<usize> = volume_gone(&curves, &self.curves, |curve| &curve.aim).collect();
-            let resent = sends_gone(&curves, &self.curves, |curve| &curve.aim);
-            let freed = lanes_gone(&curves, &self.curves, |curve| &curve.aim);
+        if reordered || curves != self.curves {
+            let gone = gone(&curves, &self.curves, origin, &rows, |curve| &curve.aim);
             self.curves = curves.clone();
-            self.link.send(Message::Curves(Box::new(curves)));
-            for index in restored {
-                self.resend_strip(index);
-            }
-            for index in resent {
-                self.resend_sends(index);
-            }
-            for (track, row) in freed {
-                self.resend_row(project, track, row);
-            }
+            self.link.send(Message::Curves(Box::new(curves), origins));
+            self.restore(project, &gone);
         }
         let lfos: Lfos = tracks.iter().map(|track| song_lfos(&track.automation, &track.rack)).collect();
-        if lfos != self.lfos {
-            let restored: Vec<usize> = volume_gone(&lfos, &self.lfos, |lfo| &lfo.aim).collect();
-            let resent = sends_gone(&lfos, &self.lfos, |lfo| &lfo.aim);
-            let freed = lanes_gone(&lfos, &self.lfos, |lfo| &lfo.aim);
+        if reordered || lfos != self.lfos {
+            let gone = gone(&lfos, &self.lfos, origin, &rows, |lfo| &lfo.aim);
             self.lfos = lfos.clone();
             let lagged = unlagged(&lfos);
-            self.link.send(Message::Lfos(Box::new(lfos), lagged));
-            for index in restored {
-                self.resend_strip(index);
-            }
-            for index in resent {
-                self.resend_sends(index);
-            }
-            for (track, row) in freed {
-                self.resend_row(project, track, row);
-            }
+            self.link.send(Message::Lfos(Box::new(lfos), lagged, origins));
+            self.restore(project, &gone);
         }
+        let return_rows: Vec<&[Option<usize>]> = kept.returns.iter().chain(std::iter::once(&kept.master)).map(Vec::as_slice).collect();
         let return_curves: Curves = project.returns().map(|ret| ret.automation.curves.clone()).collect();
         if return_curves != self.return_curves {
-            let restored: Vec<usize> = volume_gone(&return_curves, &self.return_curves, |curve| &curve.aim).collect();
-            let freed = lanes_gone(&return_curves, &self.return_curves, |curve| &curve.aim);
+            let gone = gone(&return_curves, &self.return_curves, Some, &return_rows, |curve| &curve.aim);
             self.return_curves = return_curves.clone();
             self.link.send(Message::ReturnCurves(Box::new(return_curves)));
-            for index in restored {
-                self.resend_return_gain(index);
-            }
-            for (index, row) in freed {
-                self.resend_return_row(project, index, row);
-            }
+            self.restore_returns(project, &gone);
         }
         let return_lfos: Lfos = project.returns().map(|ret| song_lfos(&ret.automation, &ret.rack)).collect();
         if return_lfos != self.return_lfos {
-            let restored: Vec<usize> = volume_gone(&return_lfos, &self.return_lfos, |lfo| &lfo.aim).collect();
-            let freed = lanes_gone(&return_lfos, &self.return_lfos, |lfo| &lfo.aim);
+            let gone = gone(&return_lfos, &self.return_lfos, Some, &return_rows, |lfo| &lfo.aim);
             self.return_lfos = return_lfos.clone();
             let lagged = unlagged(&return_lfos);
             self.link.send(Message::ReturnLfos(Box::new(return_lfos), lagged));
-            for index in restored {
-                self.resend_return_gain(index);
-            }
-            for (index, row) in freed {
-                self.resend_return_row(project, index, row);
-            }
+            self.restore_returns(project, &gone);
         }
         let timing = Timing::of(project, self.link.sample_rate);
         if reshaped || timing != self.timing {
@@ -594,26 +614,33 @@ fn looped(leaders: &[Option<usize>], track: usize) -> Option<usize> {
     None
 }
 
-fn lanes_gone<T>(now: &[Vec<T>], before: &[Vec<T>], key: impl Fn(&T) -> &Aim + Copy) -> Vec<(usize, usize)> {
-    let mut freed: Vec<(usize, usize)> = now
-        .iter()
-        .zip(before)
-        .enumerate()
-        .flat_map(|(track, (now, before))| {
-            before.iter().filter(move |lane| !now.iter().any(|kept| key(kept) == key(lane))).map(move |lane| (track, key(lane).row_or_top()))
-        })
-        .collect();
-    freed.sort_unstable();
-    freed.dedup();
-    freed
+#[derive(Default)]
+struct Gone {
+    volume: Vec<usize>,
+    sends: Vec<usize>,
+    rows: Vec<(usize, usize)>,
 }
 
-fn sends_gone<T>(now: &[Vec<T>], before: &[Vec<T>], key: impl Fn(&T) -> &Aim + Copy) -> Vec<usize> {
-    let gone = |now: &[T], lane: &T| matches!(key(lane), Aim::Send(_)) && !now.iter().any(|kept| key(kept) == key(lane));
-    now.iter().zip(before).enumerate().filter(|(_, (now, before))| before.iter().any(|lane| gone(now, lane))).map(|(index, _)| index).collect()
-}
-
-fn volume_gone<'a, T>(now: &'a [Vec<T>], before: &'a [Vec<T>], aim: impl Fn(&T) -> &Aim + 'a) -> impl Iterator<Item = usize> + 'a {
-    let has_volume = move |lanes: &[T]| lanes.iter().any(|lane| *aim(lane) == Aim::Gain);
-    now.iter().zip(before).enumerate().filter(move |(_, (now, before))| has_volume(before) && !has_volume(now)).map(|(index, _)| index)
+fn gone<T>(now: &[Vec<T>], before: &[Vec<T>], origin: impl Fn(usize) -> Option<usize>, kept: &[&[Option<usize>]], aim: impl Fn(&T) -> &Aim) -> Gone {
+    let mut gone = Gone::default();
+    for (index, lanes) in now.iter().enumerate() {
+        let was = origin(index).and_then(|from| before.get(from)).map_or(&[][..], Vec::as_slice);
+        let rows = kept.get(index).copied().unwrap_or_default();
+        let landed = |row: usize| rows.iter().position(|&from| from == Some(row));
+        let landings = was.iter().filter_map(|lane| {
+            let mut landing = aim(lane).clone();
+            landing.remap(&landed).then_some(landing)
+        });
+        let lost: Vec<Aim> = landings.filter(|landing| !lanes.iter().any(|lane| aim(lane) == landing)).collect();
+        if lost.contains(&Aim::Gain) {
+            gone.volume.push(index);
+        }
+        if lost.iter().any(|lost| matches!(lost, Aim::Send(_))) {
+            gone.sends.push(index);
+        }
+        gone.rows.extend(lost.iter().filter_map(Aim::row).map(|row| (index, row)));
+    }
+    gone.rows.sort_unstable();
+    gone.rows.dedup();
+    gone
 }

@@ -949,16 +949,12 @@ pub(super) fn fresh(app: &dyn tools::Host, row: &Json, place: &[String], kept: &
         (Json::Object(_), None, Some(kind)) => app.fresh_rows(kind),
         _ => Vec::new(),
     };
-    let (Json::Object(written), Some(Json::Object(mut fields))) = (row, rows.first().map(Row::to_json)) else {
+    let (Json::Object(written), Some(mut merged @ Json::Object(_))) = (row, rows.first().map(Row::to_json)) else {
         return (row.clone(), Vec::new());
     };
     for (key, value) in written {
-        match fields.iter_mut().find(|(known, _)| known == key) {
-            Some((_, kept)) => *kept = value.clone(),
-            None => fields.push((key.clone(), value.clone())),
-        }
+        merged.set(key, value.clone());
     }
-    let merged = Json::Object(fields);
     let Some(count) = Row::from_json(&merged).and_then(|head| head.parallel().map(|parallel| parallel.count())) else {
         return (merged, Vec::new());
     };
@@ -1565,15 +1561,9 @@ fn placed(held: usize, moved: &[Shift]) -> Vec<Option<usize>> {
 }
 
 fn tag(clip: &mut Json, track: usize, index: usize) {
-    let Json::Object(fields) = clip else {
-        return;
-    };
-    let own = fields.iter().find(|(key, _)| key == "name").and_then(|(_, name)| name.as_str()).unwrap_or_default();
+    let own = clip.get("name").and_then(Json::as_str).unwrap_or_default();
     let tagged = Json::String(format!("{CLIP_TAG}{track}:{index}{CLIP_TAG}{own}"));
-    match fields.iter_mut().find(|(key, _)| key == "name") {
-        Some((_, name)) => *name = tagged,
-        None => fields.push((String::from("name"), tagged)),
-    }
+    clip.set("name", tagged);
 }
 
 fn untag(clip: &mut Json) -> Option<(usize, usize)> {

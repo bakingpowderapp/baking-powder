@@ -2248,14 +2248,12 @@ fn whole_lines(wholes: &[Whole], clips: &Lists) -> Vec<String> {
 }
 
 fn unmarked(json: &mut Json) {
-    match json {
-        Json::Object(fields) => {
+    path::walk_mut(json, &mut Vec::new(), &mut |value, _, _| {
+        if let Json::Object(fields) = value {
             fields.retain(|(key, _)| key != WHOLE);
-            fields.iter_mut().for_each(|(_, value)| unmarked(value));
         }
-        Json::Array(items) => items.iter_mut().for_each(unmarked),
-        _ => {}
-    }
+        true
+    });
 }
 
 #[derive(Clone, Copy)]

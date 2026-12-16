@@ -353,13 +353,7 @@ pub(super) fn transposed(found: &Json, semitones: &Json, at: &str, filter: &Filt
     if song && !filter.any() {
         let was = Root::from_name(next.get("root").and_then(Json::as_str).unwrap_or("C")).unwrap_or(Root::C);
         let now = Root::ALL[(was.index() as i64 + steps as i64).rem_euclid(Root::ALL.len() as i64) as usize];
-        if let Json::Object(fields) = &mut next {
-            let root = Json::String(String::from(now.name()));
-            match fields.iter_mut().find(|(key, _)| key == "root") {
-                Some((_, value)) => *value = root,
-                None => fields.push((String::from("root"), root)),
-            }
-        }
+        next.set("root", Json::String(String::from(now.name())));
         said.push(format!("root {} to {}", was.name(), now.name()));
     }
     Ok((next, format!("Transposed {at} by {steps}: {}", said.join("; "))))

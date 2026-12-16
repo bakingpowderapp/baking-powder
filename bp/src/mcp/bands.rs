@@ -246,17 +246,11 @@ fn banded_list(bands: Option<&Json>, kept: [usize; CHAINS], place: &[String], li
 }
 
 pub(super) fn row_with_rows(row: &Json, kept: [usize; CHAINS], place: &[String], lines: &mut Vec<Placed>) -> Json {
-    let Json::Object(fields) = row else {
-        return row.clone();
-    };
-    let mut fields = fields.clone();
-    let at = fields.iter().position(|(key, _)| key == BANDS);
-    match (banded_list(at.map(|at| &fields[at].1), kept, place, lines), at) {
-        (Some(list), Some(at)) => fields[at].1 = list,
-        (Some(list), None) => fields.push((String::from(BANDS), list)),
-        (None, _) => {}
+    let mut row = row.clone();
+    if let Some(list) = banded_list(row.get(BANDS), kept, place, lines) {
+        row.set(BANDS, list);
     }
-    Json::Object(fields)
+    row
 }
 
 pub(super) fn unchained(row: &Json, place: &[String], lines: &mut Vec<Placed>) -> Json {

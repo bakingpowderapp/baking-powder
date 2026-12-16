@@ -91,14 +91,11 @@ impl Site {
         let Json::Object(own) = &self.preset else {
             return Json::Null;
         };
-        let mut landed: Fields = own.iter().filter(|(key, _)| !left_out.contains(&key.as_str())).cloned().collect();
+        let mut landed = Json::Object(own.iter().filter(|(key, _)| !left_out.contains(&key.as_str())).cloned().collect());
         for (key, value) in &self.beside {
-            match landed.iter_mut().find(|(known, _)| known == key) {
-                Some((_, slot)) => *slot = value.clone(),
-                None => landed.push((key.clone(), value.clone())),
-            }
+            landed.set(key, value.clone());
         }
-        Json::Object(landed)
+        landed
     }
 
     fn placeholder(&self) -> Json {

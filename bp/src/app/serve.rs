@@ -6,8 +6,7 @@ use crate::wav::Wav;
 use std::sync::atomic::AtomicUsize;
 use fx::Params;
 use crate::mcp::{self, Host, Shelf};
-use crate::project::{BEATS_PER_BAR, LEAST_BPM, MOST_BPM, Row, SEND_COUNT, chained};
-use std::cmp::Reverse;
+use crate::project::{BEATS_PER_BAR, LEAST_BPM, MOST_BPM, Row, RowId, SEND_COUNT, chained};
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 const REMEMBERED: usize = 4;
@@ -896,46 +895,12 @@ fn followed(generator: Generator, rows: &[Option<usize>], armed: impl FnOnce(aut
     Generator { core: generator.core.and_then(|solo| lands(solo.row).map(|row| CoreSolo { row, ..solo })), open: generator.open.and_then(lands), armed: generator.armed.and_then(armed) }
 }
 
+pub(super) fn same_row(was: RowId, now: RowId) -> bool {
+    !was.is_none() && was.same(now)
+}
+
 pub(super) fn landings(old: &[Row], new: &[Row]) -> Vec<Option<usize>> {
-    let same = |was: &Row, now: &Row| match (was, now) {
-        (Row::Core(mine), Row::Core(theirs)) => mine.seed == theirs.seed,
-        _ => was == now,
-    };
-    let better = |a: (usize, usize), b: (usize, usize)| if (a.0, Reverse(a.1)) >= (b.0, Reverse(b.1)) { a } else { b };
-    let paired = |best: &[Vec<(usize, usize)>], was: usize, now: usize| (best[was][now].0 + 1, best[was][now].1 + was.abs_diff(now));
-    let mut best = vec![vec![(0, 0); new.len() + 1]; old.len() + 1];
-    for was in 0..old.len() {
-        for now in 0..new.len() {
-            let skipped = better(best[was][now + 1], best[was + 1][now]);
-            best[was + 1][now + 1] = if same(&old[was], &new[now]) { better(paired(&best, was, now), skipped) } else { skipped };
-        }
-    }
-    let mut lands = vec![None; old.len()];
-    let (mut was, mut now) = (old.len(), new.len());
-    while was > 0 && now > 0 {
-        if same(&old[was - 1], &new[now - 1]) && best[was][now] == paired(&best, was - 1, now - 1) {
-            lands[was - 1] = Some(now - 1);
-            (was, now) = (was - 1, now - 1);
-        } else if best[was][now] == best[was - 1][now] {
-            was -= 1;
-        } else {
-            now -= 1;
-        }
-    }
-    let mut free: Vec<bool> = (0..new.len()).map(|now| !lands.contains(&Some(now))).collect();
-    let passes: [&dyn Fn(usize, usize) -> bool; 3] = [&|was: usize, now: usize| same(&old[was], &new[now]), &|was: usize, now: usize| old[was].same_kind(&new[now]), &|was: usize, now: usize| was == now];
-    for alike in passes {
-        for (was, land) in lands.iter_mut().enumerate() {
-            if land.is_none()
-                && let Some(now) = (0..new.len()).find(|&now| free[now] && alike(was, now))
-            {
-                *land = Some(now);
-                free[now] = false;
-            }
-        }
-    }
-    let twin = |was: usize| (0..old.len()).filter(|&twin| lands[twin].is_some() && old[twin] == old[was]).min_by_key(|&twin| twin.abs_diff(was)).and_then(|twin| lands[twin]);
-    (0..old.len()).map(|was| lands[was].or_else(|| twin(was))).collect()
+    old.iter().map(|was| new.iter().position(|now| same_row(was.id(), now.id()))).collect()
 }
 
 fn named(names: &[&str]) -> String {

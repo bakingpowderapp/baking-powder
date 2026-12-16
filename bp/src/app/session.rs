@@ -2,9 +2,10 @@ use super::*;
 use super::edit::Clipboard;
 use super::generator::Generator;
 use super::region::Covered;
-use super::serve::{armed_landed, landings};
+use super::serve::{armed_landed, landings, same_row};
 use super::settings::Settings;
 use super::sorry::Sorry;
+use crate::project::RowId;
 
 pub(super) fn pick_key(json: &Json) -> Option<(usize, i32)> {
     let pair = json.as_array()?;
@@ -14,6 +15,8 @@ pub(super) fn pick_key(json: &Json) -> Option<(usize, i32)> {
 fn origins(old: &Project, new: &Project) -> Vec<Option<usize>> {
     new.tracks.iter().map(|track| old.track_by_id(&track.id)).collect()
 }
+
+type ShownFace = (RowId, &'static str, usize, Option<usize>);
 
 fn landed(origins: &[Option<usize>], track: usize) -> Option<usize> {
     origins.iter().position(|&from| from == Some(track))
@@ -310,7 +313,7 @@ impl App {
     }
 
     pub(super) fn follow_project(&mut self, project: Project, rebanded: &[(Host, usize, Rebanded)]) -> Vec<usize> {
-        let held = self.held_strip();
+        let (held, shown) = (self.held_strip(), self.shown_face());
         let origins = self.carry_tracks(&project);
         let track = landed(&origins, self.selection.track);
         let lost = self.monitored.is_none() && track.is_none();
@@ -319,7 +322,7 @@ impl App {
             armed_landed(&project, rebanded, &landings(self.project.rack(owner), project.rack(at)), at, armed).map(|armed| (at, armed))
         });
         let picked = self.follow_rows(&project, &origins, rebanded);
-        self.settle_project(project, track, held);
+        self.settle_project(project, track, held, shown);
         if lost {
             self.armed = self.generator(self.selection.track).armed;
             self.arrive();
@@ -349,15 +352,16 @@ impl App {
         self.recover_missing();
     }
 
-    fn settle_project(&mut self, project: Project, track: Option<usize>, held: Option<(Host, automation::Armed)>) {
-        let (kind, page, band) = (self.shown_kind(), self.face.page(), self.picture.band);
+    fn settle_project(&mut self, project: Project, track: Option<usize>, held: Option<(Host, automation::Armed)>, shown: Option<ShownFace>) {
         self.project = project;
         self.selection.track = track.unwrap_or(self.selection.track);
         self.selection.settle(self.project.tracks.len());
         self.drop_lost_picks();
         self.settle_armed();
         self.show(self.open);
-        if self.shown_kind() == kind {
+        if let Some((id, kind, page, band)) = shown
+            && self.shown_face().is_some_and(|(now, kind_now, ..)| same_row(id, now) && kind == kind_now)
+        {
             self.face.turn(page);
             self.picture.band = band;
         }
@@ -369,8 +373,8 @@ impl App {
         self.menu.take_if(|menu| matches!(menu, Menu::Add(_) | Menu::Follow(_)));
     }
 
-    fn shown_kind(&self) -> Option<&'static str> {
-        self.shown().map(|(host, row)| self.project.rack(host)[row].label())
+    fn shown_face(&self) -> Option<ShownFace> {
+        self.shown().map(|(host, row)| self.project.rack(host)[row]).map(|row| (row.id(), row.label(), self.face.page(), self.picture.band))
     }
 
     pub(super) fn drop_lost_picks(&mut self) {

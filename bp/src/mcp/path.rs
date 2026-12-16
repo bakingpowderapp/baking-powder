@@ -18,6 +18,7 @@ const STANDS_IN: &str = "in place of";
 const END: &str = "end";
 const FOLDS: [&str; 6] = ["notes", "clips", "rack", "curves", "lfos", "palette"];
 const TRACK_LIST: &str = "tracks";
+const REFERENCES: [&str; 2] = ["follows", "sourceTrack"];
 
 pub(super) fn steps(path: &str) -> Vec<String> {
     path.split(['/', '.', '[', ']']).filter(|step| !step.is_empty()).map(String::from).collect()
@@ -540,15 +541,14 @@ impl Compared {
     }
 
     pub(super) fn aligned(&self, then: &Json) -> Json {
-        let old = tracks_of(then);
-        let tracks = self.places.iter().map(|place| place.and_then(|place| old.get(place)).cloned().unwrap_or(Json::Null)).collect();
-        let mut aligned = then.clone();
-        if let Json::Object(fields) = &mut aligned
-            && let Some((_, list)) = fields.iter_mut().find(|(key, _)| key == TRACK_LIST)
-        {
-            *list = Json::Array(tracks);
-        }
-        aligned
+        aligned(then, &self.places)
+    }
+
+    pub(super) fn values(self) -> Vec<Change> {
+        self.changes.into_iter().filter_map(|change| match change.was {
+            Was::Held(before) => Some(Change { at: change.at, before }),
+            Was::Moved(_) | Was::Removed(_) => None,
+        }).collect()
     }
 
     pub(super) fn shifted(&self, steps: &[String]) -> Option<Changed> {
@@ -580,19 +580,42 @@ fn track_id(track: &Json) -> Option<&str> {
     track.get("id").and_then(Json::as_str).filter(|id| is_track_id(id))
 }
 
-pub(super) fn compared(then: &Json, now: &Json) -> Compared {
-    let (old, new) = (tracks_of(then), tracks_of(now));
+fn placed(old: &[Json], new: &[Json]) -> Vec<Option<usize>> {
     let mut places: Vec<Option<usize>> = Vec::with_capacity(new.len());
     for track in new {
         let place = track_id(track).and_then(|id| old.iter().position(|was| track_id(was) == Some(id))).filter(|place| !places.contains(&Some(*place)));
         places.push(place);
     }
+    places
+}
+
+fn aligned(then: &Json, places: &[Option<usize>]) -> Json {
+    let old = tracks_of(then);
+    let tracks = places.iter().map(|place| place.and_then(|place| old.get(place)).cloned().unwrap_or(Json::Null)).collect();
+    let mut aligned = then.clone();
+    if let Json::Object(fields) = &mut aligned
+        && let Some((_, list)) = fields.iter_mut().find(|(key, _)| key == TRACK_LIST)
+    {
+        *list = Json::Array(tracks);
+    }
+    aligned
+}
+
+pub(super) fn revised(then: &Json, now: &Json) -> Compared {
+    let mut revised = compared(then, now);
+    revised.changes.retain(|change| change.at.first().is_none_or(|step| !MOVING.contains(&step.as_str())));
+    revised
+}
+
+pub(super) fn compared(then: &Json, now: &Json) -> Compared {
+    let (old, new) = (tracks_of(then), tracks_of(now));
+    let places = placed(old, new);
     let (Json::Object(before), Json::Object(after)) = (then, now) else {
         return Compared { changes: changes(then, now).into_iter().map(Changed::held).collect(), places };
     };
     let mut out = Vec::new();
     let added = after.iter().filter(|(key, _)| !before.iter().any(|(known, _)| known == key));
-    for (key, _) in before.iter().chain(added).filter(|(key, _)| !PASSING.contains(&key.as_str()) && !MOVING.contains(&key.as_str())) {
+    for (key, _) in before.iter().chain(added).filter(|(key, _)| !PASSING.contains(&key.as_str())) {
         match (then.get(key), now.get(key)) {
             (Some(Json::Array(_)), Some(Json::Array(_))) if key == TRACK_LIST => tracked(old, new, &places, &mut out),
             (was, is) => {
@@ -743,15 +766,88 @@ fn holder(at: &[String]) -> &[String] {
     at[..at.len().saturating_sub(1)].iter().rposition(|step| step.parse::<usize>().is_ok()).map_or(at, |index| &at[..=index])
 }
 
-pub(super) fn reverted(current: &Json, after: &Json, changes: &[Change]) -> Result<Json, String> {
-    let mut moved: Vec<String> = changes.iter().map(|change| holder(&change.at)).filter(|held| locate(current, held) != locate(after, held)).map(joined).collect();
-    moved.dedup();
-    if !moved.is_empty() {
-        return Err(format!("{} changed since; read and write instead of undoing", moved.join(", ")));
+pub(super) fn reverted(current: &Json, after: &Json, recorded: &[Change]) -> Result<Json, String> {
+    let mut before = after.clone();
+    for change in recorded {
+        place(&mut before, &change.at, change.before.clone().unwrap_or(Json::Null))?;
     }
-    let mut next = current.clone();
-    for change in changes {
-        place(&mut next, &change.at, change.before.clone().unwrap_or(Json::Null))?;
+    let (before, after, now) = (referenced(&before), referenced(after), referenced(current));
+    let (old, new, held) = (tracks_of(&before), tracks_of(&after), tracks_of(&now));
+    let then = aligned(&after, &placed(new, held));
+    let mut next = now.clone();
+    let (mut stale, mut gone) = (Vec::new(), Vec::new());
+    for change in changes(&aligned(&before, &placed(old, held)), &then) {
+        let kept = holder(&change.at);
+        if locate(&now, kept) != locate(&then, kept) {
+            stale.push(joined(kept));
+            continue;
+        }
+        match change.at.as_slice() {
+            [list, index] if list == TRACK_LIST => gone.extend(index.parse::<usize>().ok()),
+            _ => place(&mut next, &change.at, change.before.unwrap_or(Json::Null))?,
+        }
     }
+    let lost = |id: &str| !held.iter().any(|track| track_id(track) == Some(id));
+    for (track, id) in old.iter().filter_map(|track| Some((track, track_id(track)?))).filter(|(_, id)| lost(id)) {
+        if new.iter().find(|later| track_id(later) == Some(id)).is_some_and(|later| !alike(track, later)) {
+            stale.push(format!("{TRACK_LIST}/{id} (removed)"));
+        }
+    }
+    stale.dedup();
+    if !stale.is_empty() {
+        return Err(format!("{} changed since; read and write instead of undoing", stale.join(", ")));
+    }
+    let places = placed(old, new);
+    let stayed = stayed(&places);
+    let moved: Vec<&str> = new.iter().enumerate().filter(|(index, _)| places[*index].is_some() && !stayed.contains(index)).filter_map(|(_, track)| track_id(track)).collect();
+    let merged = tracks_of(&next).to_vec();
+    let mut tracks: Vec<Json> = merged.iter().enumerate().filter(|(index, track)| !gone.contains(index) && track_id(track).is_none_or(|id| !moved.contains(&id))).map(|(_, track)| track.clone()).collect();
+    for (place, track) in old.iter().enumerate() {
+        let Some(id) = track_id(track) else {
+            continue;
+        };
+        let back = if moved.contains(&id) { merged.iter().find(|track| track_id(track) == Some(id)) } else { new.iter().all(|later| track_id(later) != Some(id)).then_some(track) };
+        let Some(back) = back else {
+            continue;
+        };
+        let at = |id: Option<&str>| tracks.iter().position(|track| id.is_some() && track_id(track) == id);
+        let above = old[..place].iter().rev().find_map(|earlier| at(track_id(earlier))).map(|index| index + 1);
+        let below = || old[place + 1..].iter().find_map(|later| at(track_id(later)));
+        let index = above.or_else(below).unwrap_or(tracks.len());
+        tracks.insert(index, back.clone());
+    }
+    if let Json::Object(fields) = &mut next
+        && let Some((_, list)) = fields.iter_mut().find(|(key, _)| key == TRACK_LIST)
+    {
+        *list = Json::Array(tracks);
+    }
+    indexed(&mut next);
     Ok(next)
+}
+
+fn referenced(document: &Json) -> Json {
+    let ids: Vec<Option<String>> = tracks_of(document).iter().map(|track| track_id(track).map(String::from)).collect();
+    let mut named = document.clone();
+    renamed(&mut named, &|value| value.as_index(ids.len()).and_then(|index| ids[index].clone()).map(Json::String));
+    named
+}
+
+fn indexed(document: &mut Json) {
+    let ids: Vec<Option<String>> = tracks_of(document).iter().map(|track| track_id(track).map(String::from)).collect();
+    renamed(document, &|value| value.as_str().map(|id| ids.iter().position(|known| known.as_deref() == Some(id)).map_or(Json::Null, |index| Json::Number(index as f64))));
+}
+
+fn renamed(json: &mut Json, name: &dyn Fn(&Json) -> Option<Json>) {
+    match json {
+        Json::Object(fields) => {
+            for (key, value) in fields.iter_mut() {
+                match REFERENCES.contains(&key.as_str()).then(|| name(value)).flatten() {
+                    Some(named) => *value = named,
+                    None => renamed(value, name),
+                }
+            }
+        }
+        Json::Array(items) => items.iter_mut().for_each(|item| renamed(item, name)),
+        _ => {}
+    }
 }

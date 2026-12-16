@@ -380,7 +380,7 @@ impl Revisions {
 
     pub(super) fn mark(&mut self, now: &Json) -> u64 {
         match self.kept.last() {
-            Some(last) if path::compared(&last.after, now).changes.is_empty() => last.id,
+            Some(last) if path::revised(&last.after, now).changes.is_empty() => last.id,
             _ => self.keep(now, Vec::new()),
         }
     }
@@ -460,7 +460,7 @@ fn applied(host: &mut dyn Host, args: &Json) -> Result<String, String> {
     let stale = match revision_arg(args, "unchangedSince")? {
         Some(revision) => {
             let then = host.revisions().document_of(revision)?;
-            let moved = path::compared(then, &current);
+            let moved = path::revised(then, &current);
             Some((revision, moved.aligned(then), moved))
         }
         None => None,
@@ -644,7 +644,7 @@ fn applied(host: &mut dyn Host, args: &Json) -> Result<String, String> {
             arped(edit, typed, &racks, &mut arps);
         }
         let written: Vec<Vec<String>> = edits.iter().zip(&typed).flat_map(|(edit, typed)| typed_leaves(edit, typed)).filter_map(|at| racks.landed(&at).and_then(|at| clips.landed(&at))).collect();
-        listed(&mut out, UNHEARD, &unheard_lines(&after, &path::changes(&current, &after), &arps, &written, &clips));
+        listed(&mut out, UNHEARD, &unheard_lines(&after, &path::compared(&current, &after).values(), &arps, &written, &clips));
         return Ok(out);
     }
     let imports = imported(host, &mut next, stopped.as_mut(), waves, &mut wholes);
@@ -666,7 +666,9 @@ fn applied(host: &mut dyn Host, args: &Json) -> Result<String, String> {
     let explained = |line: &String| explaining.iter().any(|at| line.strip_prefix(at.as_str()).is_some_and(|rest| rest.starts_with([' ', ':', '/'])));
     let details = flag_arg(args, "details");
     let mut out = if details || (count == 1 && edits[0].did.is_none()) { told(&edits, &operations, &next, &kept, &racks) } else { format!("Applied {}", counted(count, "edit")) };
-    let changes = path::changes(&current, &kept);
+    let compared = path::compared(&current, &kept);
+    let before = compared.aligned(&current);
+    let changes = compared.values();
     let sent = |at: &[String]| edits.iter().any(|edit| edit.did.is_none() && edit.sent != Json::Null && at.starts_with(&edit.steps));
     let (mut lines, mut arps, mut seen) = (Vec::new(), Vec::new(), Vec::new());
     let own = |at: &str| {
@@ -711,8 +713,8 @@ fn applied(host: &mut dyn Host, args: &Json) -> Result<String, String> {
     let unheard = unheard_lines(&kept, &changes, &arps, &written, &clips);
     let relanded: Vec<String> = reported.rows.iter().cloned().chain(racks.relanded(&kept)).collect();
     let overlaps = overlapping(&kept, &changes);
-    let played = if edits.iter().any(|edit| edit.arranged) { Vec::new() } else { played(host, &current, &kept, &changes) };
-    if let Some(revision) = host.revisions().record(&kept, changes) {
+    let played = if edits.iter().any(|edit| edit.arranged) { Vec::new() } else { played(host, &before, &kept, &changes) };
+    if let Some(revision) = host.revisions().record(&kept, path::changes(&current, &kept)) {
         out.push_str(&format!(" as revision {revision}"));
     } else {
         out.push_str(" (unchanged)");
@@ -1908,8 +1910,12 @@ fn shortened(next: &Json, kept: &Json, steps: &[String]) -> bool {
 fn previewed(revision: u64, elsewhere: Option<String>, operations: &[String], current: &Json, next: &Json, strayed: &[String]) -> String {
     let mut lines = vec![format!("Nothing written at revision {revision}; write with unchangedSince {revision}{}", elsewhere.unwrap_or_default())];
     lines.extend(operations.iter().cloned());
-    let changes = path::changes(current, next);
-    lines.extend(changes.iter().take(MOST_PREVIEWED).map(|change| format!("{}: was {}, now {}", path::joined(&change.at), shown(change.before.as_ref()), shown(path::locate(next, &change.at)))));
+    let changes = path::compared(current, next).changes;
+    lines.extend(changes.iter().take(MOST_PREVIEWED).map(|change| match &change.was {
+        path::Was::Held(before) => format!("{}: was {}, now {}", path::joined(&change.at), shown(before.as_ref()), shown(path::locate(next, &change.at))),
+        path::Was::Moved(place) => format!("{}: was tracks/{place}, now moved", path::joined(&change.at)),
+        path::Was::Removed(place) => format!("{}: was tracks/{place}, now removed", path::joined(&change.at)),
+    }));
     if changes.len() > MOST_PREVIEWED {
         lines.push(format!("and {} more", changes.len() - MOST_PREVIEWED));
     }

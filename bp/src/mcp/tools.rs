@@ -299,7 +299,7 @@ fn sampled(host: &dyn Host, steps: &[String], (from, until): (f64, f64)) -> Resu
 
 fn since(host: &mut dyn Host, revision: u64, steps: &[String]) -> Result<String, String> {
     let now = host.document();
-    let compared = path::compared(host.revisions().document_of(revision)?, &now);
+    let compared = path::revised(host.revisions().document_of(revision)?, &now);
     let marked = host.revisions().mark(&now);
     let shifted = compared.shifted(steps);
     let changes: Vec<&path::Changed> = shifted.iter().chain(compared.changes.iter().filter(|change| change.at.starts_with(steps) || steps.starts_with(&change.at))).collect();

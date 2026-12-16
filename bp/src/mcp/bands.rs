@@ -1,5 +1,5 @@
 use super::arrange::{aimed, listed, owned, rack_of, renumbering, reshuffled};
-use super::write::{Banding, Edit, Shift, Shifted};
+use super::write::{Banding, Edit, Placed, Shift, Shifted};
 use super::{counted, path, presets};
 use crate::project::codec::{Laned, curve_to_json, lanes_landed, lfo_to_json};
 use crate::project::{Aim, Automation, CHAINS, Followed, Host, Project, Row, band_level, band_rows, band_wet, bands_below, chained, group, tops};
@@ -221,13 +221,14 @@ fn with_rows(band: &Json, rows: usize) -> Json {
     Json::Object(fields)
 }
 
-fn kept_rows(place: &str, band: usize, sent: usize, kept: usize, lines: &mut Vec<String>) {
+fn kept_rows(place: &[String], band: usize, sent: usize, kept: usize, lines: &mut Vec<Placed>) {
     if sent != kept {
-        lines.push(format!("{place}/bands/{band}/rows: sent {sent}, kept {kept}; a band's rows come and go by insert or move at {place}/bands/{band} or at one of its rows, and by null at a row, or with its whole rack written"));
+        let at = [place, &[String::from(BANDS), band.to_string(), String::from(ROWS)]].concat();
+        lines.push((at, format!(": sent {sent}, kept {kept}; a band's rows come and go by insert or move at its band or at one of its rows, and by null at a row, or with its whole rack written")));
     }
 }
 
-fn banded_list(bands: Option<&Json>, kept: [usize; CHAINS], place: &str, lines: &mut Vec<String>) -> Option<Json> {
+fn banded_list(bands: Option<&Json>, kept: [usize; CHAINS], place: &[String], lines: &mut Vec<Placed>) -> Option<Json> {
     let mut items: Vec<Json> = bands.and_then(Json::as_array).map(<[Json]>::to_vec).unwrap_or_default();
     for (band, item) in items.iter().enumerate() {
         if let Some(sent) = written_rows(item) {
@@ -244,7 +245,7 @@ fn banded_list(bands: Option<&Json>, kept: [usize; CHAINS], place: &str, lines: 
     (bands.is_some() || needed > 0).then_some(Json::Array(items))
 }
 
-pub(super) fn row_with_rows(row: &Json, kept: [usize; CHAINS], place: &str, lines: &mut Vec<String>) -> Json {
+pub(super) fn row_with_rows(row: &Json, kept: [usize; CHAINS], place: &[String], lines: &mut Vec<Placed>) -> Json {
     let Json::Object(fields) = row else {
         return row.clone();
     };
@@ -258,7 +259,7 @@ pub(super) fn row_with_rows(row: &Json, kept: [usize; CHAINS], place: &str, line
     Json::Object(fields)
 }
 
-pub(super) fn unchained(row: &Json, place: &str, lines: &mut Vec<String>) -> Json {
+pub(super) fn unchained(row: &Json, place: &[String], lines: &mut Vec<Placed>) -> Json {
     match Row::from_json(row) {
         Some(found) if found.parallel().is_some() => row_with_rows(row, [0; CHAINS], place, lines),
         _ => row.clone(),
@@ -335,14 +336,15 @@ pub(super) fn reheaded(given: &Json, document: &Json, steps: &[String]) -> Resul
     let followed = lowered.map_or_else(Vec::new, |(count, _)| shedding.follow_bands(host, index, &bands_below(count)));
     let relaid = shed || !followed.is_empty();
     let landing: Vec<String> = if relaid { list_steps.iter().cloned().chain([index.to_string()]).chain(steps[depth..].iter().cloned()).collect() } else { steps.to_vec() };
-    let landed = path::joined(&landing[..depth]);
+    let row = &landing[..depth];
+    let landed = path::joined(row);
     let value = match rest.as_slice() {
-        [] if bands.is_some() => row_with_rows(given, kept, &landed, &mut lines),
-        [BANDS] if was.is_some() => banded_list(Some(given).filter(|given| **given != Json::Null), kept, &landed, &mut lines).unwrap_or(Json::Null),
+        [] if bands.is_some() => row_with_rows(given, kept, row, &mut lines),
+        [BANDS] if was.is_some() => banded_list(Some(given).filter(|given| **given != Json::Null), kept, row, &mut lines).unwrap_or(Json::Null),
         [BANDS, band] if was.is_some() => match band.parse::<usize>().ok().filter(|band| *band < CHAINS) {
             Some(band) if *given != Json::Null => {
                 if let Some(sent) = written_rows(given) {
-                    kept_rows(&landed, band, sent, kept[band], &mut lines);
+                    kept_rows(row, band, sent, kept[band], &mut lines);
                 }
                 with_rows(given, kept[band])
             }
@@ -350,7 +352,7 @@ pub(super) fn reheaded(given: &Json, document: &Json, steps: &[String]) -> Resul
         },
         [BANDS, band, ROWS] if was.is_some() => match band.parse::<usize>().ok().filter(|band| *band < CHAINS) {
             Some(band) => {
-                kept_rows(&landed, band, given.as_index(usize::MAX).unwrap_or_default(), kept[band], &mut lines);
+                kept_rows(row, band, given.as_index(usize::MAX).unwrap_or_default(), kept[band], &mut lines);
                 if kept[band] > 0 { Json::Number(kept[band] as f64) } else { Json::Null }
             }
             None => given.clone(),
@@ -403,7 +405,7 @@ pub(super) fn reheaded(given: &Json, document: &Json, steps: &[String]) -> Resul
     Ok(Some(edits))
 }
 
-fn plain(steps: &[String], sent: Json, kept: Vec<String>) -> Edit {
+fn plain(steps: &[String], sent: Json, kept: Vec<Placed>) -> Edit {
     Edit { steps: steps.to_vec(), sent, did: None, arranged: false, reread: false, said: None, shifts: Vec::new(), kept, banded: Vec::new() }
 }
 

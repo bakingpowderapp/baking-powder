@@ -1,4 +1,4 @@
-use super::write::{Did, Edit, Shift, Shifted};
+use super::write::{Did, Edit, Placed, Shift, Shifted};
 use super::notes::Filter;
 use super::{bands, path, presets, tools};
 use crate::arp::MidiRow;
@@ -725,7 +725,7 @@ fn capitalized(said: &str) -> String {
     letters.next().map(|first| first.to_uppercase().chain(letters).collect()).unwrap_or_default()
 }
 
-pub(super) fn racked(row: &Json, chain: Vec<Row>, kept: Vec<String>, document: &Json, steps: &[String], preset: &dyn Fn(&str) -> Option<Rc<Json>>) -> Result<Vec<Edit>, String> {
+pub(super) fn racked(row: &Json, chain: Vec<Row>, kept: Vec<Placed>, document: &Json, steps: &[String], preset: &dyn Fn(&str) -> Option<Rc<Json>>) -> Result<Vec<Edit>, String> {
     let at = path::joined(steps);
     let banded = bands::band_path(steps);
     let row_at = banded.map_or(steps, |(row_at, _)| row_at);
@@ -942,7 +942,7 @@ pub(super) fn added(document: &Json, steps: &[String]) -> bool {
     row.parse::<usize>().ok() == Some(path::locate(document, list).and_then(Json::as_array).map_or(0, <[Json]>::len))
 }
 
-pub(super) fn fresh(app: &dyn tools::Host, row: &Json, place: &str, kept: &mut Vec<String>) -> (Json, Vec<Row>) {
+pub(super) fn fresh(app: &dyn tools::Host, row: &Json, place: &[String], kept: &mut Vec<Placed>) -> (Json, Vec<Row>) {
     let rows = match (row, row.get("preset"), row.get("kind").and_then(Json::as_str)) {
         (Json::Object(_), None, Some(kind)) => app.fresh_rows(kind),
         _ => Vec::new(),

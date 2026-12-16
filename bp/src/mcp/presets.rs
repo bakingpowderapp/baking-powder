@@ -1,4 +1,4 @@
-use super::write::Banding;
+use super::write::{Banding, Placed};
 use super::{arrange, bands, counted, path};
 use crate::project::{Aim, Automation, Denial, Host, LaneLfo, Landed, Plan, Preset, Project, RACK_ROWS, Rebanded, Row, SEND_COUNT, bands_below, chained, group, one_per_aim, settled_index};
 use sdk::json::Json;
@@ -18,8 +18,8 @@ const AIM: [&str; 4] = ["row", "param", "send", "lfoParam"];
 
 #[derive(Default)]
 pub(super) struct Report {
-    pub loaded: Vec<String>,
-    pub pitch: Vec<String>,
+    pub loaded: Vec<Placed>,
+    pub pitch: Vec<Placed>,
     pub rewritten: Vec<Vec<String>>,
     pub as_sent: Vec<Vec<String>>,
     pub settled: Option<(Vec<Vec<String>>, Json)>,
@@ -29,16 +29,15 @@ pub(super) struct Report {
 
 const OSCS: [&str; 4] = ["osc1", "osc2", "osc3", "osc4"];
 
-fn noted(landed: &Json, site: &str, file: &str, out: &mut Report) {
+fn noted(landed: &Json, site: &[String], file: &str, out: &mut Report) {
     let mut found = Vec::new();
     pitched(landed, &mut Vec::new(), &mut found);
     for (at, offsets) in found {
-        let site = if at.is_empty() { String::from(site) } else { format!("{site}/{at}") };
-        out.pitch.push(format!("{site}: {file}: {offsets}"));
+        out.pitch.push(([site, &at].concat(), format!(": {file}: {offsets}")));
     }
 }
 
-fn pitched(json: &Json, at: &mut Vec<String>, out: &mut Vec<(String, String)>) {
+fn pitched(json: &Json, at: &mut Vec<String>, out: &mut Vec<Placed>) {
     let nonzero = |value: &Json| value.as_f64().filter(|value| *value != 0.0);
     let signed = |value: f64| if value > 0.0 { format!("+{value}") } else { value.to_string() };
     match json {
@@ -62,7 +61,7 @@ fn pitched(json: &Json, at: &mut Vec<String>, out: &mut Vec<(String, String)>) {
                 }
             }
             if !found.is_empty() {
-                out.push((path::joined(at), found.join(", ")));
+                out.push((at.clone(), found.join(", ")));
             }
             for (key, value) in fields {
                 at.push(key.clone());
@@ -113,7 +112,7 @@ impl Site {
     }
 
     fn placeholder(&self) -> Json {
-        bands::unchained(&self.merged(&PLACED), "", &mut Vec::new())
+        bands::unchained(&self.merged(&PLACED), &[], &mut Vec::new())
     }
 
     fn scratch(&self) -> Json {
@@ -184,12 +183,12 @@ impl Site {
         self.beside.iter().filter(|(key, _)| !SOUND_KEYS.contains(&key.as_str())).map(aimed).collect()
     }
 
-    fn brought(&self, at: &[String], rows: &[Option<usize>]) -> Vec<(String, Vec<String>)> {
+    fn brought(&self, at: &[String], rows: &[Option<usize>]) -> Vec<Vec<String>> {
         if self.kind() != RACK {
-            return vec![(path::joined(at), at.to_vec())];
+            return vec![at.to_vec()];
         }
         let landed = rows.iter().flatten().filter(|_| !self.written(RACK));
-        landed.map(|row| [at, &[String::from(RACK), row.to_string()]].concat()).map(|place| (path::joined(&place), place)).collect()
+        landed.map(|row| [at, &[String::from(RACK), row.to_string()]].concat()).collect()
     }
 
     fn named(&self) -> (&str, &str) {
@@ -263,9 +262,9 @@ pub(super) fn poured(sent: &mut Json, steps: &mut Vec<String>, next: &mut Json, 
             let kept = path::locate(&landed, &lanes).and_then(Json::as_array).map(<[Json]>::to_vec).unwrap_or_default();
             path::place(&mut landed, &lanes, Json::Array(kept.into_iter().chain(faded).collect()))?;
         }
-        out.loaded.push(line.clone());
-        for (said, place) in site.brought(at, rows) {
-            noted(path::locate(&landed, &place).unwrap_or(&Json::Null), &said, &site.file, out);
+        out.loaded.push((at.clone(), line.clone()));
+        for place in site.brought(at, rows) {
+            noted(path::locate(&landed, &place).unwrap_or(&Json::Null), &place, &site.file, out);
         }
         for (place, typed) in site.typed(&at[..if at[0] == MASTER { 1 } else { 2 }], rows, &landed) {
             if path::locate(&landed, &place) != Some(&typed) {
@@ -316,16 +315,14 @@ pub(super) fn poured(sent: &mut Json, steps: &mut Vec<String>, next: &mut Json, 
 }
 
 fn remapped(landing: &mut Landing, host: &[String], map: &[Option<usize>]) {
-    let (place, line, rows, ..) = landing;
+    let (place, _, rows, ..) = landing;
     if place.len() < 2 || place[..place.len() - 2] != *host || place[place.len() - 2] != RACK {
         return;
     }
-    let old = path::joined(place);
     let last = place.len() - 1;
     if let Some(row) = place[last].parse::<usize>().ok().and_then(|row| map.get(row).copied().flatten()) {
         place[last] = row.to_string();
     }
-    *line = format!("{}{}", path::joined(place), line.strip_prefix(old.as_str()).unwrap_or_default());
     rows.iter_mut().for_each(|row| *row = row.and_then(|row| map.get(row).copied().flatten()));
 }
 
@@ -433,7 +430,7 @@ fn sound(project: &mut Project, scratch: &Json, site: &Site) -> Result<Landing, 
     let rows: Vec<String> = kept.then_some(0).iter().chain(&landed).filter_map(|&row| kind_of(&owner.rack[row])).collect();
     let lanes = owner.automation.lfos.iter().filter(|lfo| lfo.aim.row().is_some_and(|row| landed.contains(&row))).count();
     let list = |key: &str| site.preset.get(key).and_then(Json::as_array).map_or(0, <[Json]>::len);
-    let mut line = format!("{}: {}, {}, {}", path::joined(&site.at), site.file, counted(rows.len(), "row"), rows.join(", "));
+    let mut line = format!(": {}, {}, {}", site.file, counted(rows.len(), "row"), rows.join(", "));
     if lanes > 0 {
         line.push_str(&format!(", {}", counted(lanes, "LFO lane")));
     }
@@ -548,7 +545,7 @@ fn row(project: &mut Project, scratch: &Json, site: &Site, appended: bool, neste
         Host::Master => vec![String::from(MASTER)],
     };
     let place = [&at[..], &[String::from(RACK), row.to_string()]].concat();
-    let mut line = format!("{}: {}, a {kind} row", path::joined(&place), site.file);
+    let mut line = format!(": {}, a {kind} row", site.file);
     if let Some(chain) = bands::chain_said(project.rack(host), row) {
         line.push_str(&format!(", {chain}"));
     }

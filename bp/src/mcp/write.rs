@@ -83,7 +83,7 @@ pub(super) struct Edit {
     pub(super) reread: bool,
     pub(super) said: Option<Json>,
     pub(super) shifts: Vec<Shifted>,
-    pub(super) kept: Vec<String>,
+    pub(super) kept: Vec<Placed>,
     pub(super) banded: Vec<Banding>,
 }
 
@@ -482,7 +482,6 @@ fn applied(host: &mut dyn Host, args: &Json) -> Result<String, String> {
     let mut shifts = Some(Vec::new());
     let mut numbering = Numbering::default();
     let mut bounces = tools::Bounces { render: !preview, waves: Vec::new(), named: Vec::new() };
-    let mut wholes = Vec::new();
     let mut given = Vec::new();
     let mut occupants: Vec<String> = Vec::new();
     let mut done: Vec<Did> = Vec::new();
@@ -557,13 +556,14 @@ fn applied(host: &mut dyn Host, args: &Json) -> Result<String, String> {
             } else {
                 return Err(String::from("A whole document says kind project; for one part, pass its path"));
             }
+            ledger.record(&mut edit, &typed[edits.len()], &mut sounds);
             if marked {
-                spanned_whole(&*host, &mut next, &waves, &mut wholes);
+                spanned_whole(&*host, &mut next, &waves, &mut ledger.wholes);
                 landing(&mut next, &edit.steps).into_iter().for_each(unmarked);
                 unmarked(&mut edit.sent);
             }
             identified(&mut next, &current);
-            seeds.settle(&mut next, &edit, edits.len())?;
+            seeds.settle(&mut next, &edit)?;
             numbering.settle(&next);
             ledger.settle(&next);
             ledger.extend(poured, &next);
@@ -632,22 +632,17 @@ fn applied(host: &mut dyn Host, args: &Json) -> Result<String, String> {
         let reported = ledger.reported(&racks, &clips, &inner);
         let sent = |at: &[String]| edits.iter().any(|edit| edit.did.is_none() && edit.sent != Json::Null && at.starts_with(&edit.steps));
         let dropped = [racks.dropped(&next, &sent, &displaced), clips.dropped(&next, &sent, &racks), inner.dropped(&next, &sent, &racks)].concat().into_iter().map(said_at);
-        let kept: Vec<String> = reported.dropped.iter().cloned().chain(edits.iter().flat_map(|edit| edit.kept.iter().cloned())).chain(dropped).collect();
-        listed(&mut out, WHOLES, &whole_lines(&wholes, &clips));
+        let kept: Vec<String> = reported.dropped.iter().cloned().chain(seeds.tell(&after)).chain(dropped).collect();
+        listed(&mut out, WHOLES, &whole_lines(&ledger.wholes, &clips));
         listed(&mut out, ROWS_LANDED, &[reported.rows, racks.relanded(&after)].concat());
         listed(&mut out, CLIPS_LANDED, &[reported.clips, clips.relanded()].concat());
         listed(&mut out, ENTRIES_LANDED, &[reported.entries, inner.relanded()].concat());
         listed(&mut out, DISPLACED, &reported.displaced.into_iter().chain(displaced.into_iter().map(|(at, why)| format!("{at}: {why}"))).collect::<Vec<_>>());
         listed(&mut out, KEPT, &kept);
-        let mut arps = Vec::new();
-        for (edit, typed) in edits.iter().zip(&typed).filter(|(edit, _)| path::locate(asked, &edit.steps).is_some()) {
-            arped(edit, typed, &racks, &mut arps);
-        }
-        let written: Vec<Vec<String>> = edits.iter().zip(&typed).flat_map(|(edit, typed)| typed_leaves(edit, typed)).filter_map(|at| racks.landed(&at).and_then(|at| clips.landed(&at))).collect();
-        listed(&mut out, UNHEARD, &unheard_lines(&after, &path::compared(&current, &after).values(), &arps, &written, &clips));
+        listed(&mut out, UNHEARD, &unheard_lines(&after, &path::compared(&current, &after).values(), &reported.arps, &reported.written, &clips));
         return Ok(out);
     }
-    let imports = imported(host, &mut next, stopped.as_mut(), waves, &mut wholes);
+    let imports = imported(host, &mut next, stopped.as_mut(), waves, &mut ledger.wholes);
     let racks = Racks::of(&next, &held);
     let clips = Lists::clips(&next);
     let laid = clips.relaid(racks.relaid(&next)?)?;
@@ -657,7 +652,6 @@ fn applied(host: &mut dyn Host, args: &Json) -> Result<String, String> {
     }
     host.adopt(stopped.as_ref().unwrap_or(&next))?;
     let kept = host.document();
-    seeds.tell(&kept, &mut edits);
     let inner = Lists::inner(&laid, &kept);
     let asked = inner.relaid(laid)?;
     let reported = ledger.reported(&racks, &clips, &inner);
@@ -670,12 +664,12 @@ fn applied(host: &mut dyn Host, args: &Json) -> Result<String, String> {
     let before = compared.aligned(&current);
     let changes = compared.values();
     let sent = |at: &[String]| edits.iter().any(|edit| edit.did.is_none() && edit.sent != Json::Null && at.starts_with(&edit.steps));
-    let (mut lines, mut arps, mut seen) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut lines, mut seen) = (Vec::new(), Vec::new());
     let own = |at: &str| {
         let steps = racks.written(&clips.written(&inner.written(&path::steps(at))?)?)?;
         if sounds.as_sent.iter().any(|kept| steps.starts_with(kept)) { path::locate(&next, &steps) } else { said(&edits, &typed, &path::joined(&steps)) }
     };
-    for (edit, typed) in edits.iter().zip(&typed) {
+    for edit in &edits {
         let Some(steps) = racks.landed(&edit.steps).and_then(|steps| clips.landed(&steps)).and_then(|steps| inner.landed(&steps)) else {
             continue;
         };
@@ -691,10 +685,7 @@ fn applied(host: &mut dyn Host, args: &Json) -> Result<String, String> {
                 }
             }
             (Some(None), Some(_)) if landed.is_none() => lines.push(format!("{}: not a key here, so it does nothing", path::joined(&steps))),
-            (guide, Some(meant)) => {
-                path::differences(meant, landed, guide.flatten(), &path::joined(&steps), &own, &mut lines);
-                arped(edit, typed, &racks, &mut arps);
-            }
+            (guide, Some(meant)) => path::differences(meant, landed, guide.flatten(), &path::joined(&steps), &own, &mut lines),
         }
     }
     for at in sounds.as_sent.iter().filter_map(|at| racks.landed(at).and_then(|at| clips.landed(&at)).and_then(|at| inner.landed(&at))) {
@@ -708,9 +699,8 @@ fn applied(host: &mut dyn Host, args: &Json) -> Result<String, String> {
     }
     let differing = lines.iter().enumerate().filter(|(index, line)| !lines[..*index].contains(line) && !explained(line)).map(|(_, line)| line.clone());
     let dropped = [racks.dropped(&next, &sent, &displaced), clips.dropped(&next, &sent, &racks), inner.dropped(&next, &sent, &racks)].concat().into_iter().map(said_at);
-    let lines: Vec<String> = reported.dropped.iter().cloned().chain(edits.iter().flat_map(|edit| edit.kept.iter().cloned())).chain(dropped).chain(differing).collect();
-    let written: Vec<Vec<String>> = edits.iter().zip(&typed).flat_map(|(edit, typed)| typed_leaves(edit, typed)).filter_map(|at| racks.landed(&at).and_then(|at| clips.landed(&at)).and_then(|at| inner.landed(&at))).collect();
-    let unheard = unheard_lines(&kept, &changes, &arps, &written, &clips);
+    let lines: Vec<String> = reported.dropped.iter().cloned().chain(seeds.tell(&kept)).chain(dropped).chain(differing).collect();
+    let unheard = unheard_lines(&kept, &changes, &reported.arps, &reported.written, &clips);
     let relanded: Vec<String> = reported.rows.iter().cloned().chain(racks.relanded(&kept)).collect();
     let overlaps = overlapping(&kept, &changes);
     let played = if edits.iter().any(|edit| edit.arranged) { Vec::new() } else { played(host, &before, &kept, &changes) };
@@ -726,10 +716,10 @@ fn applied(host: &mut dyn Host, args: &Json) -> Result<String, String> {
         out.push_str(" · ");
         out.push_str(&summary(&kept));
         listed(&mut out, "Imports:", &imports);
-        listed(&mut out, "Presets:", &sounds.loaded);
+        listed(&mut out, "Presets:", &reported.loaded);
         listed(&mut out, "Patterns:", &patterns);
     } else {
-        for (label, count) in [("imports", imports.len()), ("presets", sounds.loaded.len()), ("patterns", patterns.len())] {
+        for (label, count) in [("imports", imports.len()), ("presets", reported.loaded.len()), ("patterns", patterns.len())] {
             if count > 0 {
                 out.push_str(&format!(" · {label}: {count}"));
             }
@@ -738,13 +728,13 @@ fn applied(host: &mut dyn Host, args: &Json) -> Result<String, String> {
     }
     listed(&mut out, STRAYED, &strayed);
     listed(&mut out, "Named as the app names a new track:", &named);
-    listed(&mut out, WHOLES, &whole_lines(&wholes, &clips));
+    listed(&mut out, WHOLES, &whole_lines(&ledger.wholes, &clips));
     listed(&mut out, "Ids of new tracks, each standing in for its index in paths:", &new_ids(&current, &kept));
     listed(&mut out, ROWS_LANDED, &relanded);
     listed(&mut out, CLIPS_LANDED, &[reported.clips, clips.relanded()].concat());
     listed(&mut out, ENTRIES_LANDED, &[reported.entries, inner.relanded()].concat());
     listed(&mut out, "Notes:", &played);
-    listed(&mut out, "Preset pitch:", &sounds.pitch);
+    listed(&mut out, "Preset pitch:", &reported.pitch);
     listed(&mut out, DISPLACED, &reported.displaced.into_iter().chain(displaced.into_iter().map(|(at, why)| format!("{at}: {why}"))).collect::<Vec<_>>());
     listed(&mut out, KEPT, &lines);
     listed(&mut out, UNHEARD, &unheard);
@@ -758,7 +748,7 @@ struct Racks {
 
 type Grown = (Vec<String>, Vec<Option<usize>>, usize);
 
-type Placed = (Vec<String>, String);
+pub(super) type Placed = (Vec<String>, String);
 
 type Rows = (Vec<(usize, usize)>, Vec<(String, usize)>);
 
@@ -767,6 +757,11 @@ struct Ledger {
     landings: Vec<Landing>,
     said: Vec<Said>,
     differing: Vec<Placed>,
+    pitch: Vec<Placed>,
+    loaded: Vec<Placed>,
+    written: Vec<Vec<String>>,
+    arps: Vec<(bool, Vec<String>)>,
+    wholes: Vec<Whole>,
 }
 
 struct Landing {
@@ -793,6 +788,10 @@ struct Reported {
     entries: Vec<String>,
     dropped: Vec<String>,
     displaced: Vec<String>,
+    pitch: Vec<String>,
+    loaded: Vec<String>,
+    written: Vec<Vec<String>>,
+    arps: Vec<(bool, Vec<String>)>,
 }
 
 impl Landing {
@@ -968,6 +967,16 @@ impl Ledger {
         self.landings.iter_mut().for_each(|landing| landing.fresh = false);
     }
 
+    fn record(&mut self, edit: &mut Edit, typed: &Json, sounds: &mut presets::Report) {
+        if let Some(own) = if edit.did.is_none() { Some(typed) } else { edit.said.as_ref() } {
+            leaves(own, &mut edit.steps.clone(), &mut self.written);
+            self.arps.extend(arped(&edit.steps, own));
+        }
+        self.differing.append(&mut edit.kept);
+        self.pitch.append(&mut sounds.pitch);
+        self.loaded.append(&mut sounds.loaded);
+    }
+
     fn shift(&mut self, list: &[String], shift: Shift) {
         let carried = |index: usize| match shift {
             Shift::Insert(at) => Some(index + usize::from(index >= at)),
@@ -976,7 +985,12 @@ impl Ledger {
         };
         self.landings.retain_mut(|landing| carry(&mut landing.list, list, carried));
         self.said.retain_mut(|said| carry(&mut said.list, list, carried));
-        self.differing.retain_mut(|(at, _)| carry(at, list, carried));
+        for lines in [&mut self.differing, &mut self.pitch, &mut self.loaded] {
+            lines.retain_mut(|(at, _)| carry(at, list, carried));
+        }
+        self.written.retain_mut(|at| carry(at, list, carried));
+        self.arps.retain_mut(|(_, at)| carry(at, list, carried));
+        self.wholes.retain_mut(|whole| carry(&mut whole.at, list, carried));
         for landing in self.landings.iter_mut().filter(|landing| landing.list == list) {
             landing.moved.iter_mut().for_each(|(_, now)| *now = now.and_then(carried));
             if !landing.fresh {
@@ -993,7 +1007,12 @@ impl Ledger {
     fn forget(&mut self, under: &[String]) {
         self.landings.retain(|landing| !landing.list.starts_with(under));
         self.said.retain(|said| !said.list.starts_with(under));
-        self.differing.retain(|(at, _)| !at.starts_with(under));
+        for lines in [&mut self.differing, &mut self.pitch, &mut self.loaded] {
+            lines.retain(|(at, _)| !at.starts_with(under));
+        }
+        self.written.retain(|at| !at.starts_with(under));
+        self.arps.retain(|(_, at)| !at.starts_with(under));
+        self.wholes.retain(|whole| !whole.at.starts_with(under));
     }
 
     fn repoured(&mut self, owner: &[String]) {
@@ -1037,7 +1056,20 @@ impl Ledger {
             let line = said_at((list.into_iter().chain(said.item.clone()).collect(), said.why.clone()));
             if said.displaced { &mut told.displaced } else { &mut told.dropped }.push(line);
         }
-        told.dropped.extend(self.differing.iter().map(|(at, rest)| format!("{}{rest}", path::joined(&landed(at).unwrap_or_else(|| at.clone())))));
+        let anchored = |(at, rest): &Placed| format!("{}{rest}", path::joined(&landed(at).unwrap_or_else(|| at.clone())));
+        told.dropped.extend(self.differing.iter().map(anchored));
+        told.pitch = self.pitch.iter().map(anchored).collect();
+        told.loaded = self.loaded.iter().map(anchored).collect();
+        told.written = self.written.iter().filter_map(|at| landed(at)).collect();
+        for (chose, at) in &self.arps {
+            let Some(at) = landed(at) else {
+                continue;
+            };
+            match told.arps.iter_mut().find(|(_, known)| *known == at) {
+                Some(known) => known.0 |= chose,
+                None => told.arps.push((*chose, at)),
+            }
+        }
         told
     }
 }
@@ -1669,7 +1701,7 @@ fn identified(document: &mut Json, current: &Json) {
 
 struct Seeds {
     untouched: Vec<u64>,
-    taken: Vec<(usize, u64, u64)>,
+    taken: Vec<(u64, u64)>,
 }
 
 impl Seeds {
@@ -1677,7 +1709,7 @@ impl Seeds {
         Seeds { untouched: core_seeds(current).into_iter().map(|(seed, _)| seed).collect(), taken: Vec::new() }
     }
 
-    fn settle(&mut self, next: &mut Json, edit: &Edit, index: usize) -> Result<(), String> {
+    fn settle(&mut self, next: &mut Json, edit: &Edit) -> Result<(), String> {
         let held = core_seeds(next);
         for &seed in &self.untouched {
             let (rewritten, kept): (Vec<&Vec<String>>, Vec<&Vec<String>>) = holders(&held, seed).into_iter().partition(|at| wrote(edit, at));
@@ -1689,7 +1721,7 @@ impl Seeds {
                 let place = at[1].parse::<usize>().ok().zip(at[3].parse::<usize>().ok()).map(|(track, row)| (track * RACK_ROWS + row) as u64);
                 let fresh = fresh_seed(place, |free| !holders(&taken, free).is_empty());
                 path::place(next, &seeded(at), Json::Number(fresh as f64))?;
-                self.taken.push((index, seed, fresh));
+                self.taken.push((seed, fresh));
             }
         }
         let held = core_seeds(next);
@@ -1698,7 +1730,7 @@ impl Seeds {
     }
 
     fn restore(&mut self, next: &mut Json) {
-        self.taken.retain(|&(_, seed, fresh)| {
+        self.taken.retain(|&(seed, fresh)| {
             let held = core_seeds(next);
             let [at] = holders(&held, fresh)[..] else {
                 return true;
@@ -1707,13 +1739,13 @@ impl Seeds {
         });
     }
 
-    fn tell(&self, kept: &Json, edits: &mut [Edit]) {
+    fn tell(&self, kept: &Json) -> Vec<String> {
         let held = core_seeds(kept);
-        for &(index, seed, fresh) in &self.taken {
-            if let ([copy], [holder], Some(edit)) = (&holders(&held, fresh)[..], &holders(&held, seed)[..], edits.get_mut(index)) {
-                edit.kept.push(format!("{}: sent {seed}, kept {fresh}, as {} held seed {seed} before this write and keeps it", path::joined(&seeded(copy)), path::joined(holder)));
-            }
-        }
+        let line = |&(seed, fresh): &(u64, u64)| match (&holders(&held, fresh)[..], &holders(&held, seed)[..]) {
+            ([copy], [holder]) => Some(format!("{}: sent {seed}, kept {fresh}, as {} held seed {seed} before this write and keeps it", path::joined(&seeded(copy)), path::joined(holder))),
+            _ => None,
+        };
+        self.taken.iter().filter_map(line).collect()
     }
 }
 
@@ -2249,17 +2281,6 @@ fn unplayed(kept: &Json, changes: &[path::Change]) -> Vec<String> {
     out
 }
 
-fn typed_leaves(edit: &Edit, typed: &Json) -> Vec<Vec<String>> {
-    let own = match (&edit.did, &edit.said) {
-        (None, _) => typed,
-        (Some(_), Some(said)) => said,
-        (Some(_), None) => return Vec::new(),
-    };
-    let mut out = Vec::new();
-    leaves(own, &mut edit.steps.clone(), &mut out);
-    out
-}
-
 fn leaves(json: &Json, at: &mut Vec<String>, out: &mut Vec<Vec<String>>) {
     let children: Vec<(String, &Json)> = match json {
         Json::Null => return,
@@ -2274,19 +2295,10 @@ fn leaves(json: &Json, at: &mut Vec<String>, out: &mut Vec<Vec<String>>) {
     }
 }
 
-fn arped(edit: &Edit, typed: &Json, racks: &Racks, arps: &mut Vec<(bool, Vec<String>)>) {
+fn arped(steps: &[String], typed: &Json) -> Vec<(bool, Vec<String>)> {
     let mut found = Vec::new();
-    path::arps(typed, &mut edit.steps.clone(), &mut found);
-    for at in found {
-        let said = chose(typed, &edit.steps, &at);
-        let Some(at) = racks.landed(&at) else {
-            continue;
-        };
-        match arps.iter_mut().find(|(_, known)| *known == at) {
-            Some(known) => known.0 |= said,
-            None => arps.push((said, at)),
-        }
-    }
+    path::arps(typed, &mut steps.to_vec(), &mut found);
+    found.into_iter().map(|at| (chose(typed, steps, &at), at)).collect()
 }
 
 fn unheard_lines(kept: &Json, changes: &[path::Change], arps: &[(bool, Vec<String>)], written: &[Vec<String>], clips: &Lists) -> Vec<String> {
@@ -2468,7 +2480,7 @@ fn edit(host: &dyn Host, args: &Json, steps: Vec<String>, document: &Json, missi
             return arrange::tracked(given, document, &steps);
         }
         let mut kept = Vec::new();
-        let (row, chain) = arrange::fresh(host, given, &path::joined(&steps), &mut kept);
+        let (row, chain) = arrange::fresh(host, given, &steps, &mut kept);
         return arrange::racked(&row, chain, kept, document, &steps, fetch);
     }
     if operation == "move" {
@@ -2510,7 +2522,7 @@ fn edit(host: &dyn Host, args: &Json, steps: Vec<String>, document: &Json, missi
         _ if filter.any() => return Err(String::from("fromBeat, untilBeat, above, below and picked choose notes for transpose, scale, fit or quantize; value takes none")),
         _ => match arrange::regrouped(given, document, &steps)? {
             Some(edits) => return Ok(edits),
-            None if arrange::added(document, &steps) => match arrange::fresh(host, given, &at, &mut kept) {
+            None if arrange::added(document, &steps) => match arrange::fresh(host, given, &steps, &mut kept) {
                 (row, chain) if chain.is_empty() => (row, None),
                 (row, chain) => return arrange::racked(&row, chain, kept, document, &steps, fetch),
             },

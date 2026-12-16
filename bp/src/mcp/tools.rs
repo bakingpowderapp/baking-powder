@@ -462,28 +462,13 @@ fn sift(json: &Json, words: &[String], at: &mut Vec<String>, out: &mut Vec<(Stri
         let lower = text.to_lowercase();
         words.iter().all(|word| lower.contains(word.as_str()))
     };
-    match json {
-        Json::Object(fields) => {
-            for (key, value) in fields {
-                at.push(key.clone());
-                if holds(key) {
-                    out.push((path::joined(at), value.clone()));
-                } else {
-                    sift(value, words, at, out);
-                }
-                at.pop();
-            }
+    path::walk(json, at, &mut |value, key, at| {
+        let found = key.is_some_and(holds) || value.as_str().is_some_and(holds);
+        if found {
+            out.push((path::joined(at), value.clone()));
         }
-        Json::Array(items) => {
-            for (index, item) in items.iter().enumerate() {
-                at.push(index.to_string());
-                sift(item, words, at, out);
-                at.pop();
-            }
-        }
-        Json::String(line) if holds(line) => out.push((path::joined(at), json.clone())),
-        _ => {}
-    }
+        !found
+    });
 }
 
 fn kind_named<'a>(json: &'a Json, wanted: &str) -> Option<&'a Json> {

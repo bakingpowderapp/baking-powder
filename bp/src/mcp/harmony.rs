@@ -1,5 +1,5 @@
 use super::counted;
-use super::path::pitch_name;
+use super::path::{self, pitch_name};
 use super::tools::Host;
 use sdk::json::Json;
 use crate::flatten::Sent;
@@ -97,23 +97,13 @@ pub(super) fn arp_described(played: &[SongNote], clip: &Clip, home: Option<(Root
     clip_described(&notes, home).map(|text| format!("the midi rows play {text}"))
 }
 
-fn list_mut<'a>(json: &'a mut Json, key: &str) -> &'a mut [Json] {
-    match json {
-        Json::Object(fields) => match fields.iter_mut().find(|(known, _)| known == key) {
-            Some((_, Json::Array(items))) => items.as_mut_slice(),
-            _ => &mut [],
-        },
-        _ => &mut [],
-    }
-}
-
 pub(super) fn chorded(host: &dyn Host, document: &mut Json) {
     let home = home_of(document);
     let project = Project::from_json(document);
     let sent = project.as_ref().filter(|project| (0..project.tracks.len()).any(|track| moves(project, track))).map(|project| host.sent(project));
-    for (index, track) in list_mut(document, "tracks").iter_mut().enumerate() {
+    for (index, track) in document.get_mut("tracks").and_then(Json::as_array_mut).into_iter().flatten().enumerate() {
         let played = project.as_ref().zip(sent.as_ref()).and_then(|(project, sent)| arp_output(project, index, sent));
-        for clip in list_mut(track, "clips") {
+        for clip in track.get_mut("clips").and_then(Json::as_array_mut).into_iter().flatten() {
             let Some(parsed) = clip.get("notes").and_then(|_| clip_from_json(clip)) else {
                 continue;
             };
@@ -127,16 +117,14 @@ pub(super) fn chorded(host: &dyn Host, document: &mut Json) {
 }
 
 pub(super) fn unchorded(json: &mut Json) {
-    match json {
-        Json::Object(fields) => {
-            if fields.iter().any(|(key, _)| key == "notes") {
-                fields.retain(|(key, _)| key != CHORDS);
-            }
-            fields.iter_mut().for_each(|(_, value)| unchorded(value));
+    path::walk_mut(json, &mut Vec::new(), &mut |value, _, _| {
+        if let Json::Object(fields) = value
+            && fields.iter().any(|(key, _)| key == "notes")
+        {
+            fields.retain(|(key, _)| key != CHORDS);
         }
-        Json::Array(items) => items.iter_mut().for_each(unchorded),
-        _ => {}
-    }
+        true
+    });
 }
 
 pub(super) fn described(parts: &[Part], home: Option<(Root, ScaleName)>) -> Option<String> {

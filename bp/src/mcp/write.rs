@@ -595,7 +595,7 @@ fn applied(host: &mut dyn Host, args: &Json) -> Result<String, String> {
             ledger.record(&mut edit, &typed[edits.len()], &mut sounds);
             if marked {
                 spanned_whole(&*host, &mut next, &waves, &mut ledger.wholes);
-                landing(&mut next, &edit.steps).into_iter().for_each(unmarked);
+                path::locate_mut(&mut next, &edit.steps).into_iter().for_each(unmarked);
                 unmarked(&mut edit.sent);
             }
             identified(&mut next, &current);
@@ -1631,16 +1631,6 @@ fn track_ids(document: &Json) -> Vec<String> {
     document.get("tracks").and_then(Json::as_array).unwrap_or(&[]).iter().filter_map(|track| track.get(ID)?.as_str().map(String::from)).collect()
 }
 
-fn tracks_mut(document: &mut Json) -> Option<&mut Vec<Json>> {
-    let Json::Object(fields) = document else {
-        return None;
-    };
-    match fields.iter_mut().find(|(key, _)| key == "tracks") {
-        Some((_, Json::Array(tracks))) => Some(tracks),
-        _ => None,
-    }
-}
-
 fn numbered_tracks(tracks: Option<&Json>) -> Vec<(String, &Json)> {
     tracks.and_then(Json::as_array).unwrap_or(&[]).iter().enumerate().map(|(index, track)| (format!("tracks/{index}"), track)).collect()
 }
@@ -1810,7 +1800,7 @@ fn kept_id(sent: &mut Json, steps: &[String], document: &Json) -> Result<(), Str
 fn identified(document: &mut Json, current: &Json) {
     let mut taken = track_ids(current);
     taken.extend(track_ids(document));
-    for track in tracks_mut(document).into_iter().flatten() {
+    for track in document.get_mut("tracks").and_then(Json::as_array_mut).into_iter().flatten() {
         let Json::Object(keys) = track else {
             continue;
         };
@@ -1914,9 +1904,8 @@ fn shared_id(document: &Json) -> Option<String> {
 
 fn drawn(after: &mut Json, current: &Json, given: &[String]) {
     let held = track_ids(current);
-    for track in tracks_mut(after).into_iter().flatten() {
-        if let Json::Object(keys) = track
-            && let Some((_, id)) = keys.iter_mut().find(|(key, _)| key == ID)
+    for track in after.get_mut("tracks").and_then(Json::as_array_mut).into_iter().flatten() {
+        if let Some(id) = track.get_mut(ID)
             && id.as_str().is_some_and(|id| !held.iter().chain(given).any(|known| known == id))
         {
             *id = Json::String(String::from(DRAWN));
@@ -1931,19 +1920,12 @@ fn racks_mut(document: &mut Json) -> Vec<&mut Vec<Json>> {
     let mut racks = Vec::new();
     for (key, value) in fields.iter_mut() {
         match (key.as_str(), value) {
-            ("tracks" | "returns", Json::Array(hosts)) => racks.extend(hosts.iter_mut().filter_map(rack)),
-            ("master", master) => racks.extend(rack(master)),
+            ("tracks" | "returns", Json::Array(hosts)) => racks.extend(hosts.iter_mut().filter_map(|host| host.get_mut("rack").and_then(Json::as_array_mut))),
+            ("master", master) => racks.extend(master.get_mut("rack").and_then(Json::as_array_mut)),
             _ => {}
         }
     }
     racks
-}
-
-fn rack(host: &mut Json) -> Option<&mut Vec<Json>> {
-    match host {
-        Json::Object(keys) => keys.iter_mut().find(|(key, _)| key == "rack").and_then(|(_, rows)| if let Json::Array(rows) = rows { Some(rows) } else { None }),
-        _ => None,
-    }
 }
 
 fn row_ids(document: &Json) -> Vec<String> {
@@ -1953,8 +1935,7 @@ fn row_ids(document: &Json) -> Vec<String> {
 fn rows_drawn(after: &mut Json, current: &Json, args: &Json) {
     let held: Vec<String> = row_ids(current).into_iter().chain(identity::sent_ids(args)).collect();
     for row in racks_mut(after).into_iter().flatten() {
-        if let Json::Object(keys) = row
-            && let Some((_, id)) = keys.iter_mut().find(|(key, _)| key == ID)
+        if let Some(id) = row.get_mut(ID)
             && id.as_str().is_some_and(|id| !held.iter().any(|known| known == id))
         {
             *id = Json::String(String::from(DRAWN));
@@ -2230,37 +2211,29 @@ fn spanned_whole(host: &dyn Host, next: &mut Json, sounds: &[Sound], out: &mut V
         let seconds = pool.iter().find(|wave| wave.get("name").and_then(Json::as_str) == Some(name))?.get("seconds").and_then(Json::as_f64)?;
         Some(Played { seconds, tempo: warp::tempo_of(name, seconds, bpm), bpm })
     };
-    let Some(Json::Array(tracks)) = landing(next, &[String::from("tracks")]) else {
+    let Some(Json::Array(tracks)) = next.get_mut("tracks") else {
         return;
     };
     for (track, json) in tracks.iter_mut().enumerate() {
-        let Some(Json::Array(clips)) = landing(json, &[String::from(CLIPS)]) else {
+        let Some(Json::Array(clips)) = json.get_mut(CLIPS) else {
             continue;
         };
         for (index, clip) in clips.iter_mut().enumerate() {
             let Some(name) = marked(clip) else {
                 continue;
             };
-            let (Json::Object(fields), Some(sound)) = (clip, played(&name)) else {
+            let Some(sound) = played(&name) else {
                 continue;
             };
-            if fields.iter().any(|(key, _)| key == "lengthBeats") {
+            if clip.get("lengthBeats").is_some() {
                 continue;
             }
-            if let Some((length, warped)) = spanning(fields, &sound) {
+            if let Some((length, warped)) = spanning(clip, &sound) {
                 let at = vec![String::from("tracks"), track.to_string(), String::from(CLIPS), index.to_string()];
                 out.push(Whole { at, name, seconds: sound.seconds, length, warped });
             }
         }
     }
-}
-
-fn landing<'a>(json: &'a mut Json, steps: &[String]) -> Option<&'a mut Json> {
-    steps.iter().try_fold(json, |here, step| match here {
-        Json::Object(fields) => fields.iter_mut().find(|(key, _)| key == step).map(|(_, value)| value),
-        Json::Array(items) => items.get_mut(step.parse::<usize>().ok()?),
-        _ => None,
-    })
 }
 
 fn whole_lines(wholes: &[Whole], clips: &Lists) -> Vec<String> {
@@ -2292,20 +2265,23 @@ struct Played {
     bpm: f64,
 }
 
-fn spanning(clip: &mut Vec<(String, Json)>, sound: &Played) -> Option<(f64, Option<f64>)> {
+fn spanning(clip: &mut Json, sound: &Played) -> Option<(f64, Option<f64>)> {
     let mut warped = None;
     if let Some(tempo) = sound.tempo
-        && let Some((_, Json::Object(wave))) = clip.iter_mut().find(|(key, _)| key == "wave")
+        && let Some(Json::Object(wave)) = clip.get_mut("wave")
         && !wave.iter().any(|(key, _)| key == "warp" || key == "warpBpm")
     {
         wave.extend([(String::from("warp"), Json::Bool(true)), (String::from("warpBpm"), Json::Number(tempo))]);
         warped = Some(tempo);
     }
-    let played = clip_from_json(&Json::Object(clip.clone()))?;
+    let played = clip_from_json(clip)?;
     let file = played.file.as_ref()?;
     let heard = (sound.seconds - file.tail - file.entry()).max(0.0) / file.stretch(sound.bpm) * sound.bpm / 60.0;
     let length = beats(ticks(heard).clamp(1, (LONGEST_TICKS - played.start).max(1)));
-    clip.push((String::from("lengthBeats"), Json::Number(length)));
+    let Json::Object(fields) = clip else {
+        return None;
+    };
+    fields.push((String::from("lengthBeats"), Json::Number(length)));
     Some((length, warped))
 }
 

@@ -721,8 +721,8 @@ fn capitalized(said: &str) -> String {
 
 fn yielded(row: &Json, project: &Project, host: Host, index: usize) -> Json {
     let mut row = row.clone();
-    if let (Json::Object(keys), Some(landed)) = (&mut row, project.rack(host).get(index).map(Row::id))
-        && let Some((_, id)) = keys.iter_mut().find(|(key, _)| key == "id")
+    if let Some(landed) = project.rack(host).get(index).map(Row::id)
+        && let Some(id) = row.get_mut("id")
     {
         *id = Json::String(String::from(landed.as_str()));
     }
@@ -1502,9 +1502,9 @@ fn shifting(edits: Vec<Edit>, shifts: Vec<Shift>) -> Vec<Edit> {
 
 pub(super) fn reclipped(document: &Json, operation: impl FnOnce(&Json) -> Result<Vec<Edit>, String>) -> Result<Vec<Edit>, String> {
     let mut tagged = document.clone();
-    if let Some(Json::Array(tracks)) = field_mut(&mut tagged, "tracks") {
+    if let Some(Json::Array(tracks)) = tagged.get_mut("tracks") {
         for (track, owner) in tracks.iter_mut().enumerate() {
-            if let Some(clips) = field_mut(owner, "clips").and_then(list_mut) {
+            if let Some(clips) = owner.get_mut("clips").and_then(Json::as_array_mut) {
                 clips.iter_mut().enumerate().for_each(|(index, clip)| tag(clip, track, index));
             }
         }
@@ -1523,7 +1523,7 @@ pub(super) fn reclipped(document: &Json, operation: impl FnOnce(&Json) -> Result
             _ => Vec::new(),
         };
         for (track, owner) in owners {
-            let Some(clips) = field_mut(owner, "clips").and_then(list_mut) else {
+            let Some(clips) = owner.get_mut("clips").and_then(Json::as_array_mut) else {
                 continue;
             };
             let tags: Vec<Option<(usize, usize)>> = clips.iter_mut().map(untag).collect();
@@ -1566,20 +1566,6 @@ fn placed(held: usize, moved: &[Shift]) -> Vec<Option<usize>> {
         }
     }
     order
-}
-
-fn field_mut<'a>(json: &'a mut Json, key: &str) -> Option<&'a mut Json> {
-    match json {
-        Json::Object(fields) => fields.iter_mut().find(|(known, _)| known == key).map(|(_, value)| value),
-        _ => None,
-    }
-}
-
-fn list_mut(json: &mut Json) -> Option<&mut Vec<Json>> {
-    match json {
-        Json::Array(items) => Some(items),
-        _ => None,
-    }
 }
 
 fn tag(clip: &mut Json, track: usize, index: usize) {

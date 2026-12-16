@@ -436,9 +436,7 @@ fn fitted(entries: &mut Vec<Json>) -> bool {
         return false;
     }
     for entry in entries.iter_mut() {
-        if let Json::Object(fields) = entry
-            && let Some((_, Json::String(description))) = fields.iter_mut().find(|(key, _)| key == "description")
-        {
+        if let Some(Json::String(description)) = entry.get_mut("description") {
             *description = opening(description);
         }
     }

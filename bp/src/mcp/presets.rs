@@ -41,44 +41,33 @@ fn noted(landed: &Json, site: &[String], file: &str, out: &mut Report) {
 fn pitched(json: &Json, at: &mut Vec<String>, out: &mut Vec<Placed>) {
     let nonzero = |value: &Json| value.as_f64().filter(|value| *value != 0.0);
     let signed = |value: f64| if value > 0.0 { format!("+{value}") } else { value.to_string() };
-    match json {
-        Json::Object(fields) => {
-            let mut found = Vec::new();
-            for (key, value) in fields {
-                if OSCS.contains(&key.as_str()) {
-                    if let Some(semitones) = value.get("tuneSemitones").and_then(nonzero) {
-                        found.push(format!("{key} {} st", signed(semitones)));
-                    }
-                    if let Some(cents) = value.get("fineCents").and_then(nonzero) {
-                        found.push(format!("{key} {} c", signed(cents)));
-                    }
-                    if let (Some(unison), Some(cents)) = (value.get("unison").and_then(Json::as_f64).filter(|unison| *unison > 1.0), value.get("detuneCents").and_then(nonzero)) {
-                        found.push(format!("{key} unison {unison} detune {cents} c"));
-                    }
-                } else if let Some(osc) = key.strip_suffix("Semitones").filter(|osc| OSCS.contains(osc))
-                    && let Some(semitones) = nonzero(value)
-                {
-                    found.push(format!("mod {osc} {} st", signed(semitones)));
+    path::walk(json, at, &mut |json, _, at| {
+        let Json::Object(fields) = json else {
+            return true;
+        };
+        let mut found = Vec::new();
+        for (key, value) in fields {
+            if OSCS.contains(&key.as_str()) {
+                if let Some(semitones) = value.get("tuneSemitones").and_then(nonzero) {
+                    found.push(format!("{key} {} st", signed(semitones)));
                 }
-            }
-            if !found.is_empty() {
-                out.push((at.clone(), found.join(", ")));
-            }
-            for (key, value) in fields {
-                at.push(key.clone());
-                pitched(value, at, out);
-                at.pop();
-            }
-        }
-        Json::Array(items) => {
-            for (index, item) in items.iter().enumerate() {
-                at.push(index.to_string());
-                pitched(item, at, out);
-                at.pop();
+                if let Some(cents) = value.get("fineCents").and_then(nonzero) {
+                    found.push(format!("{key} {} c", signed(cents)));
+                }
+                if let (Some(unison), Some(cents)) = (value.get("unison").and_then(Json::as_f64).filter(|unison| *unison > 1.0), value.get("detuneCents").and_then(nonzero)) {
+                    found.push(format!("{key} unison {unison} detune {cents} c"));
+                }
+            } else if let Some(osc) = key.strip_suffix("Semitones").filter(|osc| OSCS.contains(osc))
+                && let Some(semitones) = nonzero(value)
+            {
+                found.push(format!("mod {osc} {} st", signed(semitones)));
             }
         }
-        _ => {}
-    }
+        if !found.is_empty() {
+            out.push((at.to_vec(), found.join(", ")));
+        }
+        true
+    });
 }
 
 struct Site {

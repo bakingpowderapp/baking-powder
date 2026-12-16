@@ -101,7 +101,7 @@ impl<'a> Identities<'a> {
             false => self.decide(&mut slots, &mut claimed, true, &seen),
         }
         for slot in slots {
-            if let (Some(id), Some(Json::Object(fields))) = (slot.kept, entry_mut(&mut edit.sent, &slot.at)) {
+            if let (Some(id), Some(Json::Object(fields))) = (slot.kept, path::locate_mut(&mut edit.sent, &slot.at)) {
                 fields.retain(|(key, _)| key != ID);
                 fields.insert(0, (String::from(ID), Json::String(id)));
             }
@@ -334,24 +334,11 @@ fn ids_outside(next: &Json, target: &[String]) -> Vec<String> {
 }
 
 fn every_id(json: &Json, out: &mut Vec<String>) {
-    match json {
-        Json::Object(fields) => {
-            for (key, value) in fields {
-                match value {
-                    Json::String(id) if key == ID => out.push(id.clone()),
-                    _ => every_id(value, out),
-                }
-            }
+    path::walk(json, &mut Vec::new(), &mut |value, key, _| match value {
+        Json::String(id) if key == Some(ID) => {
+            out.push(id.clone());
+            false
         }
-        Json::Array(items) => items.iter().for_each(|item| every_id(item, out)),
-        _ => {}
-    }
-}
-
-fn entry_mut<'b>(json: &'b mut Json, steps: &[String]) -> Option<&'b mut Json> {
-    steps.iter().try_fold(json, |here, step| match here {
-        Json::Object(fields) => fields.iter_mut().find(|(key, _)| key == step).map(|(_, value)| value),
-        Json::Array(items) => items.get_mut(step.parse::<usize>().ok()?),
-        _ => None,
-    })
+        _ => true,
+    });
 }

@@ -5,8 +5,6 @@ use sdk::json::{self, Json, tidy};
 use crate::project::{Clip, File, Note, SongNote, VELOCITY, ticks};
 use crate::theory::{Root, ScaleName};
 
-type Object = Vec<(String, Json)>;
-
 const LOWEST_PITCH: f64 = 0.0;
 const HIGHEST_PITCH: f64 = 127.0;
 const OCTAVE: f64 = 12.0;
@@ -16,7 +14,7 @@ const MOST_VELOCITY: f64 = 127.0;
 struct Clips<'a> {
     of_track: bool,
     song: bool,
-    each: Vec<(String, &'a mut Object)>,
+    each: Vec<(String, &'a mut Json)>,
 }
 
 #[derive(Default)]
@@ -33,7 +31,7 @@ impl Filter {
         self.from.is_some() || self.until.is_some() || self.above.is_some() || self.below.is_some() || self.picked.is_some()
     }
 
-    fn takes(&self, clip_start: f64, slot: usize, note: &Object) -> bool {
+    fn takes(&self, clip_start: f64, slot: usize, note: &Json) -> bool {
         self.holds(slot, read(note, "pitch").unwrap_or(0.0), clip_start + read(note, "startBeat").unwrap_or(0.0))
     }
 
@@ -231,10 +229,7 @@ pub(super) fn scaled(found: &Json, scale: &Json, at: &str, filter: &Filter) -> R
 
 fn curve_scaled(curve: &Json, factor: f64, filter: &Filter, at: &str) -> Result<Option<(Json, usize)>, String> {
     let mut curve = curve.clone();
-    let Json::Object(fields) = &mut curve else {
-        return Ok(None);
-    };
-    let Some((_, Json::Array(nodes))) = fields.iter_mut().find(|(key, _)| key == "nodes") else {
+    let Some(Json::Array(nodes)) = curve.get_mut("nodes") else {
         return Ok(None);
     };
     if filter.above.is_some() || filter.below.is_some() || filter.picked.is_some() {
@@ -242,10 +237,10 @@ fn curve_scaled(curve: &Json, factor: f64, filter: &Filter, at: &str) -> Result<
     }
     let mut count = 0;
     for node in nodes.iter_mut() {
+        let beat = read(node, "beat").unwrap_or(0.0);
         let Json::Object(node) = node else {
             continue;
         };
-        let beat = read(node, "beat").unwrap_or(0.0);
         if !(filter.from.is_none_or(|from| beat >= from) && filter.until.is_none_or(|until| beat < until)) {
             continue;
         }
@@ -276,7 +271,7 @@ pub(super) fn transposed(found: &Json, semitones: &Json, at: &str, filter: &Filt
         let clip_start = read(clip, "startBeat").unwrap_or(0.0);
         let mut heard = false;
         for (_, note) in notes_of(clip).enumerate().filter(|(slot, note)| filter.takes(clip_start, *slot, note)) {
-            let Some((_, Json::Number(pitch))) = note.iter_mut().find(|(key, _)| key == "pitch") else {
+            let Some(Json::Number(pitch)) = note.get_mut("pitch") else {
                 continue;
             };
             if pitch.fract() != 0.0 {
@@ -434,7 +429,7 @@ pub(super) fn fitted(found: &Json, range: &Json, at: &str, filter: &Filter) -> R
         let clip_start = read(clip, "startBeat").unwrap_or(0.0);
         let (mut moved, mut heard) = (Vec::new(), false);
         for (slot, note) in notes_of(clip).enumerate().filter(|(slot, note)| filter.takes(clip_start, *slot, note)) {
-            let Some((_, Json::Number(pitch))) = note.iter_mut().find(|(key, _)| key == "pitch") else {
+            let Some(Json::Number(pitch)) = note.get_mut("pitch") else {
                 continue;
             };
             if pitch.fract() != 0.0 {
@@ -486,8 +481,8 @@ fn nearest(pitch: f64, lowest: f64, highest: f64) -> f64 {
     if pitch < lowest { first } else { first + ((highest - first) / OCTAVE).floor() * OCTAVE }
 }
 
-fn undoubled(clip: &mut Object, moved: &[usize]) -> usize {
-    let Some((_, Json::Array(notes))) = clip.iter_mut().find(|(key, _)| key == "notes") else {
+fn undoubled(clip: &mut Json, moved: &[usize]) -> usize {
+    let Some(Json::Array(notes)) = clip.get_mut("notes") else {
         return 0;
     };
     let placed = |note: &Json| (note.get("pitch").and_then(Json::as_f64), note.get("startBeat").and_then(Json::as_f64).unwrap_or(0.0));
@@ -509,74 +504,40 @@ fn clips<'a>(json: &'a mut Json, at: &str) -> Option<Clips<'a>> {
     let song = json.get("tracks").is_some();
     let track = json.get("clips").is_some() || matches!(json.get("kind").and_then(Json::as_str), Some("midi" | "audio" | "group"));
     let clip = json.get("notes").is_some() || json.get("wave").is_some();
-    let Json::Object(fields) = json else {
-        return None;
-    };
     if song {
-        let each = match fields.iter_mut().find(|(key, _)| key == "tracks") {
-            Some((_, Json::Array(tracks))) => tracks
-                .iter_mut()
-                .enumerate()
-                .flat_map(|(index, track)| {
-                    let clips = match track {
-                        Json::Object(track) => clips_in(track),
-                        _ => Vec::new(),
-                    };
-                    clips.into_iter().map(move |(slot, clip)| (format!("tracks/{index}/clips/{slot}"), clip))
-                })
-                .collect(),
-            _ => Vec::new(),
-        };
+        let each = json.get_mut("tracks").and_then(Json::as_array_mut).into_iter().flatten().enumerate().flat_map(|(index, track)| clips_in(track).into_iter().map(move |(slot, clip)| (format!("tracks/{index}/clips/{slot}"), clip))).collect();
         return Some(Clips { of_track: true, song: true, each });
     }
     if track {
-        let each = clips_in(fields).into_iter().map(|(slot, clip)| (format!("{at}/clips/{slot}"), clip)).collect();
+        let each = clips_in(json).into_iter().map(|(slot, clip)| (format!("{at}/clips/{slot}"), clip)).collect();
         return Some(Clips { of_track: true, song: false, each });
     }
-    clip.then(|| Clips { of_track: false, song: false, each: vec![(String::from(at), fields)] })
+    clip.then(|| Clips { of_track: false, song: false, each: vec![(String::from(at), json)] })
 }
 
-fn clips_in(fields: &mut Object) -> Vec<(usize, &mut Object)> {
-    match fields.iter_mut().find(|(key, _)| key == "clips") {
-        Some((_, Json::Array(items))) => items
-            .iter_mut()
-            .enumerate()
-            .filter_map(|(index, clip)| match clip {
-                Json::Object(clip) => Some((index, clip)),
-                _ => None,
-            })
-            .collect(),
-        _ => Vec::new(),
-    }
+fn clips_in(track: &mut Json) -> Vec<(usize, &mut Json)> {
+    track.get_mut("clips").and_then(Json::as_array_mut).into_iter().flatten().enumerate().filter(|(_, clip)| matches!(clip, Json::Object(_))).collect()
 }
 
-fn notes_of(clip: &mut Object) -> impl Iterator<Item = &mut Object> {
-    let notes = match clip.iter_mut().find(|(key, _)| key == "notes") {
-        Some((_, Json::Array(notes))) => notes.as_mut_slice(),
-        _ => &mut [],
-    };
-    notes.iter_mut().filter_map(|note| match note {
-        Json::Object(note) => Some(note),
-        _ => None,
-    })
+fn notes_of(clip: &mut Json) -> impl Iterator<Item = &mut Json> {
+    clip.get_mut("notes").and_then(Json::as_array_mut).into_iter().flatten().filter(|note| matches!(note, Json::Object(_)))
 }
 
-fn wave_of(clip: &mut Object) -> Option<&mut Object> {
-    match clip.iter_mut().find(|(key, _)| key == "wave") {
-        Some((_, Json::Object(wave))) => Some(wave),
-        _ => None,
-    }
+fn wave_of(clip: &mut Json) -> Option<&mut Json> {
+    clip.get_mut("wave").filter(|wave| matches!(wave, Json::Object(_)))
 }
 
-fn read(object: &Object, key: &str) -> Option<f64> {
-    object.iter().find(|(known, _)| known == key).and_then(|(_, value)| value.as_f64())
+fn read(json: &Json, key: &str) -> Option<f64> {
+    json.get(key).and_then(Json::as_f64)
 }
 
-fn set(object: &mut Object, key: &str, value: f64, default: f64) {
-    match object.iter_mut().find(|(known, _)| known == key) {
-        Some((_, slot)) => *slot = Json::Number(value),
-        None if value != default => object.push((String::from(key), Json::Number(value))),
-        None => {}
+fn set(json: &mut Json, key: &str, value: f64, default: f64) {
+    if let Some(slot) = json.get_mut(key) {
+        *slot = Json::Number(value);
+    } else if let Json::Object(fields) = json
+        && value != default
+    {
+        fields.push((String::from(key), Json::Number(value)));
     }
 }
 

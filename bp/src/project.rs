@@ -384,6 +384,39 @@ impl Project {
         self.hosts().zip(other.hosts()).all(|(mine, theirs)| self.rack(mine).len() == other.rack(theirs).len() && self.rack(mine).iter().zip(other.rack(theirs)).all(|(a, b)| a.id().same(b.id())))
     }
 
+    pub fn renames(&self, renamed: &Project) -> Vec<(RowId, RowId)> {
+        let mut renames = Vec::new();
+        for (mine, theirs) in self.hosts().zip(renamed.hosts()) {
+            for (was, now) in self.rack(mine).iter().zip(renamed.rack(theirs)).map(|(was, now)| (was.id(), now.id())) {
+                if !was.is_none() && !now.is_none() && !was.same(now) {
+                    renames.push((was, now));
+                }
+            }
+        }
+        let given_back: Vec<(RowId, RowId)> = renames.iter().map(|&(_, now)| now).filter(|&now| !renames.iter().any(|(was, _)| was.same(now))).map(|now| {
+            let mut freed = now;
+            for _ in 0..renames.len() {
+                match renames.iter().find(|(_, then)| then.same(freed)) {
+                    Some(&(earlier, _)) => freed = earlier,
+                    None => break,
+                }
+            }
+            (now, freed)
+        }).collect();
+        renames.extend(given_back);
+        renames
+    }
+
+    pub fn rename_rows(&mut self, renames: &[(RowId, RowId)]) {
+        for host in self.hosts() {
+            for row in self.rack_mut(host).iter_mut() {
+                if let Some(&(_, now)) = renames.iter().find(|(was, _)| was.same(row.id())) {
+                    row.set_id(now);
+                }
+            }
+        }
+    }
+
     pub fn yielded(&self, rows: Vec<Row>) -> Vec<Row> {
         let mut kept: Vec<RowId> = Vec::with_capacity(rows.len());
         rows.into_iter()

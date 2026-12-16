@@ -185,6 +185,8 @@ impl History {
             self.past[count - 2].back = Splice::between(&tip, &below);
         }
         if let Some(last) = self.past.last_mut() {
+            let renames = last.project.renames(project);
+            self.future.iter_mut().for_each(|step| step.project.rename_rows(&renames));
             last.project = project.clone();
         }
         self.tip = tip;

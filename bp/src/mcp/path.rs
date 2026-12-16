@@ -1,5 +1,5 @@
 use super::{MOST_REPLY_BYTES, counted};
-use crate::project::{Row, is_track_id};
+use crate::project::{Row, TRACKS, is_track_id};
 use crate::theory::pitch_class_name;
 use sdk::json::{self, Json, tidy};
 use sdk::schema::{EMPTY, TEXT};
@@ -816,6 +816,10 @@ pub(super) fn reverted(current: &Json, after: &Json, recorded: &[Change]) -> Res
         let index = above.or_else(below).unwrap_or(tracks.len());
         tracks.insert(index, back.clone());
     }
+    if tracks.len() > TRACKS {
+        let returning: Vec<String> = old.iter().filter_map(|track| Some((track, track_id(track)?))).filter(|(_, id)| new.iter().all(|later| track_id(later) != Some(id))).map(|(track, id)| named_track(id, track)).collect();
+        return Err(format!("{} would return, making {} tracks, and a song holds {TRACKS} at most; remove a track first, or read and write instead of undoing", returning.join(", "), tracks.len()));
+    }
     if let Json::Object(fields) = &mut next
         && let Some((_, list)) = fields.iter_mut().find(|(key, _)| key == TRACK_LIST)
     {
@@ -823,6 +827,13 @@ pub(super) fn reverted(current: &Json, after: &Json, recorded: &[Change]) -> Res
     }
     indexed(&mut next);
     Ok(next)
+}
+
+fn named_track(id: &str, track: &Json) -> String {
+    match track.get("name").and_then(Json::as_str).map(str::trim).filter(|name| !name.is_empty()) {
+        Some(name) => format!("{TRACK_LIST}/{id} {name}"),
+        None => format!("{TRACK_LIST}/{id}"),
+    }
 }
 
 fn referenced(document: &Json) -> Json {

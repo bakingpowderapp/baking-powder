@@ -1,4 +1,4 @@
-use super::write::{Banding, Placed};
+use super::write::{Banding, Placed, overfull};
 use super::{arrange, bands, counted, path};
 use crate::project::{Aim, Automation, Denial, Host, LaneLfo, Landed, Plan, Preset, Project, RACK_ROWS, Rebanded, Row, SEND_COUNT, bands_below, chained, group, one_per_aim, settled_index};
 use sdk::json::Json;
@@ -224,6 +224,9 @@ pub(super) fn poured(sent: &mut Json, steps: &mut Vec<String>, next: &mut Json, 
     if !alone {
         path::opened(&mut scratch, steps, manual);
         path::place(&mut scratch, steps, sent.clone())?;
+    }
+    if let Some(over) = overfull(&scratch) {
+        return Err(format!("Nothing written: {over}"));
     }
     let mut project = Project::from_json(&scratch).ok_or("The document would not read as a project")?;
     let mut landings = Vec::new();

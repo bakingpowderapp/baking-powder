@@ -365,6 +365,17 @@ impl Numbering {
     }
 }
 
+fn overrun(current: &Json, next: &Json) -> Option<String> {
+    let orphan = arrange::orphan(next).filter(|_| arrange::orphan(current).is_none()).map(|track| format!("tracks/{track} would be marked inGroup with no group or member right above it"));
+    let crowded = arrange::crowded(next).filter(|_| arrange::crowded(current).is_none());
+    let displaced = || {
+        let kept = Project::from_json(next)?.to_json();
+        let dropped: Vec<String> = aim::displaced(next, &kept).into_iter().map(|(at, why)| format!("{at} would be dropped as {why}")).collect();
+        (!dropped.is_empty()).then(|| dropped.join("; "))
+    };
+    orphan.or(crowded).or_else(displaced).map(|why| format!("{why}; read and write instead of undoing"))
+}
+
 fn called(item: &Json) -> Option<&str> {
     LABELS.into_iter().find_map(|key| item.get(key).and_then(Json::as_str).map(str::trim).filter(|name| !name.is_empty()))
 }
@@ -408,7 +419,7 @@ impl Revisions {
         if revision.changes.is_empty() {
             return Err(format!("Revision {id} marks a read, not a write; nothing to undo"));
         }
-        path::reverted(current, &revision.after, &revision.changes).map_err(|why| format!("Revision {id} stays: {why}"))
+        path::reverted(current, &revision.after, &revision.changes).and_then(|next| overrun(current, &next).map_or(Ok(next), Err)).map_err(|why| format!("Revision {id} stays: {why}"))
     }
 
     pub(super) fn document_of(&self, id: u64) -> Result<&Json, String> {
@@ -559,6 +570,9 @@ fn applied(host: &mut dyn Host, args: &Json) -> Result<String, String> {
             } else {
                 return Err(String::from("A whole document says kind project; for one part, pass its path"));
             }
+            if let Some(over) = overfull(&next) {
+                return Err(format!("Nothing written: {over}"));
+            }
             ledger.record(&mut edit, &typed[edits.len()], &mut sounds);
             if marked {
                 spanned_whole(&*host, &mut next, &waves, &mut ledger.wholes);
@@ -585,9 +599,6 @@ fn applied(host: &mut dyn Host, args: &Json) -> Result<String, String> {
     }
     if let Some(crowded) = arrange::crowded(&next).filter(|_| arrange::crowded(&current).is_none()) {
         return Err(format!("Nothing written: {crowded}"));
-    }
-    if let Some(over) = overfull(&next).filter(|_| overfull(&current).is_none()) {
-        return Err(format!("Nothing written: {over}"));
     }
     if let Some(shared) = shared_id(&next) {
         return Err(format!("Nothing written: {shared}"));
@@ -1809,7 +1820,7 @@ fn new_ids(current: &Json, kept: &Json) -> Vec<String> {
     ids.enumerate().filter_map(|(index, id)| id.filter(|id| !held.iter().any(|known| known == id)).map(|id| format!("tracks/{index} is tracks/{id}"))).collect()
 }
 
-fn overfull(document: &Json) -> Option<String> {
+pub(super) fn overfull(document: &Json) -> Option<String> {
     let count = |key: &str| document.get(key).and_then(Json::as_array).map_or(0, <[Json]>::len);
     match (count("tracks"), count("returns")) {
         (tracks, _) if tracks > TRACKS => Some(format!("tracks would hold {tracks}, and a song holds {TRACKS} at most")),

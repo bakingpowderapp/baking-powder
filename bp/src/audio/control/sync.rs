@@ -1,12 +1,6 @@
 use super::*;
 use crate::project::{RowTiming, idle_rows};
 
-enum Reshape {
-    Remove(usize),
-    Insert(usize),
-    Move(usize, usize),
-}
-
 pub(in crate::audio) fn beats_of(cache: &mut Vec<(Arc<Wave>, Arc<Beats>)>, wave: &Arc<Wave>) -> Arc<Beats> {
     if let Some((_, beats)) = cache.iter().find(|(known, _)| Arc::ptr_eq(known, wave)) {
         return Arc::clone(beats);
@@ -54,114 +48,45 @@ fn sounding(rack: &[Row]) -> Vec<bool> {
     rack.iter().zip(idle_rows(rack)).map(|(row, idle)| row.is_effect() && !row.bypassed() && !idle).collect()
 }
 
-fn alike(mine: &[Row], theirs: &[Row]) -> bool {
-    mine.len() == theirs.len() && mine.iter().zip(theirs).all(|(a, b)| a.same_kind(b))
+fn partners(old: &[Row], new: &[Row]) -> Vec<Option<usize>> {
+    let mut claimed = vec![false; new.len()];
+    old.iter()
+        .map(|row| {
+            let at = (0..new.len()).find(|&at| !claimed[at] && new[at].id().same(row.id()) && new[at].same_kind(row))?;
+            claimed[at] = true;
+            Some(at)
+        })
+        .collect()
 }
 
-fn pairs(count: usize) -> impl Iterator<Item = (usize, usize)> {
-    (0..count).flat_map(move |from| (0..count).map(move |to| (from, to))).filter(|(from, to)| from != to)
+fn rewritten(was: &[Row], now: &[Row]) -> bool {
+    was != now || was.iter().zip(now).any(|(old, new)| !old.id().same(new.id()))
 }
 
-fn ahead(mine: &[Row], theirs: &[Row], same: impl Fn(&Row, &Row) -> bool) -> usize {
-    mine.iter().zip(theirs).take_while(|(a, b)| same(a, b)).count()
-}
-
-fn behind(mine: &[Row], theirs: &[Row], same: impl Fn(&Row, &Row) -> bool) -> usize {
-    mine.iter().rev().zip(theirs.iter().rev()).take_while(|(a, b)| same(a, b)).count()
-}
-
-fn spare(longer: &[Row], shorter: &[Row], same: impl Fn(&Row, &Row) -> bool + Copy) -> Option<usize> {
-    let at = shorter.len() - behind(longer, shorter, same);
-    (at <= ahead(longer, shorter, same)).then_some(at)
-}
-
-fn relocated(old: &[Row], new: &[Row], same: impl Fn(&Row, &Row) -> bool + Copy) -> Option<(usize, usize)> {
-    let (ahead, behind) = (ahead(old, new, same), behind(old, new, same));
-    let up: Vec<bool> = old.iter().skip(1).zip(new).map(|(mine, theirs)| same(mine, theirs)).collect();
-    let down: Vec<bool> = old.iter().zip(new.iter().skip(1)).map(|(mine, theirs)| same(mine, theirs)).collect();
-    pairs(old.len()).find(|&(from, to)| {
-        let (first, last) = (from.min(to), from.max(to));
-        let shifted = if from < to { &up } else { &down };
-        first <= ahead && last + behind + 1 >= old.len() && shifted[first..last].iter().all(|&fits| fits) && same(&old[from], &new[to])
-    })
-}
-
-fn reordered(old: &[Row], new: &[Row]) -> Option<(usize, usize)> {
-    let first = old.iter().zip(new).position(|(mine, theirs)| mine != theirs)?;
-    let last = old.iter().zip(new).rposition(|(mine, theirs)| mine != theirs)?;
-    if first == last {
-        None
-    } else if old[first] == new[last] && old[first + 1..=last] == new[first..last] {
-        Some((first, last))
-    } else if old[last] == new[first] && old[first..last] == new[first + 1..=last] {
-        Some((last, first))
-    } else {
-        None
+fn staying(seats: &[usize], rows: &[Row]) -> Vec<bool> {
+    let weight = |at: usize| if rows[at].takes_notes() { RACK_ROWS + 1 } else { 1 };
+    let mut best: Vec<(usize, Option<usize>)> = Vec::with_capacity(seats.len());
+    for at in 0..seats.len() {
+        let before = (0..at).filter(|&from| seats[from] < seats[at]).max_by_key(|&from| best[from].0);
+        best.push((weight(at) + before.map_or(0, |from| best[from].0), before));
     }
-}
-
-fn stays(mine: &Row, theirs: &Row) -> bool {
-    let bare = |row: &Row| {
-        let mut row = *row;
-        row.set_times(1);
-        if let Row::Bus(bus) = &mut row {
-            bus.master = 0;
-        }
-        row
-    };
-    mine == theirs || mine.same_kind(theirs) && bare(mine) == bare(theirs)
-}
-
-fn reshape(old: &[Row], new: &[Row]) -> Reshape {
-    let ahead = ahead(old, new, stays);
-    let behind = behind(&old[ahead..], &new[ahead..], stays);
-    if old.len() > new.len() && ahead + behind == new.len() {
-        return Reshape::Remove(ahead);
+    let mut staying = vec![false; seats.len()];
+    let mut at = (0..seats.len()).max_by_key(|&at| best[at].0);
+    while let Some(here) = at {
+        staying[here] = true;
+        at = best[here].1;
     }
-    if new.len() > old.len() && ahead + behind == old.len() {
-        return Reshape::Insert(ahead);
-    }
-    if old.len() == new.len() + 1
-        && let Some(at) = spare(old, new, Row::eq).or_else(|| spare(old, new, Row::same_kind))
-    {
-        return Reshape::Remove(at);
-    }
-    if new.len() == old.len() + 1
-        && let Some(at) = spare(new, old, Row::eq).or_else(|| spare(new, old, Row::same_kind))
-    {
-        return Reshape::Insert(at);
-    }
-    if old.len() == new.len()
-        && let Some((from, to)) = relocated(old, new, Row::eq).or_else(|| relocated(old, new, Row::same_kind))
-    {
-        return Reshape::Move(from, to);
-    }
-    let disagree = old.iter().zip(new).position(|(a, b)| !a.same_kind(b)).unwrap_or(old.len().min(new.len()));
-    if old.len() >= new.len() { Reshape::Remove(disagree) } else { Reshape::Insert(disagree) }
+    staying
 }
 
 fn carried(was: &[Row], held: &[usize], now: &[Row]) -> Vec<usize> {
-    let (mut rows, mut held) = (was.to_vec(), held.to_vec());
-    held.resize(rows.len(), 0);
-    while !alike(&rows, now) {
-        match reshape(&rows, now) {
-            Reshape::Remove(at) => {
-                rows.remove(at);
-                held.remove(at);
-            }
-            Reshape::Insert(at) => {
-                rows.insert(at, now[at]);
-                held.insert(at, 0);
-            }
-            Reshape::Move(from, to) => {
-                let (row, leaving) = (rows.remove(from), held.remove(from));
-                rows.insert(to, row);
-                held.insert(to, leaving);
-            }
+    let mut wanted = vec![0; now.len()];
+    for (from, to) in partners(was, now).into_iter().enumerate() {
+        if let Some(to) = to.filter(|&to| now[to].is_midi() || now[to].is_core()) {
+            let sounding = was[from].times() + held.get(from).copied().unwrap_or(0);
+            wanted[to] = sounding.saturating_sub(now[to].times());
         }
     }
-    let sounding = rows.iter().zip(&held).map(|(was, held)| was.times() + held);
-    let wanted: Vec<usize> = sounding.zip(now).map(|(sounding, row)| if row.is_midi() || row.is_core() { sounding.saturating_sub(row.times()) } else { 0 }).collect();
     lingering(now, &wanted)
 }
 
@@ -205,36 +130,45 @@ fn moves(was: &Timing, now: &Timing, kept: &Kept, project: &Project) -> bool {
 impl Link {
     pub(super) fn sync_rack(&self, host: Host, mirror: &mut Vec<Row>, rack: &[Row], twinned: bool) -> (bool, Vec<Option<usize>>) {
         let ran = sounding(mirror);
+        let partners = partners(mirror, rack);
         let mut kept: Vec<Option<usize>> = (0..mirror.len()).map(Some).collect();
-        let mut reshaped = !alike(mirror, rack);
-        while !alike(mirror, rack) {
-            match reshape(mirror, rack) {
-                Reshape::Remove(at) => {
-                    self.send(Message::RemoveRow { host, index: at });
-                    mirror.remove(at);
-                    kept.remove(at);
-                }
-                Reshape::Insert(at) => {
-                    self.send(Message::InsertRow { host, index: at, insert: self.insert(rack[at], twinned), joins: at > 0 && rack[at].repeats(&rack[at - 1]) });
-                    mirror.insert(at, rack[at]);
-                    kept.insert(at, None);
-                }
-                Reshape::Move(from, to) => {
-                    self.send(Message::MoveRow { host, from, to });
-                    let row = mirror.remove(from);
-                    mirror.insert(to, row);
-                    let held = kept.remove(from);
-                    kept.insert(to, held);
-                }
+        let mut reshaped = false;
+        for at in (0..partners.len()).rev().filter(|&at| partners[at].is_none()) {
+            self.send(Message::RemoveRow { host, index: at });
+            mirror.remove(at);
+            kept.remove(at);
+            reshaped = true;
+        }
+        let mut seats: Vec<usize> = partners.into_iter().flatten().collect();
+        let mut settled = staying(&seats, mirror);
+        let mut moving: Vec<usize> = seats.iter().zip(&settled).filter(|(_, settled)| !**settled).map(|(seat, _)| *seat).collect();
+        moving.sort_unstable();
+        for seat in moving {
+            let Some(from) = seats.iter().position(|&held| held == seat) else {
+                continue;
+            };
+            seats.remove(from);
+            settled.remove(from);
+            let to = seats.iter().zip(&settled).rposition(|(&held, &settled)| settled && held < seat).map_or(0, |at| at + 1);
+            seats.insert(to, seat);
+            settled.insert(to, true);
+            if from != to {
+                self.send(Message::MoveRow { host, from, to });
+                let row = mirror.remove(from);
+                mirror.insert(to, row);
+                let held = kept.remove(from);
+                kept.insert(to, held);
+                reshaped = true;
             }
         }
-        if let Some((from, to)) = reordered(mirror, rack) {
-            self.send(Message::MoveRow { host, from, to });
-            let row = mirror.remove(from);
-            mirror.insert(to, row);
-            let held = kept.remove(from);
-            kept.insert(to, held);
-            reshaped = true;
+        for (at, row) in rack.iter().enumerate() {
+            if seats.get(at) != Some(&at) {
+                self.send(Message::InsertRow { host, index: at, insert: self.insert(*row, twinned), joins: at > 0 && row.repeats(&rack[at - 1]) });
+                mirror.insert(at, *row);
+                kept.insert(at, None);
+                seats.insert(at, at);
+                reshaped = true;
+            }
         }
         let sounds = sounding(rack);
         for (index, (mine, theirs)) in mirror.iter_mut().zip(rack).enumerate() {
@@ -396,7 +330,7 @@ impl Audio {
         let loose = project.loosened(&self.grips);
         let written = &*loose;
         self.follow(&written.tracks);
-        for (mirror, track) in self.tracks.iter_mut().zip(&written.tracks).filter(|(mirror, track)| mirror.written != track.rack) {
+        for (mirror, track) in self.tracks.iter_mut().zip(&written.tracks).filter(|(mirror, track)| rewritten(&mirror.written, &track.rack)) {
             mirror.lingering = carried(&mirror.written, &mirror.lingering, &track.rack);
             mirror.written.clone_from(&track.rack);
         }

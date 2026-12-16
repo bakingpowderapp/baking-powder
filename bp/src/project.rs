@@ -499,10 +499,7 @@ impl Project {
     fn leans_on(&self, track: usize, on: usize) -> bool {
         let count = self.tracks.len().min(TRACKS);
         let takes = |index: usize| {
-            let signals = self.tracks[index].rack.iter().fold(0, |signals, row| match row {
-                Row::Effect(slot) => signals | source_of(slot, index, count),
-                Row::Midi(_) | Row::Core(_) | Row::Bus(_) => signals,
-            });
+            let signals = self.tracks[index].rack.iter().filter_map(Row::effect).fold(0, |signals, slot| signals | source_of(slot, index, count));
             self.members_of(index).into_iter().fold(signals, |taken, member| taken | (1 << member))
         };
         let (mut reached, mut waiting) = (0u64, 1u64 << track);

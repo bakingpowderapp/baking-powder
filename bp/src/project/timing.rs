@@ -177,10 +177,7 @@ pub fn source_of(slot: &fx::Slot, track: usize, count: usize) -> u64 {
 }
 
 fn sources_of(track: &Track, index: usize, count: usize) -> u64 {
-    track.rack.iter().fold(0, |sources, row| match row {
-        Row::Effect(slot) => sources | source_of(slot, index, count),
-        Row::Midi(_) | Row::Core(_) | Row::Bus(_) => sources,
-    })
+    track.rack.iter().filter_map(Row::effect).fold(0, |sources, slot| sources | source_of(slot, index, count))
 }
 
 fn looped(sources: &[u64; TRACKS], members: &[u64; TRACKS], placed: u64, count: usize) -> Option<usize> {

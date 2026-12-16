@@ -6,10 +6,7 @@ fn every(count: usize) -> u64 {
 }
 
 fn signals(rack: &[Row], count: usize) -> u64 {
-    rack.iter().fold(0, |taken, row| match row {
-        Row::Effect(slot) => slot.source().filter(|&(source, _)| source < count.min(TRACKS)).map_or(taken, |(source, _)| taken | (1 << source)),
-        Row::Midi(_) | Row::Core(_) | Row::Bus(_) => taken,
-    })
+    rack.iter().filter_map(Row::effect).filter_map(Slot::source).filter(|&(source, _)| source < count.min(TRACKS)).fold(0, |taken, (source, _)| taken | (1 << source))
 }
 
 fn staying(project: &Project) -> u64 {

@@ -161,10 +161,7 @@ impl App {
         }
         let shift = self.shift;
         let was = self.project.rack(host)[row].chains();
-        let pressed = match &mut self.project.rack_mut(host)[row] {
-            Row::Effect(slot) => slot.press_picture(&mut self.picture, &mut self.face, x, y, inner, shift, clicks),
-            Row::Midi(_) | Row::Core(_) | Row::Bus(_) => false,
-        };
+        let pressed = self.project.rack_mut(host)[row].effect_mut().is_some_and(|slot| slot.press_picture(&mut self.picture, &mut self.face, x, y, inner, shift, clicks));
         let moved = self.picture.take_rebanded();
         self.shed(host, row, was, moved);
         pressed
@@ -178,10 +175,7 @@ impl App {
         if !inner.contains(x, y) {
             return false;
         }
-        match &mut self.project.rack_mut(host)[row] {
-            Row::Effect(slot) => slot.right_picture(&mut self.picture, &mut self.face, x, y, inner),
-            Row::Midi(_) | Row::Core(_) | Row::Bus(_) => false,
-        }
+        self.project.rack_mut(host)[row].effect_mut().is_some_and(|slot| slot.right_picture(&mut self.picture, &mut self.face, x, y, inner))
     }
 
     pub(super) fn reset_cell(&mut self, host: Host, row: usize, index: usize) -> bool {
@@ -280,10 +274,7 @@ impl App {
         if self.project.rack_mut(host)[row].faced_mut().wheel(&mut self.face, x, y, dy) {
             return true;
         }
-        match &mut self.project.rack_mut(host)[row] {
-            Row::Effect(slot) => inner.contains(x, y) && self.picture.wheel(dy, slot),
-            Row::Midi(_) | Row::Core(_) | Row::Bus(_) => false,
-        }
+        inner.contains(x, y) && self.project.rack_mut(host)[row].effect_mut().is_some_and(|slot| self.picture.wheel(dy, slot))
     }
 
     pub(super) fn picture_up(&mut self) -> bool {
@@ -291,9 +282,9 @@ impl App {
             return self.picture.up(None);
         };
         let was = self.project.rack(host)[row].chains();
-        let released = match &mut self.project.rack_mut(host)[row] {
-            Row::Effect(slot) => slot.release_picture(&mut self.picture, &mut self.face),
-            Row::Midi(_) | Row::Core(_) | Row::Bus(_) => self.picture.up(None),
+        let released = match self.project.rack_mut(host)[row].effect_mut() {
+            Some(slot) => slot.release_picture(&mut self.picture, &mut self.face),
+            None => self.picture.up(None),
         };
         let moved = self.picture.take_rebanded();
         self.shed(host, row, was, moved);
@@ -314,10 +305,7 @@ impl App {
         let Some((host, row)) = self.shown() else {
             return false;
         };
-        match &mut self.project.rack_mut(host)[row] {
-            Row::Effect(slot) => self.picture.moved(fx, fy, inner, slot, command, shift),
-            Row::Midi(_) | Row::Core(_) | Row::Bus(_) => false,
-        }
+        self.project.rack_mut(host)[row].effect_mut().is_some_and(|slot| self.picture.moved(fx, fy, inner, slot, command, shift))
     }
 
     pub(super) fn stage_hover_at(&self, x: i32, y: i32) -> Option<Hover> {

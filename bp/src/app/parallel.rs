@@ -620,10 +620,7 @@ impl App {
         let (inner, shift) = (face::interior(self.bands_rect()), self.shift);
         let was = self.project.rack(host)[head].chains();
         let before = self.parallel.tv.band.take();
-        let pressed = match &mut self.project.rack_mut(host)[head] {
-            Row::Effect(slot) => self.parallel.tv.down(x, y, inner, slot, shift, clicks),
-            Row::Midi(_) | Row::Core(_) | Row::Bus(_) => false,
-        };
+        let pressed = self.project.rack_mut(host)[head].effect_mut().is_some_and(|slot| self.parallel.tv.down(x, y, inner, slot, shift, clicks));
         let picked = std::mem::replace(&mut self.parallel.tv.band, before);
         self.shed_tv(host, head, was);
         if let Some(band) = picked {
@@ -638,10 +635,7 @@ impl App {
         };
         let inner = face::interior(self.bands_rect());
         let before = self.parallel.tv.band.take();
-        let pressed = match &mut self.project.rack_mut(host)[head] {
-            Row::Effect(slot) => self.parallel.tv.right(x, y, inner, slot),
-            Row::Midi(_) | Row::Core(_) | Row::Bus(_) => false,
-        };
+        let pressed = self.project.rack_mut(host)[head].effect_mut().is_some_and(|slot| self.parallel.tv.right(x, y, inner, slot));
         let picked = std::mem::replace(&mut self.parallel.tv.band, before);
         if let Some(band) = picked.filter(|_| pressed) {
             self.pick_band(band);
@@ -654,10 +648,7 @@ impl App {
             return false;
         };
         let (inner, command, shift) = (face::interior(self.bands_rect()), self.command, self.shift);
-        match &mut self.project.rack_mut(host)[head] {
-            Row::Effect(slot) => self.parallel.tv.moved(x, y, inner, slot, command, shift),
-            Row::Midi(_) | Row::Core(_) | Row::Bus(_) => false,
-        }
+        self.project.rack_mut(host)[head].effect_mut().is_some_and(|slot| self.parallel.tv.moved(x, y, inner, slot, command, shift))
     }
 
     pub(super) fn bands_up(&mut self) -> bool {
@@ -668,10 +659,7 @@ impl App {
             return self.parallel.tv.up(None);
         };
         let was = self.project.rack(host)[head].chains();
-        let released = match &mut self.project.rack_mut(host)[head] {
-            Row::Effect(slot) => self.parallel.tv.up(Some(slot)),
-            Row::Midi(_) | Row::Core(_) | Row::Bus(_) => self.parallel.tv.up(None),
-        };
+        let released = self.parallel.tv.up(self.project.rack_mut(host)[head].effect_mut());
         self.shed_tv(host, head, was);
         self.follow_bands();
         released

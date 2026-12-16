@@ -270,10 +270,7 @@ impl App {
 
     fn shown_effect(&self) -> Option<Slot> {
         let (host, row) = self.shown()?;
-        match self.project.rack(host)[row] {
-            Row::Effect(slot) => Some(slot),
-            Row::Midi(_) | Row::Core(_) | Row::Bus(_) => None,
-        }
+        self.project.rack(host)[row].effect().copied()
     }
 
     pub(super) fn stock_kind(&self) -> Option<Kind> {

@@ -160,6 +160,20 @@ impl Row {
         matches!(self, Row::Effect(_))
     }
 
+    pub fn effect(&self) -> Option<&Slot> {
+        match self {
+            Row::Effect(slot) => Some(slot),
+            Row::Midi(_) | Row::Core(_) | Row::Bus(_) => None,
+        }
+    }
+
+    pub fn effect_mut(&mut self) -> Option<&mut Slot> {
+        match self {
+            Row::Effect(slot) => Some(slot),
+            Row::Midi(_) | Row::Core(_) | Row::Bus(_) => None,
+        }
+    }
+
     pub fn is_bus(&self) -> bool {
         matches!(self, Row::Bus(_))
     }

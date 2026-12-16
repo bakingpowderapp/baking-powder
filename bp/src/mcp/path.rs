@@ -19,6 +19,11 @@ const END: &str = "end";
 const FOLDS: [&str; 6] = ["notes", "clips", "rack", "curves", "lfos", "palette"];
 const TRACK_LIST: &str = "tracks";
 const REFERENCES: [&str; 2] = ["follows", "sourceTrack"];
+const RACK: &str = "rack";
+const RETURNS: &str = "returns";
+const MASTER: &str = "master";
+const LANES: [&str; 2] = ["curves", "lfos"];
+const ROW: &str = "row";
 
 pub(super) fn steps(path: &str) -> Vec<String> {
     path.split(['/', '.', '[', ']']).filter(|step| !step.is_empty()).map(String::from).collect()
@@ -508,8 +513,8 @@ pub(super) fn changes(before: &Json, after: &Json) -> Vec<Change> {
 
 pub(super) enum Was {
     Held(Option<Json>),
-    Moved(usize),
-    Removed(usize),
+    Moved(String),
+    Removed(String),
 }
 
 pub(super) struct Changed {
@@ -533,6 +538,13 @@ impl Changed {
 pub(super) struct Compared {
     pub(super) changes: Vec<Changed>,
     places: Vec<Option<usize>>,
+    racks: Vec<Racked>,
+}
+
+struct Racked {
+    host: Vec<String>,
+    then: Vec<String>,
+    places: Vec<Option<usize>>,
 }
 
 impl Compared {
@@ -551,14 +563,23 @@ impl Compared {
         }).collect()
     }
 
-    pub(super) fn shifted(&self, steps: &[String]) -> Option<Changed> {
-        let [list, index, ..] = steps else {
-            return None;
-        };
-        let track = index.parse::<usize>().ok().filter(|_| list == TRACK_LIST)?;
-        let place = self.moved_from(track)?;
-        let at = steps[..2].to_vec();
-        (!self.changes.iter().any(|change| change.at == at)).then_some(Changed { at, was: Was::Moved(place) })
+    pub(super) fn shifted(&self, steps: &[String]) -> Vec<Changed> {
+        let mut out = Vec::new();
+        if let [list, index, ..] = steps
+            && let Some(place) = index.parse::<usize>().ok().filter(|_| list == TRACK_LIST).and_then(|track| self.moved_from(track))
+        {
+            out.push(Changed { at: steps[..2].to_vec(), was: Was::Moved(format!("{TRACK_LIST}/{place}")) });
+        }
+        for racked in &self.racks {
+            let Some([rack, row, ..]) = steps.strip_prefix(&racked.host[..]) else {
+                continue;
+            };
+            if let Some(place) = row.parse::<usize>().ok().filter(|_| rack == RACK).and_then(|row| racked.places.get(row).copied().flatten().filter(|place| *place != row)) {
+                out.push(Changed { at: steps[..racked.host.len() + 2].to_vec(), was: Was::Moved(joined(&step(&step(&racked.then, RACK), place))) });
+            }
+        }
+        out.retain(|shifted| !self.changes.iter().any(|change| change.at == shifted.at));
+        out
     }
 
     pub(super) fn occupant(&self, at: &[String], next: &Json, current: &Json) -> Option<String> {
@@ -577,8 +598,31 @@ impl Compared {
         }
     }
 
+    pub(super) fn seated(&self, at: &[String], next: &Json, current: &Json) -> Option<String> {
+        let host = match at {
+            [list, _, rack, _, ..] if (list == TRACK_LIST || list == RETURNS) && rack == RACK => 2,
+            [master, rack, _, ..] if master == MASTER && rack == RACK => 1,
+            _ => return None,
+        };
+        let row = at[host + 1].parse::<usize>().ok()?;
+        let owner = locate(next, &at[..host])?;
+        let id = rows_of(owner).get(row).and_then(id_of)?;
+        let held = match at {
+            [list, ..] if list == TRACK_LIST => vec![list.clone(), track_index(current, id_of(owner)?).ok()?.to_string()],
+            _ => at[..host].to_vec(),
+        };
+        let racked = self.racks.iter().find(|racked| racked.host == held)?;
+        let index = rows_of(locate(current, &held)?).iter().position(|kept| id_of(kept) == Some(id))?;
+        let here = joined(&at[..host + 2]);
+        match racked.places.get(index).copied().flatten() {
+            None => Some(here),
+            Some(place) if place != row => Some(format!("{here} (the row at {}/{RACK}/{place} then)", joined(&racked.then))),
+            Some(_) => None,
+        }
+    }
+
     fn held_then(&self, track: usize, next: &Json, current: &Json) -> Option<(usize, Option<usize>)> {
-        let id = tracks_of(next).get(track).and_then(track_id)?;
+        let id = tracks_of(next).get(track).and_then(id_of)?;
         let track = track_index(current, id).ok()?;
         Some((track, self.places.get(track).copied().flatten()))
     }
@@ -605,14 +649,24 @@ fn tracks_of(document: &Json) -> &[Json] {
     document.get(TRACK_LIST).and_then(Json::as_array).unwrap_or(&[])
 }
 
-fn track_id(track: &Json) -> Option<&str> {
-    track.get("id").and_then(Json::as_str).filter(|id| is_track_id(id))
+fn id_of(item: &Json) -> Option<&str> {
+    item.get("id").and_then(Json::as_str).filter(|id| is_track_id(id))
+}
+
+fn rows_of(host: &Json) -> &[Json] {
+    host.get(RACK).and_then(Json::as_array).unwrap_or(&[])
+}
+
+fn step(at: &[String], next: impl ToString) -> Vec<String> {
+    let mut stepped = at.to_vec();
+    stepped.push(next.to_string());
+    stepped
 }
 
 fn placed(old: &[Json], new: &[Json]) -> Vec<Option<usize>> {
     let mut places: Vec<Option<usize>> = Vec::with_capacity(new.len());
-    for track in new {
-        let place = track_id(track).and_then(|id| old.iter().position(|was| track_id(was) == Some(id))).filter(|place| !places.contains(&Some(*place)));
+    for item in new {
+        let place = id_of(item).and_then(|id| old.iter().position(|was| id_of(was) == Some(id))).filter(|place| !places.contains(&Some(*place)));
         places.push(place);
     }
     places
@@ -639,43 +693,100 @@ pub(super) fn revised(then: &Json, now: &Json) -> Compared {
 pub(super) fn compared(then: &Json, now: &Json) -> Compared {
     let (old, new) = (tracks_of(then), tracks_of(now));
     let places = placed(old, new);
+    let mut racks = Vec::new();
     let (Json::Object(before), Json::Object(after)) = (then, now) else {
-        return Compared { changes: changes(then, now).into_iter().map(Changed::held).collect(), places };
+        return Compared { changes: changes(then, now).into_iter().map(Changed::held).collect(), places, racks };
     };
     let mut out = Vec::new();
     let added = after.iter().filter(|(key, _)| !before.iter().any(|(known, _)| known == key));
     for (key, _) in before.iter().chain(added).filter(|(key, _)| !PASSING.contains(&key.as_str())) {
+        let at = [key.clone()];
         match (then.get(key), now.get(key)) {
-            (Some(Json::Array(_)), Some(Json::Array(_))) if key == TRACK_LIST => tracked(old, new, &places, &mut out),
-            (was, is) => {
-                let mut held = Vec::new();
-                changed(was, is, &mut vec![key.clone()], &mut held);
-                out.extend(held.into_iter().map(Changed::held));
+            (Some(Json::Array(_)), Some(Json::Array(_))) if key == TRACK_LIST => paired(old, new, &places, &at, &at, &mut out, &mut |was, is, at, then, out| hosted(was, is, at, then, out, &mut racks)),
+            (Some(Json::Array(was)), Some(Json::Array(is))) if key == RETURNS && was.len() == is.len() => {
+                for (index, (was, is)) in was.iter().zip(is).enumerate() {
+                    let at = step(&at, index);
+                    hosted(was, is, &at, &at, &mut out, &mut racks);
+                }
             }
+            (Some(was), Some(is)) if key == MASTER => hosted(was, is, &at, &at, &mut out, &mut racks),
+            (was, is) => held(was, is, &at, &mut out),
         }
     }
-    Compared { changes: out, places }
+    Compared { changes: out, places, racks }
 }
 
-fn tracked(old: &[Json], new: &[Json], places: &[Option<usize>], out: &mut Vec<Changed>) {
+fn held(was: Option<&Json>, is: Option<&Json>, at: &[String], out: &mut Vec<Changed>) {
+    let mut held = Vec::new();
+    changed(was, is, &mut at.to_vec(), &mut held);
+    out.extend(held.into_iter().map(Changed::held));
+}
+
+type Each<'a> = dyn FnMut(&Json, &Json, &[String], &[String], &mut Vec<Changed>) + 'a;
+
+fn paired(old: &[Json], new: &[Json], places: &[Option<usize>], list: &[String], then: &[String], out: &mut Vec<Changed>, each: &mut Each) {
     let stayed = stayed(places);
-    for (index, (track, place)) in new.iter().zip(places).enumerate() {
-        let mut at = vec![String::from(TRACK_LIST), index.to_string()];
+    for (index, (item, place)) in new.iter().zip(places).enumerate() {
+        let at = step(list, index);
         let Some(place) = *place else {
             out.push(Changed { at, was: Was::Held(None) });
             continue;
         };
+        let was = step(then, place);
         if !stayed.contains(&index) {
-            out.push(Changed { at: at.clone(), was: Was::Moved(place) });
+            out.push(Changed { at: at.clone(), was: Was::Moved(joined(&was)) });
         }
-        let mut held = Vec::new();
-        changed(old.get(place), Some(track), &mut at, &mut held);
-        out.extend(held.into_iter().map(Changed::held));
+        each(&old[place], item, &at, &was, out);
     }
-    for (place, track) in old.iter().enumerate().filter(|(place, _)| !places.contains(&Some(*place))) {
-        let named = track_id(track).map_or_else(|| place.to_string(), String::from);
-        out.push(Changed { at: vec![String::from(TRACK_LIST), named], was: Was::Removed(place) });
+    for (place, item) in old.iter().enumerate().filter(|(place, _)| !places.contains(&Some(*place))) {
+        let named = id_of(item).map_or_else(|| place.to_string(), String::from);
+        out.push(Changed { at: step(list, named), was: Was::Removed(joined(&step(then, place))) });
     }
+}
+
+fn hosted(was: &Json, is: &Json, at: &[String], then: &[String], out: &mut Vec<Changed>, racks: &mut Vec<Racked>) {
+    let (Json::Object(before), Json::Object(after)) = (was, is) else {
+        return held(Some(was), Some(is), at, out);
+    };
+    let (rows, kept) = (rows_of(was), rows_of(is));
+    let places = placed(rows, kept);
+    let added = after.iter().filter(|(key, _)| !before.iter().any(|(known, _)| known == key));
+    for (key, _) in before.iter().chain(added) {
+        let (here, there) = (step(at, key), step(then, key));
+        match (was.get(key), is.get(key)) {
+            (Some(Json::Array(_)), Some(Json::Array(_))) if key == RACK => paired(rows, kept, &places, &here, &there, out, &mut |was, is, at, _, out| held(Some(was), Some(is), at, out)),
+            (Some(lanes), now) if LANES.contains(&key.as_str()) => held(Some(&renumbered(lanes, rows, kept)), now, &here, out),
+            (old, new) => held(old, new, &here, out),
+        }
+    }
+    racks.push(Racked { host: at.to_vec(), then: then.to_vec(), places });
+}
+
+fn renumbered(lanes: &Json, rows: &[Json], kept: &[Json]) -> Json {
+    let mut lanes = lanes.clone();
+    for lane in lanes_mut(&mut lanes) {
+        if let Some(row) = lane.as_index(rows.len()).and_then(|row| id_of(&rows[row])).and_then(|id| kept.iter().position(|row| id_of(row) == Some(id))) {
+            *lane = Json::Number(row as f64);
+        }
+    }
+    lanes
+}
+
+fn field_mut<'a>(json: &'a mut Json, key: &str) -> Option<&'a mut Json> {
+    match json {
+        Json::Object(fields) => fields.iter_mut().find(|(known, _)| known == key).map(|(_, value)| value),
+        _ => None,
+    }
+}
+
+fn lanes_mut(lanes: &mut Json) -> Vec<&mut Json> {
+    let Json::Array(items) = lanes else {
+        return Vec::new();
+    };
+    items.iter_mut().filter_map(|item| match item {
+        Json::Object(fields) => fields.iter_mut().find(|(key, _)| key == ROW).map(|(_, row)| row),
+        _ => None,
+    }).collect()
 }
 
 #[derive(Clone, Copy)]
@@ -792,6 +903,12 @@ fn alike(a: &Json, b: &Json) -> bool {
 }
 
 fn holder(at: &[String]) -> &[String] {
+    if let [.., list, index] = at
+        && (list == RACK || list == TRACK_LIST)
+        && index.parse::<usize>().is_ok()
+    {
+        return at;
+    }
     at[..at.len().saturating_sub(1)].iter().rposition(|step| step.parse::<usize>().is_ok()).map_or(at, |index| &at[..=index])
 }
 
@@ -802,51 +919,57 @@ pub(super) fn reverted(current: &Json, after: &Json, recorded: &[Change]) -> Res
     }
     let (before, after, now) = (referenced(&before), referenced(after), referenced(current));
     let (old, new, held) = (tracks_of(&before), tracks_of(&after), tracks_of(&now));
-    let then = aligned(&after, &placed(new, held));
+    let then = racked(&aligned(&after, &placed(new, held)), &now);
     let mut next = now.clone();
     let (mut stale, mut gone) = (Vec::new(), Vec::new());
-    for change in changes(&aligned(&before, &placed(old, held)), &then) {
+    for change in changes(&racked(&aligned(&before, &placed(old, held)), &now), &then) {
         let kept = holder(&change.at);
         if locate(&now, kept) != locate(&then, kept) {
             stale.push(joined(kept));
             continue;
         }
         match change.at.as_slice() {
-            [list, index] if list == TRACK_LIST => gone.extend(index.parse::<usize>().ok()),
+            [.., list, _] if (list == TRACK_LIST || list == RACK) && matches!(change.before, None | Some(Json::Null)) => gone.extend(locate(&then, &change.at).and_then(id_of).map(String::from)),
             _ => place(&mut next, &change.at, change.before.unwrap_or(Json::Null))?,
         }
     }
-    let lost = |id: &str| !held.iter().any(|track| track_id(track) == Some(id));
-    for (track, id) in old.iter().filter_map(|track| Some((track, track_id(track)?))).filter(|(_, id)| lost(id)) {
-        if new.iter().find(|later| track_id(later) == Some(id)).is_some_and(|later| !alike(track, later)) {
+    let lost = |id: &str| !held.iter().any(|track| id_of(track) == Some(id));
+    for (track, id) in old.iter().filter_map(|track| Some((track, id_of(track)?))).filter(|(_, id)| lost(id)) {
+        if new.iter().find(|later| id_of(later) == Some(id)).is_some_and(|later| !alike(track, later)) {
             stale.push(format!("{TRACK_LIST}/{id} (removed)"));
+        }
+    }
+    for (key, at, owner) in hosts(&now) {
+        let (Some(was), Some(is)) = (host(&before, &key), host(&after, &key)) else {
+            continue;
+        };
+        let (rows, kept) = (rows_of(was), rows_of(is));
+        if !alike(&Json::Array(rows.to_vec()), &Json::Array(kept.to_vec())) && rows.iter().chain(kept).any(|row| id_of(row).is_none()) {
+            stale.push(format!("{} (a row without an id)", joined(&step(&at, RACK))));
+        }
+        for (row, id) in rows.iter().filter_map(|row| Some((row, id_of(row)?))).filter(|(_, id)| !rows_of(owner).iter().any(|held| id_of(held) == Some(id))) {
+            if kept.iter().find(|later| id_of(later) == Some(id)).is_some_and(|later| !alike(row, later)) {
+                stale.push(format!("{}/{id} (removed)", joined(&step(&at, RACK))));
+            }
         }
     }
     stale.dedup();
     if !stale.is_empty() {
         return Err(format!("{} changed since; read and write instead of undoing", stale.join(", ")));
     }
-    let places = placed(old, new);
-    let stayed = stayed(&places);
-    let moved: Vec<&str> = new.iter().enumerate().filter(|(index, _)| places[*index].is_some() && !stayed.contains(index)).filter_map(|(_, track)| track_id(track)).collect();
-    let merged = tracks_of(&next).to_vec();
-    let mut tracks: Vec<Json> = merged.iter().enumerate().filter(|(index, track)| !gone.contains(index) && track_id(track).is_none_or(|id| !moved.contains(&id))).map(|(_, track)| track.clone()).collect();
-    for (place, track) in old.iter().enumerate() {
-        let Some(id) = track_id(track) else {
+    for (key, _, owner) in hosts_mut(&mut next) {
+        let (Some(was), Some(is)) = (host(&before, &key), host(&after, &key)) else {
             continue;
         };
-        let back = if moved.contains(&id) { merged.iter().find(|track| track_id(track) == Some(id)) } else { new.iter().all(|later| track_id(later) != Some(id)).then_some(track) };
-        let Some(back) = back else {
-            continue;
-        };
-        let at = |id: Option<&str>| tracks.iter().position(|track| id.is_some() && track_id(track) == id);
-        let above = old[..place].iter().rev().find_map(|earlier| at(track_id(earlier))).map(|index| index + 1);
-        let below = || old[place + 1..].iter().find_map(|later| at(track_id(later)));
-        let index = above.or_else(below).unwrap_or(tracks.len());
-        tracks.insert(index, back.clone());
+        if let Json::Object(fields) = owner
+            && let Some((_, Json::Array(rows))) = fields.iter_mut().find(|(field, _)| field == RACK)
+        {
+            *rows = restored(rows_of(was), rows_of(is), rows, &gone);
+        }
     }
+    let tracks = restored(old, new, tracks_of(&next), &gone);
     if tracks.len() > TRACKS {
-        let returning: Vec<String> = old.iter().filter_map(|track| Some((track, track_id(track)?))).filter(|(_, id)| new.iter().all(|later| track_id(later) != Some(id))).map(|(track, id)| named_track(id, track)).collect();
+        let returning: Vec<String> = old.iter().filter_map(|track| Some((track, id_of(track)?))).filter(|(_, id)| new.iter().all(|later| id_of(later) != Some(id))).map(|(track, id)| named_track(id, track)).collect();
         return Err(format!("{} would return, making {} tracks, and a song holds {TRACKS} at most; remove a track first, or read and write instead of undoing", returning.join(", "), tracks.len()));
     }
     if let Json::Object(fields) = &mut next
@@ -854,8 +977,114 @@ pub(super) fn reverted(current: &Json, after: &Json, recorded: &[Change]) -> Res
     {
         *list = Json::Array(tracks);
     }
+    let unaimed = unaimed(&next, &now);
+    if !unaimed.is_empty() {
+        return Err(format!("{} changed since; read and write instead of undoing", unaimed.join(", ")));
+    }
     indexed(&mut next);
     Ok(next)
+}
+
+fn restored(old: &[Json], new: &[Json], merged: &[Json], gone: &[String]) -> Vec<Json> {
+    let places = placed(old, new);
+    let stayed = stayed(&places);
+    let moved: Vec<&str> = new.iter().enumerate().filter(|(index, _)| places[*index].is_some() && !stayed.contains(index)).filter_map(|(_, item)| id_of(item)).collect();
+    let mut items: Vec<Json> = merged.iter().filter(|item| id_of(item).is_none_or(|id| !moved.contains(&id) && !gone.iter().any(|known| known == id))).cloned().collect();
+    for (place, item) in old.iter().enumerate() {
+        let Some(id) = id_of(item) else {
+            continue;
+        };
+        let back = if moved.contains(&id) { merged.iter().find(|kept| id_of(kept) == Some(id)) } else { new.iter().all(|later| id_of(later) != Some(id)).then_some(item) };
+        let Some(back) = back else {
+            continue;
+        };
+        let at = |id: Option<&str>| items.iter().position(|kept| id.is_some() && id_of(kept) == id);
+        let above = old[..place].iter().rev().find_map(|earlier| at(id_of(earlier))).map(|index| index + 1);
+        let below = || old[place + 1..].iter().find_map(|later| at(id_of(later)));
+        let index = above.or_else(below).unwrap_or(items.len());
+        items.insert(index, back.clone());
+    }
+    items
+}
+
+fn unaimed(next: &Json, now: &Json) -> Vec<String> {
+    let mut out = Vec::new();
+    for (key, at, owner) in hosts(next) {
+        let held = host(now, &key).map_or(&[][..], rows_of);
+        for list in LANES {
+            for (index, lane) in owner.get(list).and_then(Json::as_array).unwrap_or(&[]).iter().enumerate() {
+                let Some(id) = lane.get(ROW).and_then(Json::as_str).filter(|id| !rows_of(owner).iter().any(|row| id_of(row) == Some(id))) else {
+                    continue;
+                };
+                out.push(if held.iter().any(|row| id_of(row) == Some(id)) { joined(&step(&step(&at, list), index)) } else { format!("{}/{id} (removed)", joined(&step(&at, RACK))) });
+            }
+        }
+    }
+    out.dedup();
+    out
+}
+
+fn hosts(document: &Json) -> Vec<(String, Vec<String>, &Json)> {
+    let mut out = Vec::new();
+    for (index, track) in tracks_of(document).iter().enumerate() {
+        if let Some(id) = id_of(track) {
+            out.push((String::from(id), vec![String::from(TRACK_LIST), index.to_string()], track));
+        }
+    }
+    for (index, owner) in document.get(RETURNS).and_then(Json::as_array).unwrap_or(&[]).iter().enumerate() {
+        out.push((format!("{RETURNS}/{index}"), vec![String::from(RETURNS), index.to_string()], owner));
+    }
+    if let Some(master) = document.get(MASTER) {
+        out.push((String::from(MASTER), vec![String::from(MASTER)], master));
+    }
+    out
+}
+
+fn hosts_mut(document: &mut Json) -> Vec<(String, Vec<String>, &mut Json)> {
+    let mut out = Vec::new();
+    let Json::Object(fields) = document else {
+        return out;
+    };
+    for (key, value) in fields.iter_mut() {
+        match (key.as_str(), value) {
+            (TRACK_LIST, Json::Array(tracks)) => {
+                for (index, track) in tracks.iter_mut().enumerate() {
+                    if let Some(id) = id_of(track).map(String::from) {
+                        out.push((id, vec![key.clone(), index.to_string()], track));
+                    }
+                }
+            }
+            (RETURNS, Json::Array(returns)) => {
+                for (index, owner) in returns.iter_mut().enumerate() {
+                    out.push((format!("{RETURNS}/{index}"), vec![key.clone(), index.to_string()], owner));
+                }
+            }
+            (MASTER, master) => out.push((String::from(MASTER), vec![key.clone()], master)),
+            _ => {}
+        }
+    }
+    out
+}
+
+fn host<'a>(document: &'a Json, key: &str) -> Option<&'a Json> {
+    hosts(document).into_iter().find(|(known, ..)| known == key).map(|(.., owner)| owner)
+}
+
+fn racked(document: &Json, now: &Json) -> Json {
+    let order: Vec<(String, Vec<Option<String>>)> = hosts(now).into_iter().map(|(key, _, owner)| (key, rows_of(owner).iter().map(|row| id_of(row).map(String::from)).collect())).collect();
+    let mut racked = document.clone();
+    for (key, _, owner) in hosts_mut(&mut racked) {
+        let Some((_, ids)) = order.iter().find(|(known, _)| *known == key) else {
+            continue;
+        };
+        if let Json::Object(fields) = owner
+            && let Some((_, Json::Array(rows))) = fields.iter_mut().find(|(field, _)| field == RACK)
+        {
+            let held = std::mem::take(rows);
+            *rows = ids.iter().map(|id| id.as_deref().and_then(|id| held.iter().find(|row| id_of(row) == Some(id))).cloned().unwrap_or(Json::Null)).collect();
+        }
+    }
+    racked
 }
 
 fn named_track(id: &str, track: &Json) -> String {
@@ -866,15 +1095,35 @@ fn named_track(id: &str, track: &Json) -> String {
 }
 
 fn referenced(document: &Json) -> Json {
-    let ids: Vec<Option<String>> = tracks_of(document).iter().map(|track| track_id(track).map(String::from)).collect();
+    let ids: Vec<Option<String>> = tracks_of(document).iter().map(|track| id_of(track).map(String::from)).collect();
     let mut named = document.clone();
     renamed(&mut named, &|value| value.as_index(ids.len()).and_then(|index| ids[index].clone()).map(Json::String));
+    for (_, _, owner) in hosts_mut(&mut named) {
+        let rows: Vec<Option<String>> = rows_of(owner).iter().map(|row| id_of(row).map(String::from)).collect();
+        for list in LANES {
+            for lane in field_mut(owner, list).map_or_else(Vec::new, lanes_mut) {
+                if let Some(id) = lane.as_index(rows.len()).and_then(|row| rows[row].clone()) {
+                    *lane = Json::String(id);
+                }
+            }
+        }
+    }
     named
 }
 
 fn indexed(document: &mut Json) {
-    let ids: Vec<Option<String>> = tracks_of(document).iter().map(|track| track_id(track).map(String::from)).collect();
+    let ids: Vec<Option<String>> = tracks_of(document).iter().map(|track| id_of(track).map(String::from)).collect();
     renamed(document, &|value| value.as_str().map(|id| ids.iter().position(|known| known.as_deref() == Some(id)).map_or(Json::Null, |index| Json::Number(index as f64))));
+    for (_, _, owner) in hosts_mut(document) {
+        let rows: Vec<Option<String>> = rows_of(owner).iter().map(|row| id_of(row).map(String::from)).collect();
+        for list in LANES {
+            for lane in field_mut(owner, list).map_or_else(Vec::new, lanes_mut) {
+                if let Some(row) = lane.as_str().and_then(|id| rows.iter().position(|known| known.as_deref() == Some(id))) {
+                    *lane = Json::Number(row as f64);
+                }
+            }
+        }
+    }
 }
 
 fn renamed(json: &mut Json, name: &dyn Fn(&Json) -> Option<Json>) {

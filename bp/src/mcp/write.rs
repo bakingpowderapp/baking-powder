@@ -509,6 +509,7 @@ fn applied(host: &mut dyn Host, args: &Json) -> Result<String, String> {
         path::ended(&mut at, &next);
         if let Some((_, _, moved)) = &stale {
             occupants.extend(moved.occupant(&at, &next, &current).filter(|_| !pinned));
+            unnamed.extend(moved.seated(&at, &next, &current));
             occupants.extend(indexed(asked, &at).into_iter().filter_map(|track| moved.pointed(track, &next, &current)));
             let folded = folded_sources(asked, &at);
             unnamed.extend(folded.iter().filter_map(|steps| listed_track(steps)).filter_map(|track| moved.pointed(track, &next, &current)));
@@ -2087,8 +2088,8 @@ fn previewed(revision: u64, elsewhere: Option<String>, operations: &[String], cu
     let changes = path::compared(current, next).changes;
     lines.extend(changes.iter().take(MOST_PREVIEWED).map(|change| match &change.was {
         path::Was::Held(before) => format!("{}: was {}, now {}", path::joined(&change.at), shown(before.as_ref()), shown(path::locate(next, &change.at))),
-        path::Was::Moved(place) => format!("{}: was tracks/{place}, now moved", path::joined(&change.at)),
-        path::Was::Removed(place) => format!("{}: was tracks/{place}, now removed", path::joined(&change.at)),
+        path::Was::Moved(place) => format!("{}: was {place}, now moved", path::joined(&change.at)),
+        path::Was::Removed(place) => format!("{}: was {place}, now removed", path::joined(&change.at)),
     }));
     if changes.len() > MOST_PREVIEWED {
         lines.push(format!("and {} more", changes.len() - MOST_PREVIEWED));

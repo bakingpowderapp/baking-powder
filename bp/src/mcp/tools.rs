@@ -322,7 +322,7 @@ fn since(host: &mut dyn Host, revision: u64, steps: &[String]) -> Result<String,
 
 fn told(change: &path::Changed, now: &Json) -> (String, Json, Json, Json) {
     let at = path::joined(&change.at);
-    let placed = |place: &usize, word: &str| (at.clone(), Json::String(format!("tracks/{place}")), Json::from(word), Json::from(word));
+    let placed = |place: &String, word: &str| (at.clone(), Json::String(place.clone()), Json::from(word), Json::from(word));
     let before = match &change.was {
         path::Was::Moved(place) => return placed(place, "moved"),
         path::Was::Removed(place) => return placed(place, "removed"),

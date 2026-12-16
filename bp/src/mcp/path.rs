@@ -977,9 +977,9 @@ pub(super) fn reverted(current: &Json, after: &Json, recorded: &[Change]) -> Res
     {
         *list = Json::Array(tracks);
     }
-    let unaimed = unaimed(&next, &now);
-    if !unaimed.is_empty() {
-        return Err(format!("{} changed since; read and write instead of undoing", unaimed.join(", ")));
+    let unmet = [unnamed(&next, &now), unaimed(&next, &now)].concat();
+    if !unmet.is_empty() {
+        return Err(format!("{} changed since; read and write instead of undoing", unmet.join(", ")));
     }
     indexed(&mut next);
     Ok(next)
@@ -1016,12 +1016,79 @@ fn unaimed(next: &Json, now: &Json) -> Vec<String> {
                 let Some(id) = lane.get(ROW).and_then(Json::as_str).filter(|id| !rows_of(owner).iter().any(|row| id_of(row) == Some(id))) else {
                     continue;
                 };
+                let at = held_at(&at, next, now);
                 out.push(if held.iter().any(|row| id_of(row) == Some(id)) { joined(&step(&step(&at, list), index)) } else { format!("{}/{id} (removed)", joined(&step(&at, RACK))) });
             }
         }
     }
     out.dedup();
     out
+}
+
+fn unnamed(next: &Json, now: &Json) -> Vec<String> {
+    let tracks: Vec<&str> = tracks_of(next).iter().filter_map(id_of).collect();
+    let mut found = Vec::new();
+    dangling(next, &mut Vec::new(), &|id| !tracks.contains(&id), &mut found);
+    let mut out = Vec::new();
+    for (at, id) in found {
+        let named = if tracks_of(now).iter().any(|track| id_of(track) == Some(&id)) { joined(&held_at(&at, next, now)) } else { format!("{TRACK_LIST}/{id} (removed)") };
+        if !out.contains(&named) {
+            out.push(named);
+        }
+    }
+    out
+}
+
+fn dangling(json: &Json, at: &mut Vec<String>, missing: &dyn Fn(&str) -> bool, out: &mut Vec<(Vec<String>, String)>) {
+    match json {
+        Json::Object(fields) => {
+            for (key, value) in fields {
+                at.push(key.clone());
+                match value.as_str() {
+                    Some(id) if REFERENCES.contains(&key.as_str()) => {
+                        if missing(id) {
+                            out.push((at.clone(), String::from(id)));
+                        }
+                    }
+                    _ => dangling(value, at, missing, out),
+                }
+                at.pop();
+            }
+        }
+        Json::Array(items) => {
+            for (index, item) in items.iter().enumerate() {
+                at.push(index.to_string());
+                dangling(item, at, missing, out);
+                at.pop();
+            }
+        }
+        _ => {}
+    }
+}
+
+fn held_at(at: &[String], next: &Json, now: &Json) -> Vec<String> {
+    let mut held = at.to_vec();
+    let hosted = match at {
+        [tracks, index, ..] if tracks == TRACK_LIST => {
+            let id = index.parse::<usize>().ok().and_then(|index| tracks_of(next).get(index)).and_then(id_of);
+            if let Some(index) = id.and_then(|id| tracks_of(now).iter().position(|track| id_of(track) == Some(id))) {
+                held[1] = index.to_string();
+            }
+            2
+        }
+        [returns, _, ..] if returns == RETURNS => 2,
+        [master, ..] if master == MASTER => 1,
+        _ => return held,
+    };
+    if let [rack, row, ..] = &at[hosted..]
+        && rack == RACK
+        && let (Some(was), Some(is)) = (locate(next, &at[..hosted]), locate(now, &held[..hosted]))
+        && let Some(id) = row.parse::<usize>().ok().and_then(|row| rows_of(was).get(row)).and_then(id_of)
+        && let Some(index) = rows_of(is).iter().position(|kept| id_of(kept) == Some(id))
+    {
+        held[hosted + 1] = index.to_string();
+    }
+    held
 }
 
 fn hosts(document: &Json) -> Vec<(String, Vec<String>, &Json)> {

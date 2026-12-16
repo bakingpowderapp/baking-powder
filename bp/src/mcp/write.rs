@@ -1268,7 +1268,7 @@ fn pinned_edit(asked: &Json, at: &[String], document: &Json) -> Result<Json, Str
                     [tracks] if tracks == "tracks" => Json::Object(vec![(String::from("tracks"), written.clone())]),
                     _ => document.clone(),
                 };
-                sourced(written, &scope)?;
+                sourced(written, &scope, at.last().is_some_and(|key| TRACK_KEYS.contains(&key.as_str())))?;
             }
             _ => {}
         }
@@ -1276,18 +1276,15 @@ fn pinned_edit(asked: &Json, at: &[String], document: &Json) -> Result<Json, Str
     Ok(pinned)
 }
 
-fn sourced(json: &mut Json, scope: &Json) -> Result<(), String> {
+fn sourced(json: &mut Json, scope: &Json, track: bool) -> Result<(), String> {
     match json {
-        Json::Object(fields) => {
-            for (key, value) in fields.iter_mut() {
-                if !TRACK_KEYS.contains(&key.as_str()) {
-                    sourced(value, scope)?;
-                } else if let (Json::String(_), Some(found)) = (&*value, path::track_named(scope, value)) {
-                    *value = Json::Number(found? as f64);
-                }
+        Json::String(_) if track => {
+            if let Some(found) = path::track_named(scope, json) {
+                *json = Json::Number(found? as f64);
             }
         }
-        Json::Array(items) => items.iter_mut().try_for_each(|item| sourced(item, scope))?,
+        Json::Object(fields) => fields.iter_mut().try_for_each(|(key, value)| sourced(value, scope, TRACK_KEYS.contains(&key.as_str())))?,
+        Json::Array(items) => items.iter_mut().try_for_each(|item| sourced(item, scope, false))?,
         _ => {}
     }
     Ok(())

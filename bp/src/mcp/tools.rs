@@ -299,32 +299,13 @@ fn sampled(host: &dyn Host, steps: &[String], (from, until): (f64, f64)) -> Resu
 
 fn since(host: &mut dyn Host, revision: u64, steps: &[String]) -> Result<String, String> {
     let now = host.document();
-    let then = host.revisions().document_of(revision)?.clone();
-    let changed = path::song_changes(&then, &now);
+    let compared = path::compared(host.revisions().document_of(revision)?, &now);
     let marked = host.revisions().mark(&now);
-    let changes: Vec<&path::Change> = changed.iter().filter(|change| change.at.starts_with(steps) || steps.starts_with(&change.at)).collect();
-    let entries: Vec<(String, Json, Json)> = changes
-        .iter()
-        .take(MOST_CHANGES)
-        .map(|change| {
-            let at = path::joined(&change.at);
-            let was = match &change.before {
-                None => Json::String(String::from("nothing")),
-                Some(scalar @ (Json::Number(_) | Json::Bool(_) | Json::String(_) | Json::Null)) => scalar.clone(),
-                Some(other) => Json::String(path::short(other)),
-            };
-            let value = match path::locate(&now, &change.at).cloned() {
-                Some(mut value) => {
-                    path::fold(&mut value, &at, None, true, true);
-                    value
-                }
-                None => Json::String(String::from("removed")),
-            };
-            (at, was, value)
-        })
-        .collect();
+    let shifted = compared.shifted(steps);
+    let changes: Vec<&path::Changed> = shifted.iter().chain(compared.changes.iter().filter(|change| change.at.starts_with(steps) || steps.starts_with(&change.at))).collect();
+    let entries: Vec<(String, Json, Json, Json)> = changes.iter().take(MOST_CHANGES).map(|change| told(change, &now)).collect();
     let reply = |shortened: bool| {
-        let listed = entries.iter().map(|(at, was, value)| object(vec![("path", Json::String(at.clone())), ("was", was.clone()), ("now", if shortened { Json::String(path::short(value)) } else { value.clone() })])).collect();
+        let listed = entries.iter().map(|(at, was, value, short)| object(vec![("path", Json::String(at.clone())), ("was", was.clone()), ("now", if shortened { short.clone() } else { value.clone() })])).collect();
         let mut fields = vec![("since", Json::Number(revision as f64)), ("now", Json::Number(marked as f64)), ("count", Json::Number(changes.len() as f64))];
         if changes.len() > MOST_CHANGES {
             fields.push(("truncated", Json::String(format!("{MOST_CHANGES} of {} changes; pass path to narrow", changes.len()))));
@@ -337,6 +318,30 @@ fn since(host: &mut dyn Host, revision: u64, steps: &[String]) -> Result<String,
     };
     let whole = reply(false);
     Ok(if whole.len() <= MOST_REPLY_BYTES { whole } else { reply(true) })
+}
+
+fn told(change: &path::Changed, now: &Json) -> (String, Json, Json, Json) {
+    let at = path::joined(&change.at);
+    let placed = |place: &usize, word: &str| (at.clone(), Json::String(format!("tracks/{place}")), Json::from(word), Json::from(word));
+    let before = match &change.was {
+        path::Was::Moved(place) => return placed(place, "moved"),
+        path::Was::Removed(place) => return placed(place, "removed"),
+        path::Was::Held(before) => before,
+    };
+    let was = match before {
+        None => Json::String(String::from("nothing")),
+        Some(scalar @ (Json::Number(_) | Json::Bool(_) | Json::String(_) | Json::Null)) => scalar.clone(),
+        Some(other) => Json::String(path::short(other)),
+    };
+    let value = match path::locate(now, &change.at).cloned() {
+        Some(mut value) => {
+            path::fold(&mut value, &at, None, true, true);
+            value
+        }
+        None => Json::String(String::from("removed")),
+    };
+    let short = Json::String(path::short(&value));
+    (at, was, value, short)
 }
 
 fn import(host: &mut dyn Host, path: &str) -> Result<Json, String> {

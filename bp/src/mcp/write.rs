@@ -357,7 +357,7 @@ impl Revisions {
 
     pub(super) fn mark(&mut self, now: &Json) -> u64 {
         match self.kept.last() {
-            Some(last) if path::song_changes(&last.after, now).is_empty() => last.id,
+            Some(last) if path::compared(&last.after, now).changes.is_empty() => last.id,
             _ => self.keep(now, Vec::new()),
         }
     }
@@ -436,9 +436,9 @@ fn applied(host: &mut dyn Host, args: &Json) -> Result<String, String> {
     let preview = flag_arg(args, "preview");
     let stale = match revision_arg(args, "unchangedSince")? {
         Some(revision) => {
-            let then = host.revisions().document_of(revision)?.clone();
-            let moved = path::song_changes(&then, &current);
-            Some((revision, then, moved))
+            let then = host.revisions().document_of(revision)?;
+            let moved = path::compared(then, &current);
+            Some((revision, moved.aligned(then), moved))
         }
         None => None,
     };
@@ -461,14 +461,14 @@ fn applied(host: &mut dyn Host, args: &Json) -> Result<String, String> {
     let mut bounces = tools::Bounces { render: !preview, waves: Vec::new(), named: Vec::new() };
     let mut wholes = Vec::new();
     let mut given = Vec::new();
-    let mut occupants: Vec<Vec<String>> = Vec::new();
+    let mut occupants: Vec<String> = Vec::new();
     let mut done: Vec<Did> = Vec::new();
     for (asked, missing) in requests {
         let mut at = path::steps(text_arg(asked, "path").unwrap_or(""));
         let pinned = path::pinned(&mut at, &next)?;
         path::ended(&mut at, &next);
-        if !pinned {
-            occupants.extend(occupant(&at, &next, &current));
+        if let Some((_, _, moved)) = stale.as_ref().filter(|_| !pinned) {
+            occupants.extend(moved.occupant(&at, &next, &current));
         }
         numbering.check(asked, &at, pinned, &next);
         ids_given(asked, &at, &mut given)?;
@@ -555,10 +555,10 @@ fn applied(host: &mut dyn Host, args: &Json) -> Result<String, String> {
     }
     let elsewhere = match &stale {
         Some((revision, then, moved)) => {
-            let mut reached: Vec<Vec<String>> = edits.iter().map(|edit| edit.steps.clone()).chain(occupants).collect();
+            let mut reached: Vec<Vec<String>> = edits.iter().map(|edit| edit.steps.clone()).collect();
             let plain = |(edit, again): &(&Edit, &Option<Vec<String>>)| edit.did.is_none() && again.is_none();
             let hosts: Vec<&[String]> = edits.iter().zip(&again).filter(plain).filter_map(|(edit, _)| presets::reshaped(&edit.steps)).collect();
-            if !moved.is_empty() && (!sounds.rewritten.is_empty() || !hosts.is_empty()) {
+            if !moved.changes.is_empty() && (!sounds.rewritten.is_empty() || !hosts.is_empty()) {
                 let was = replayed(then, &edits, &typed, &again, &manual, &preset).ok();
                 for owner in &sounds.rewritten {
                     footprint(owner, then, &current, Some(&next), was.as_ref(), &mut reached);
@@ -571,11 +571,12 @@ fn applied(host: &mut dyn Host, args: &Json) -> Result<String, String> {
                     }
                 }
             }
-            let touched: Vec<String> = moved.iter().filter(|change| reached.iter().any(|at| change.at.starts_with(at) || at.starts_with(&change.at))).map(|change| path::joined(&change.at)).collect();
+            let named = if occupants.is_empty() { "" } else { ", or name a track by its id to write it wherever it sits" };
+            let touched: Vec<String> = occupants.into_iter().chain(moved.changes.iter().filter(|change| reached.iter().any(|at| change.reaches(at))).map(|change| path::joined(&change.at))).collect();
             if !touched.is_empty() {
-                return Err(format!("Nothing written: the song changed since revision {revision} at {}; read with since {revision}", touched.join(", ")));
+                return Err(format!("Nothing written: the song changed since revision {revision} at {}; read with since {revision}{named}", touched.join(", ")));
             }
-            (!moved.is_empty()).then(|| format!(" · {} elsewhere since revision {revision}; read with since {revision}", counted(moved.len(), "change")))
+            (!moved.changes.is_empty()).then(|| format!(" · {} elsewhere since revision {revision}; read with since {revision}", counted(moved.changes.len(), "change")))
         }
         None => None,
     };
@@ -1421,15 +1422,6 @@ fn said<'a>(edits: &'a [Edit], typed: &'a [Json], at: &str) -> Option<&'a Json> 
 
 fn found<'a>(document: &'a Json, at: &[String]) -> &'a Json {
     path::locate(document, at).unwrap_or(&Json::Null)
-}
-
-fn occupant(at: &[String], next: &Json, current: &Json) -> Option<Vec<String>> {
-    let track = match at {
-        [tracks, _, _, ..] if tracks == "tracks" => path::locate(next, &at[..2])?,
-        _ => return None,
-    };
-    let index = path::track_index(current, track.get(ID)?.as_str()?).ok()?;
-    Some(vec![at[0].clone(), index.to_string(), String::from(ID)])
 }
 
 fn footprint(owner: &[String], then: &Json, current: &Json, landed: Option<&Json>, was: Option<&Json>, reached: &mut Vec<Vec<String>>) {

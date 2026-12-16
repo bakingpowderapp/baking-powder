@@ -355,7 +355,7 @@ impl Project {
                 follows: track.get("follows").and_then(|value| value.as_index(TRACKS)).filter(|_| !refused),
                 ..Track::blank()
             };
-            built.clips.sort_by_key(|clip| clip.start);
+            built.clips = one_per_start(std::mem::take(&mut built.clips));
             built.read_words(Some(track));
             built.read_mixer(Some(track));
             let rows = |row: usize| landing(&landed, &built.rack, row);

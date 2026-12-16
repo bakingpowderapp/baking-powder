@@ -1106,7 +1106,7 @@ impl Lists {
             let (written, now): (Vec<String>, Vec<String>) = landed.iter().enumerate().filter_map(|(written, at)| at.filter(|at| *at != written).map(|at| (written.to_string(), at.to_string()))).unzip();
             if !written.is_empty() {
                 let (noun, why) = match list.last().map(String::as_str) {
-                    Some(CLIPS) => ("clip", "a track keeping its clips in startBeat order"),
+                    Some(CLIPS) => ("clip", "a track keeping one clip a start, in startBeat order"),
                     Some(PALETTE) => ("entry", "the palette keeping one entry a column, in deck then degree order, its defaults left out"),
                     Some(SPANS) => ("span", "a wave keeping its spans in fromSeconds order"),
                     Some(CEILINGS) => ("ceiling", "a wave keeping its ceilings in fromSeconds then toSeconds order"),
@@ -1122,14 +1122,24 @@ impl Lists {
     fn dropped(&self, document: &Json, sent: impl Fn(&[String]) -> bool, racks: &Racks) -> Vec<String> {
         let mut lines: Vec<String> = self.gone.iter().map(|(at, why)| format!("{}: {why}", path::joined(&racks.written(at).unwrap_or_else(|| at.clone())))).collect();
         for (list, landed, _) in self.moved.iter().filter(|(list, _, _)| list.last().is_some_and(|key| key == CLIPS)) {
-            let gone: Vec<String> = landed.iter().enumerate().filter(|(_, at)| at.is_none()).map(|(index, _)| index.to_string()).collect();
+            let gone: Vec<usize> = landed.iter().enumerate().filter(|(_, at)| at.is_none()).map(|(index, _)| index).collect();
             if gone.is_empty() {
                 continue;
             }
-            let entries = path::locate(document, list).and_then(Json::as_array).map_or(0, <[Json]>::len);
-            let counts = if sent(list) { format!("{} sent, {} kept; ", counted(entries, "item"), entries - gone.len()) } else { String::new() };
-            let noun = if gone.len() == 1 { "clip" } else { "clips" };
-            lines.push(format!("{}: {counts}dropped {noun} {}, as a clip starts at beat 0 or later, lasts a tick, 1/960 beat, or more and ends by beat {}", path::joined(list), gone.join(" and "), beats(LONGEST_TICKS)));
+            let entries = path::locate(document, list).and_then(Json::as_array).unwrap_or(&[]);
+            let counts = if sent(list) { format!("{} sent, {} kept; ", counted(entries.len(), "item"), entries.len() - gone.len()) } else { String::new() };
+            let (mut unread, mut said) = (Vec::new(), Vec::new());
+            for index in gone {
+                match arrange::first_at_start(entries, index) {
+                    Some((first, start)) => said.push(format!("dropped clip {index}, as clip {first} holds beat {} first, and a track keeps one clip a start", tidy(beats(start)))),
+                    None => unread.push(index.to_string()),
+                }
+            }
+            if !unread.is_empty() {
+                let noun = if unread.len() == 1 { "clip" } else { "clips" };
+                said.insert(0, format!("dropped {noun} {}, as a clip starts at beat 0 or later, lasts a tick, 1/960 beat, or more and ends by beat {}", unread.join(" and "), beats(LONGEST_TICKS)));
+            }
+            lines.push(format!("{}: {counts}{}", path::joined(list), said.join("; ")));
         }
         lines
     }
@@ -1656,10 +1666,10 @@ fn landing<'a>(json: &'a mut Json, steps: &[String]) -> Option<&'a mut Json> {
 fn whole_lines(wholes: &[Whole], clips: &Lists) -> Vec<String> {
     wholes
         .iter()
-        .map(|whole| {
-            let at = path::joined(&clips.landed(&whole.at).unwrap_or_else(|| whole.at.clone()));
+        .filter_map(|whole| {
+            let at = path::joined(&clips.landed(&whole.at)?);
             let warp = whole.warped.map_or_else(String::new, |tempo| format!(", warp true, warpBpm {}", sdk::json::number(tempo)));
-            format!("{at}: wave {}, {:.3} s, lengthBeats {}{warp}", whole.name, whole.seconds, sdk::json::number(whole.length))
+            Some(format!("{at}: wave {}, {:.3} s, lengthBeats {}{warp}", whole.name, whole.seconds, sdk::json::number(whole.length)))
         })
         .collect()
 }

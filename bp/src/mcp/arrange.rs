@@ -131,21 +131,30 @@ pub(super) fn cut(given: Option<&Json>, document: &Json, steps: &[String]) -> Re
         at.push(within("cut", beat, ticks(beat))?);
     }
     let bpm = project.bpm;
-    let (mut split, mut whole) = (0, Vec::new());
+    let (mut split, mut whole, mut taken) = (0, Vec::new(), Vec::new());
     for beat in &at {
-        let before = split;
+        let (before, mut held) = (split, false);
         for track in tracks_in(&mut project, scope) {
-            split += usize::from(track.cut(beat.tick, bpm));
+            if track.cut(beat.tick, bpm) {
+                split += 1;
+            } else {
+                held |= track.clips.iter().any(|clip| clip.start < beat.tick && beat.tick < clip.end());
+            }
         }
-        if split == before {
+        if held {
+            taken.push(beat.said.to_string());
+        } else if split == before {
             whole.push(beat.said.to_string());
         }
     }
     let landed = at.iter().map(|beat| beat.tick);
     let (first, last) = (landed.clone().min().unwrap_or(0), landed.max().unwrap_or(0));
     let wide = if let [one] = at.as_slice() { format!("beat {}", one.said) } else { format!("{} beats", at.len()) };
-    let more = if whole.len() > MOST_BARS { format!(" and {} more", whole.len() - MOST_BARS) } else { String::new() };
-    let spared = if whole.is_empty() { String::new() } else { format!("; no clip to split at {}{more}", whole[..whole.len().min(MOST_BARS)].join(", ")) };
+    let few = |beats: &[String]| format!("{}{}", beats[..beats.len().min(MOST_BARS)].join(", "), if beats.len() > MOST_BARS { format!(" and {} more", beats.len() - MOST_BARS) } else { String::new() });
+    let mut spared = if whole.is_empty() { String::new() } else { format!("; no clip to split at {}", few(&whole)) };
+    if !taken.is_empty() {
+        spared.push_str(&format!("; at {} the clip spanning it stays whole, as another clip starts there and a track keeps one clip a start", few(&taken)));
+    }
     let did = Did { lead: format!("Cut at {wide}"), on: None, rest: format!(", {}: {}{spared}", bars(&[(first, last + 1)]), tally(split, "clip", " split in two").unwrap_or_else(|| String::from("nothing split"))) };
     let marks = marks_of(document);
     edits(&project, document, scope, marks, marks, &across(document, scope, did))
@@ -240,7 +249,7 @@ fn node_ticks(lane: &Automation) -> impl Iterator<Item = i32> {
 fn inserted(project: &mut Project, scope: Scope, from: Beat, length: Beat, before: Marks) -> Result<(Did, Marks), String> {
     let (at, by) = (from.tick, length.tick);
     let moved = clips_in(project, scope).filter(|clip| clip.start >= at).count();
-    let split = clips_in(project, scope).filter(|clip| clip.start < at && at < clip.end()).count();
+    let held = clips_in(project, scope).count();
     let nodes = lanes_in(project, scope).flat_map(node_ticks).filter(|tick| *tick >= at).count();
     let reach = clips_in(project, scope).map(Clip::end).filter(|end| *end > at).chain(lanes_in(project, scope).flat_map(node_ticks).filter(|tick| *tick >= at)).max();
     if reach.is_some_and(|reach| i64::from(reach) + i64::from(by) > i64::from(LONGEST_TICKS)) {
@@ -253,6 +262,7 @@ fn inserted(project: &mut Project, scope: Scope, from: Beat, length: Beat, befor
             project.tracks[index].insert(at, by, bpm);
         }
     }
+    let split = clips_in(project, scope).count() - held;
     let later = |mark: i32| if mark >= at { (mark + by).min(LONGEST_TICKS) } else { mark };
     let marks = if scope.whole() { Marks { playhead: later(before.playhead), looped: before.looped.map(|(start, end)| (later(start), later(end))).filter(|(start, end)| end > start) } } else { before };
     let said = listed([tally(moved, "clip", " moved"), (split > 0).then(|| format!("{split} split")), tally(nodes, "node", " moved")].into_iter().chain(marked(before, marks)), "nothing lay past it");
@@ -389,7 +399,7 @@ pub(super) fn stacked_clips(list: &[Json], document: &Json, steps: &[String], ho
         };
         let (track, index) = found.ok_or_else(|| format!("{at} is not a clip path like tracks/0/clips/2"))?;
         let owner = project.tracks.get(track).ok_or_else(|| format!("No track at tracks/{track}: the project has {}", counted(project.tracks.len(), "track")))?;
-        let clip = sorted_slot(document, track, index).and_then(|slot| owner.clips.get(slot)).ok_or_else(|| format!("No clip at {at}: the track has {}", counted(owner.clips.len(), "clip")))?;
+        let clip = sorted_slot(document, track, index).and_then(|slot| owner.clips.get(slot)).ok_or_else(|| no_clip(document, track, &index.to_string(), owner.clips.len()))?;
         if !picked.iter().any(|(known, written, _)| (*known, *written) == (track, index)) {
             picked.push((track, index, clip.clone()));
         }
@@ -1186,7 +1196,7 @@ fn duplicated_track(document: &Json, index: &str) -> Result<Vec<Edit>, String> {
 fn duplicated_clip(document: &Json, track: &str, at: &str) -> Result<Vec<Edit>, String> {
     let mut project = Project::from_json(document).ok_or("The document would not read as a project")?;
     let index = track.parse::<usize>().ok().filter(|index| *index < project.tracks.len()).ok_or_else(|| format!("No track at tracks/{track}: the project has {}", counted(project.tracks.len(), "track")))?;
-    let clip = at.parse::<usize>().ok().and_then(|at| sorted_slot(document, index, at)).and_then(|at| project.tracks[index].clips.get(at)).cloned().ok_or_else(|| format!("No clip at tracks/{track}/clips/{at}: the track has {}", counted(project.tracks[index].clips.len(), "clip")))?;
+    let clip = at.parse::<usize>().ok().and_then(|at| sorted_slot(document, index, at)).and_then(|at| project.tracks[index].clips.get(at)).cloned().ok_or_else(|| no_clip(document, index, at, project.tracks[index].clips.len()))?;
     let length = clip.length;
     let (start, end) = (clip.end(), clip.end() + length);
     if end > LONGEST_TICKS {
@@ -1227,7 +1237,7 @@ fn matched_clips(app: &dyn tools::Host, document: &Json, track: &str, at: &str) 
     let mut project = Project::from_json(document).ok_or("The document would not read as a project")?;
     let index = track.parse::<usize>().ok().filter(|index| *index < project.tracks.len()).ok_or_else(|| format!("No track at tracks/{track}: the project has {}", counted(project.tracks.len(), "track")))?;
     let owner = &mut project.tracks[index];
-    let like = at.parse::<usize>().ok().and_then(|at| sorted_slot(document, index, at)).filter(|like| *like < owner.clips.len()).ok_or_else(|| format!("No clip at tracks/{track}/clips/{at}: the track has {}", counted(owner.clips.len(), "clip")))?;
+    let like = at.parse::<usize>().ok().and_then(|at| sorted_slot(document, index, at)).filter(|like| *like < owner.clips.len()).ok_or_else(|| no_clip(document, index, at, owner.clips.len()))?;
     if owner.clips[like].file.is_none() {
         return Err(format!("tracks/{index}/clips/{at} holds notes; match takes an audio clip or a sidechain row"));
     }
@@ -1450,11 +1460,33 @@ fn sorted_slot(document: &Json, track: usize, written: usize) -> Option<usize> {
     sorted_slots(document, track).get(written).copied().flatten()
 }
 
+fn clips_written(document: &Json, track: usize) -> &[Json] {
+    document.get("tracks").and_then(Json::as_array).and_then(|tracks| tracks.get(track)).and_then(|owner| owner.get("clips")).and_then(Json::as_array).unwrap_or(&[])
+}
+
+fn clip_starts(entries: &[Json]) -> Vec<Option<i32>> {
+    entries.iter().map(|entry| clip_from_json(entry).map(|clip| clip.start)).collect()
+}
+
+pub(super) fn first_at_start(entries: &[Json], written: usize) -> Option<(usize, i32)> {
+    let starts = clip_starts(entries);
+    let start = starts.get(written).copied().flatten()?;
+    starts[..written].iter().position(|earlier| *earlier == Some(start)).map(|first| (first, start))
+}
+
+fn no_clip(document: &Json, track: usize, at: &str, held: usize) -> String {
+    let doubled = at.parse::<usize>().ok().and_then(|written| first_at_start(clips_written(document, track), written));
+    match doubled {
+        Some((first, start)) => format!("No clip at tracks/{track}/clips/{at}: clip {first} holds beat {} first, and a track keeps one clip a start", tidy(beats(start))),
+        None => format!("No clip at tracks/{track}/clips/{at}: the track has {}", counted(held, "clip")),
+    }
+}
+
 pub(super) fn sorted_slots(document: &Json, track: usize) -> Vec<Option<usize>> {
-    let entries = document.get("tracks").and_then(Json::as_array).and_then(|tracks| tracks.get(track)).and_then(|owner| owner.get("clips")).and_then(Json::as_array).unwrap_or(&[]);
-    let starts: Vec<Option<i32>> = entries.iter().map(|entry| clip_from_json(entry).map(|clip| clip.start)).collect();
+    let starts = clip_starts(clips_written(document, track));
     let mut order: Vec<usize> = (0..starts.len()).filter(|index| starts[*index].is_some()).collect();
     order.sort_by_key(|index| starts[*index]);
+    order.dedup_by_key(|index| starts[*index]);
     let mut slots = vec![None; starts.len()];
     for (slot, index) in order.into_iter().enumerate() {
         slots[index] = Some(slot);
@@ -1496,7 +1528,7 @@ pub(super) fn reclipped(document: &Json, operation: impl FnOnce(&Json) -> Result
             let Some(track) = track else {
                 continue;
             };
-            let before: Vec<Option<i32>> = document.get("tracks").and_then(Json::as_array).and_then(|tracks| tracks.get(track)).and_then(|owner| owner.get("clips")).and_then(Json::as_array).unwrap_or(&[]).iter().map(|clip| clip_from_json(clip).map(|clip| clip.start)).collect();
+            let before = clip_starts(clips_written(document, track));
             let mut own: Vec<Option<usize>> = tags.iter().map(|tag| tag.filter(|(from, _)| *from == track).map(|(_, index)| index)).collect();
             let starts: Vec<Option<i32>> = clips.iter().map(|clip| clip.get("startBeat").and_then(Json::as_f64).map(ticks)).collect();
             for (at, tag) in tags.iter().enumerate() {

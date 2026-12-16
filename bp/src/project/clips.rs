@@ -703,6 +703,7 @@ impl Track {
     pub fn place(&mut self, clip: Clip, bpm: f64) {
         let (start, end) = (clip.start, clip.end());
         let mut kept = Vec::with_capacity(self.clips.len() + 2);
+        let mut tails = Vec::new();
         for mut other in self.clips.drain(..) {
             if other.end() <= start || other.start >= end {
                 kept.push(other);
@@ -715,23 +716,44 @@ impl Track {
             }
             if other.end() > end {
                 other.trim_head(end - other.start, bpm);
-                kept.push(other);
+                tails.push(other);
             }
         }
+        kept.extend(tails);
         kept.push(clip);
-        kept.sort_by_key(|clip| clip.start);
-        self.clips = kept;
+        self.clips = one_per_start(kept);
+    }
+
+    fn splitting(&self, start: i32, beat: i32) -> Option<usize> {
+        let free = self.clips.iter().all(|clip| clip.start != beat);
+        self.clips.iter().position(|clip| clip.start == start && start < beat && beat < clip.end()).filter(|_| free)
+    }
+
+    pub fn splits(&self, start: i32, beat: i32) -> bool {
+        self.splitting(start, beat).is_some()
     }
 
     pub fn split(&mut self, start: i32, beat: i32, bpm: f64) -> bool {
-        let Some(index) = self.clips.iter().position(|clip| clip.start == start && start < beat && beat < clip.end()) else {
+        let Some(index) = self.splitting(start, beat) else {
             return false;
         };
+        self.sever(index, beat, bpm);
+        true
+    }
+
+    fn sever(&mut self, index: usize, beat: i32, bpm: f64) {
+        let start = self.clips[index].start;
         let mut tail = self.clips[index].clone();
         self.clips[index].resize(beat - start);
         tail.trim_head(beat - start, bpm);
-        self.clips.insert(index + 1, tail);
-        true
+        let after = self.clips.iter().position(|clip| clip.start == beat).unwrap_or(index);
+        self.clips.insert(after + 1, tail);
+    }
+
+    fn sever_under(&mut self, beat: i32, bpm: f64) {
+        if let Some(index) = self.clips.iter().position(|clip| clip.start < beat && beat < clip.end()) {
+            self.sever(index, beat, bpm);
+        }
     }
 
     pub fn cut(&mut self, beat: i32, bpm: f64) -> bool {
@@ -740,9 +762,15 @@ impl Track {
     }
 
     pub fn take_between(&mut self, start: i32, end: i32, bpm: f64) -> Vec<Clip> {
-        self.cut(start, bpm);
-        self.cut(end, bpm);
-        let (within, kept): (Vec<Clip>, Vec<Clip>) = std::mem::take(&mut self.clips).into_iter().partition(|clip| start <= clip.start && clip.end() <= end);
+        self.sever_under(start, bpm);
+        self.sever_under(end, bpm);
+        let (within, mut kept): (Vec<Clip>, Vec<Clip>) = std::mem::take(&mut self.clips).into_iter().partition(|clip| start <= clip.start && clip.end() <= end);
+        let mut held = Vec::with_capacity(kept.len());
+        kept.retain(|clip| {
+            let first = !held.contains(&clip.start);
+            held.push(clip.start);
+            first
+        });
         self.clips = kept;
         within
     }
@@ -756,6 +784,12 @@ impl Track {
         }
         self.automation.open(at, by);
     }
+}
+
+pub fn one_per_start(mut clips: Vec<Clip>) -> Vec<Clip> {
+    clips.sort_by_key(|clip| clip.start);
+    clips.dedup_by_key(|clip| clip.start);
+    clips
 }
 
 pub fn joined(parts: &[Clip], start: i32, end: i32, file: Option<File>) -> Clip {

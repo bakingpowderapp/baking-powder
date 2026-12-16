@@ -471,7 +471,7 @@ impl App {
     }
 
     pub(super) fn cut_targets(&self, tick: i32) -> bool {
-        self.selection.clips.iter().any(|&(track, start)| self.project.tracks.get(track).and_then(|owner| owner.clips.iter().find(|clip| clip.start == start)).is_some_and(|clip| clip.start < tick && tick < clip.end()))
+        self.selection.clips.iter().any(|&(track, start)| self.project.tracks.get(track).is_some_and(|owner| owner.splits(start, tick)))
     }
 
     pub(super) fn cut_picked(&mut self, tick: i32) {

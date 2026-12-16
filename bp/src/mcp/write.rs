@@ -522,7 +522,10 @@ fn applied(host: &mut dyn Host, args: &Json) -> Result<String, String> {
             if edit.did.is_none() {
                 kept_id(&mut edit.sent, &edit.steps, &next)?;
             }
-            let kept = (edit.did.is_none() && arrange::kept_midi(&next, &edit.steps, &mut edit.sent, &preset_kind)).then(|| edit.steps[..2].to_vec());
+            let unkept = if edit.did.is_none() { arrange::kept_midi(&next, &edit.steps, &mut edit.sent, &preset_kind) } else { None };
+            let kept = unkept.is_some().then(|| edit.steps[..2].to_vec());
+            let midi = kept.as_ref().map(|owner| [&owner[..], &[String::from(RACK), String::from("0")]].concat());
+            edit.said = unkept.or(edit.said.take());
             typed.push(edit.sent.clone());
             let (steps, rewritten) = (edit.steps.clone(), sounds.rewritten.len());
             let owned: Vec<Vec<String>> = held.iter().filter(|owner| !racked(owner, &steps)).cloned().chain(kept.clone()).collect();
@@ -546,12 +549,12 @@ fn applied(host: &mut dyn Host, args: &Json) -> Result<String, String> {
             if !edit.steps.is_empty() {
                 path::opened(&mut next, &edit.steps, &manual);
                 numbering.follow(&edit, &next);
-                ledger.follow(&edit, &next);
+                ledger.follow(&edit, &next, midi.as_deref());
                 path::place(&mut next, &edit.steps, edit.sent.clone())?;
                 arrange::seated(&next, seat, &edit.steps)?;
             } else if edit.sent.get("kind").and_then(Json::as_str) == Some("project") {
                 numbering.follow(&edit, &next);
-                ledger.follow(&edit, &next);
+                ledger.follow(&edit, &next, None);
                 next = edit.sent.clone();
             } else {
                 return Err(String::from("A whole document says kind project; for one part, pass its path"));
@@ -941,13 +944,13 @@ impl Ledger {
         }
     }
 
-    fn follow(&mut self, edit: &Edit, document: &Json) {
+    fn follow(&mut self, edit: &Edit, document: &Json, kept: Option<&[String]>) {
         if edit.did.is_some() {
             for Shifted { list, shift } in &edit.shifts {
                 self.shift(list, *shift);
             }
         } else {
-            self.forget(&edit.steps);
+            self.forget(&edit.steps, kept);
             if let Some((index, list)) = edit.steps.split_last()
                 && let Some((at, length)) = index.parse::<usize>().ok().zip(path::locate(document, list).and_then(Json::as_array).map(<[Json]>::len))
             {
@@ -968,7 +971,7 @@ impl Ledger {
     }
 
     fn record(&mut self, edit: &mut Edit, typed: &Json, sounds: &mut presets::Report) {
-        if let Some(own) = if edit.did.is_none() { Some(typed) } else { edit.said.as_ref() } {
+        if let Some(own) = edit.said.as_ref().or(edit.did.is_none().then_some(typed)) {
             leaves(own, &mut edit.steps.clone(), &mut self.written);
             self.arps.extend(arped(&edit.steps, own));
         }
@@ -1004,20 +1007,21 @@ impl Ledger {
         }
     }
 
-    fn forget(&mut self, under: &[String]) {
-        self.landings.retain(|landing| !landing.list.starts_with(under));
-        self.said.retain(|said| !said.list.starts_with(under));
+    fn forget(&mut self, under: &[String], kept: Option<&[String]>) {
+        let stays = |at: &[String]| !at.starts_with(under) || kept.is_some_and(|kept| at.starts_with(kept));
+        self.landings.retain(|landing| stays(&landing.list));
+        self.said.retain(|said| stays(&said.list));
         for lines in [&mut self.differing, &mut self.pitch, &mut self.loaded] {
-            lines.retain(|(at, _)| !at.starts_with(under));
+            lines.retain(|(at, _)| stays(at));
         }
-        self.written.retain(|at| !at.starts_with(under));
-        self.arps.retain(|(_, at)| !at.starts_with(under));
-        self.wholes.retain(|whole| !whole.at.starts_with(under));
+        self.written.retain(|at| stays(at));
+        self.arps.retain(|(_, at)| stays(at));
+        self.wholes.retain(|whole| stays(&whole.at));
     }
 
     fn repoured(&mut self, owner: &[String]) {
         for key in [RACK, CURVES, "lfos"] {
-            self.forget(&[owner, &[String::from(key)]].concat());
+            self.forget(&[owner, &[String::from(key)]].concat(), None);
         }
     }
 
@@ -2481,7 +2485,7 @@ fn edit(host: &dyn Host, args: &Json, steps: Vec<String>, document: &Json, missi
         }
         let mut kept = Vec::new();
         let (row, chain) = arrange::fresh(host, given, &steps, &mut kept);
-        return arrange::racked(&row, chain, kept, document, &steps, fetch);
+        return arrange::racked(&row, given, chain, kept, document, &steps, fetch);
     }
     if operation == "move" {
         return arrange::relocated(args.get("move").unwrap_or(&Json::Null), document, &steps);
@@ -2513,7 +2517,7 @@ fn edit(host: &dyn Host, args: &Json, steps: Vec<String>, document: &Json, missi
     if let "quantize" | "double" | "halve" | "reverse" | "chords" = operation {
         return arrange::rolled(operation, given, document, &steps, &filter);
     }
-    let mut kept = Vec::new();
+    let (mut kept, mut said) = (Vec::new(), None);
     let on = || if steps.is_empty() { at.clone() } else { arrange::spoken(document, &steps) };
     let (sent, did) = match operation {
         "transpose" => notes::transposed(found("transpose needs a clip or track")?, given, &on(), &filter).map(|(sent, did)| (sent, Some(Did::plain(did))))?,
@@ -2523,13 +2527,16 @@ fn edit(host: &dyn Host, args: &Json, steps: Vec<String>, document: &Json, missi
         _ => match arrange::regrouped(given, document, &steps)? {
             Some(edits) => return Ok(edits),
             None if arrange::added(document, &steps) => match arrange::fresh(host, given, &steps, &mut kept) {
-                (row, chain) if chain.is_empty() => (row, None),
-                (row, chain) => return arrange::racked(&row, chain, kept, document, &steps, fetch),
+                (row, chain) if chain.is_empty() => {
+                    said = Some(given.clone());
+                    (row, None)
+                }
+                (row, chain) => return arrange::racked(&row, given, chain, kept, document, &steps, fetch),
             },
             None => (given.clone(), None),
         },
     };
-    Ok(vec![Edit { steps, sent, did, arranged: false, reread: false, said: None, shifts: Vec::new(), kept, banded: Vec::new() }])
+    Ok(vec![Edit { steps, sent, did, arranged: false, reread: false, said, shifts: Vec::new(), kept, banded: Vec::new() }])
 }
 
 pub(super) fn reverted(host: &mut dyn Host, revision: u64) -> Result<String, String> {

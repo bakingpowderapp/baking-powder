@@ -725,7 +725,7 @@ fn capitalized(said: &str) -> String {
     letters.next().map(|first| first.to_uppercase().chain(letters).collect()).unwrap_or_default()
 }
 
-pub(super) fn racked(row: &Json, chain: Vec<Row>, kept: Vec<Placed>, document: &Json, steps: &[String], preset: &dyn Fn(&str) -> Option<Rc<Json>>) -> Result<Vec<Edit>, String> {
+pub(super) fn racked(row: &Json, asked: &Json, chain: Vec<Row>, kept: Vec<Placed>, document: &Json, steps: &[String], preset: &dyn Fn(&str) -> Option<Rc<Json>>) -> Result<Vec<Edit>, String> {
     let at = path::joined(steps);
     let banded = bands::band_path(steps);
     let row_at = banded.map_or(steps, |(row_at, _)| row_at);
@@ -776,9 +776,8 @@ pub(super) fn racked(row: &Json, chain: Vec<Row>, kept: Vec<Placed>, document: &
     let mut stand = head;
     stand.set_chains([0; CHAINS]);
     let (_, own) = lay(&mut project, if file.is_some() { vec![stand] } else { rows.clone() });
-    let raw = row.clone();
     let mut sent = path::locate(&project.to_json(), owner).cloned().ok_or("The project came back without the rack's owner")?;
-    path::place(&mut sent, &[String::from("rack"), own.start.to_string()], raw.clone())?;
+    path::place(&mut sent, &[String::from("rack"), own.start.to_string()], row.clone())?;
     if file.is_none() {
         let mut probe = document.clone();
         path::place(&mut probe, owner, sent.clone())?;
@@ -800,7 +799,7 @@ pub(super) fn racked(row: &Json, chain: Vec<Row>, kept: Vec<Placed>, document: &
     };
     let [_, renumbered] = bands::lanes_moved(&lanes, &map);
     let said = listed([bands::moved_by(&map, &[], " below"), renumbered], "nothing else moved");
-    let typed = Json::Object(vec![(String::from("rack"), Json::Array((0..=own.start).map(|slot| if slot == own.start { raw.clone() } else { Json::Null }).collect()))]);
+    let typed = Json::Object(vec![(String::from("rack"), Json::Array((0..=own.start).map(|slot| if slot == own.start { asked.clone() } else { Json::Null }).collect()))]);
     let did = format!("Inserted {what} at {}: {said}", bands::spot(after, &list, landed.start));
     let edits = vec![Edit { steps: owner.to_vec(), sent, did: Some(Did::plain(did)), arranged: true, reread: true, said: Some(typed), shifts: Vec::new(), kept, banded: Vec::new() }];
     Ok(renumbering(edits, list_steps, numbered.shifts(&map, after.len())))
@@ -890,25 +889,23 @@ pub(super) fn seated(document: &Json, seat: Option<Seat>, steps: &[String]) -> R
     })
 }
 
-pub(super) fn kept_midi(document: &Json, steps: &[String], sent: &mut Json, preset_kind: &dyn Fn(&str) -> Option<String>) -> bool {
+pub(super) fn kept_midi(document: &Json, steps: &[String], sent: &mut Json, preset_kind: &dyn Fn(&str) -> Option<String>) -> Option<Json> {
     let whole = match steps {
         [tracks, _, rack] if tracks == "tracks" && rack == "rack" => false,
         [tracks, _] if tracks == "tracks" => true,
-        _ => return false,
+        _ => return None,
     };
-    let Some(owner) = path::locate(document, &steps[..2]) else {
-        return false;
-    };
+    let owner = path::locate(document, &steps[..2])?;
     let effects = |track: &Json| matches!(track.get("kind").and_then(Json::as_str), Some("audio" | "group"));
     let rack = match (whole, &*sent) {
         (false, rack) => Some(rack),
         (true, track @ Json::Object(_)) if track.get("preset").is_none() && !effects(track) => track.get("rack"),
-        (true, _) => return false,
+        (true, _) => return None,
     };
     let written: Vec<Json> = match rack {
         Some(Json::Array(rows)) => rows.clone(),
         None | Some(Json::Null) => Vec::new(),
-        Some(_) => return false,
+        Some(_) => return None,
     };
     let midi = |entry: &Json| match (entry.get("kind").and_then(Json::as_str), entry.get("preset").and_then(Json::as_str)) {
         (Some(kind), _) => kind == MidiRow::KIND,
@@ -916,23 +913,24 @@ pub(super) fn kept_midi(document: &Json, steps: &[String], sent: &mut Json, pres
         (None, None) => false,
     };
     let own = owner.get("rack").and_then(Json::as_array).and_then(|rows| rows.iter().find(|entry| Row::from_json(entry).is_some())).filter(|entry| Row::from_json(entry).is_some_and(|row| row.is_midi()));
-    let Some(own) = own.filter(|_| !effects(owner) && !written.iter().any(midi)).cloned() else {
-        return false;
-    };
+    let own = own.filter(|_| !effects(owner) && !written.iter().any(midi)).cloned()?;
+    let unkept = Json::Array(std::iter::once(Json::Null).chain(written.iter().cloned()).collect());
     let rows = Json::Array(std::iter::once(own).chain(written).collect());
     if !whole {
         *sent = rows;
-        return true;
+        return Some(unkept);
     }
+    let mut said = sent.clone();
+    path::place(&mut said, &[String::from("rack")], unkept).ok()?;
     for key in ["curves", "lfos"] {
         let lanes = |track: &Json| track.get(key).and_then(Json::as_array).map(<[Json]>::to_vec).unwrap_or_default();
         let on_midi = lanes(owner).into_iter().filter(|lane| lane.get("row").and_then(|row| row.as_index(RACK_ROWS)) == Some(0));
         let moved: Vec<Json> = lanes(sent).iter().map(|lane| rerowed(lane, &|row| row + 1)).chain(on_midi).collect();
-        if !moved.is_empty() && path::place(sent, &[String::from(key)], Json::Array(moved)).is_err() {
-            return false;
+        if !moved.is_empty() {
+            path::place(sent, &[String::from(key)], Json::Array(moved)).ok()?;
         }
     }
-    path::place(sent, &[String::from("rack")], rows).is_ok()
+    path::place(sent, &[String::from("rack")], rows).ok().map(|_| said)
 }
 
 pub(super) fn added(document: &Json, steps: &[String]) -> bool {

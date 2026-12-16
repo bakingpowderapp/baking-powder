@@ -56,6 +56,10 @@ fn partners(old: &[Row], new: &[Row]) -> Vec<Option<usize>> {
         .collect()
 }
 
+fn continues(row: &Row, above: &Row) -> bool {
+    row.id().same(above.id()) && (!row.id().is_none() || row.repeats(above))
+}
+
 fn rewritten(was: &[Row], now: &[Row]) -> bool {
     was != now || was.iter().zip(now).any(|(old, new)| !old.id().same(new.id()))
 }
@@ -160,7 +164,7 @@ impl Link {
         }
         for (at, row) in rack.iter().enumerate() {
             if seats.get(at) != Some(&at) {
-                self.send(Message::InsertRow { host, index: at, insert: self.insert(*row, twinned), joins: at > 0 && row.repeats(&rack[at - 1]) });
+                self.send(Message::InsertRow { host, index: at, insert: self.insert(*row, twinned), joins: at > 0 && continues(row, &rack[at - 1]) });
                 mirror.insert(at, *row);
                 kept.insert(at, None);
                 seats.insert(at, at);

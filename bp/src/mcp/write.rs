@@ -1,7 +1,9 @@
 use super::tools::{self, Host, flag_arg, revision_arg, text_arg};
 use super::{aim, arrange, bands, counted, harmony, library, notes, path, presets};
 use crate::arp::Arp;
+use crate::grid::Marks;
 use sdk::json::{Json, tidy};
+use sdk::schema::Fields;
 use crate::project::codec::{Laned, clip_from_json, fade_to_json, fades_from_json, ceiling_from_json, lanes_landed, palette_column, palette_spelled, seed_from_json, span_from_json, takes_decibels};
 use crate::project::{BEATS_PER_BAR, Ceiling, Clip, DECKS, DEFAULT_BPM, File, Host as Owner, LEAST_BPM, LONGEST_TICKS, LfoField, MOST_BPM, Note, Project, RACK_ROWS, Rebanded, Row, SEND_COUNT, Slope, SongNote, Span, TRACKS, beats, fresh_id, fresh_seed, is_track_id, moved_index, plays_no_core, removed_index, ticks, warp};
 use std::borrow::Cow;
@@ -636,7 +638,8 @@ fn applied(host: &mut dyn Host, args: &Json) -> Result<String, String> {
     };
     if preview {
         let revision = host.revisions().mark(&current);
-        let (asked, mut after) = (stopped.as_ref().unwrap_or(&next), settled(&current, stopped.as_ref().unwrap_or(&next)));
+        let (asked, landed) = (stopped.as_ref().unwrap_or(&next), settled(&current, stopped.as_ref().unwrap_or(&next)));
+        let mut after = landed.clone();
         drawn(&mut after, &current, &given);
         rows_drawn(&mut after, &current, asked);
         let displaced = aim::displaced(asked, &after);
@@ -644,10 +647,12 @@ fn applied(host: &mut dyn Host, args: &Json) -> Result<String, String> {
         let (racks, clips) = (Racks::of(&next, &held), Lists::clips(&next));
         let laid = clips.relaid(racks.relaid(&next)?)?;
         let inner = Lists::inner(&laid, &after);
+        let relaid = inner.relaid(laid)?;
         let reported = ledger.reported(&racks, &clips, &inner);
         let sent = |at: &[String]| edits.iter().any(|edit| edit.did.is_none() && edit.sent != Json::Null && at.starts_with(&edit.steps));
+        let differing = differing(Meant { edits: &edits, typed: &typed, as_sent: &sounds.as_sent, next: &next, asked: &relaid }, &landed, &manual, (&racks, &clips, &inner), &displaced);
         let dropped = [racks.dropped(&next, &sent, &displaced), clips.dropped(&next, &sent, &racks), inner.dropped(&next, &sent, &racks)].concat().into_iter().map(said_at);
-        let kept: Vec<String> = reported.dropped.iter().cloned().chain(seeds.tell(&after)).chain(dropped).collect();
+        let kept: Vec<String> = reported.dropped.iter().cloned().chain(seeds.tell(&after)).chain(dropped).chain(differing).collect();
         listed(&mut out, WHOLES, &whole_lines(&ledger.wholes, &clips));
         listed(&mut out, ROWS_LANDED, &[reported.rows, racks.relanded(&after)].concat());
         listed(&mut out, CLIPS_LANDED, &[reported.clips, clips.relanded()].concat());
@@ -671,48 +676,13 @@ fn applied(host: &mut dyn Host, args: &Json) -> Result<String, String> {
     let asked = inner.relaid(laid)?;
     let reported = ledger.reported(&racks, &clips, &inner);
     let displaced = aim::displaced(stopped.as_ref().unwrap_or(&next), &kept);
-    let explaining: Vec<String> = displaced.iter().filter_map(|(at, _)| racks.landed(&path::steps(at))).map(|steps| path::joined(&steps)).collect();
-    let explained = |line: &String| explaining.iter().any(|at| line.strip_prefix(at.as_str()).is_some_and(|rest| rest.starts_with([' ', ':', '/'])));
     let details = flag_arg(args, "details");
     let mut out = if details || (count == 1 && edits[0].did.is_none()) { told(&edits, &operations, &next, &kept, &racks) } else { format!("Applied {}", counted(count, "edit")) };
     let compared = path::compared(&current, &kept);
     let before = compared.aligned(&current);
     let changes = compared.values();
     let sent = |at: &[String]| edits.iter().any(|edit| edit.did.is_none() && edit.sent != Json::Null && at.starts_with(&edit.steps));
-    let (mut lines, mut seen) = (Vec::new(), Vec::new());
-    let own = |at: &str| {
-        let steps = racks.written(&clips.written(&inner.written(&path::steps(at))?)?)?;
-        if sounds.as_sent.iter().any(|kept| steps.starts_with(kept)) { path::locate(&next, &steps) } else { said(&edits, &typed, &path::joined(&steps)) }
-    };
-    for edit in &edits {
-        let Some(steps) = racks.landed(&edit.steps).and_then(|steps| clips.landed(&steps)).and_then(|steps| inner.landed(&steps)) else {
-            continue;
-        };
-        if seen.contains(&steps) {
-            continue;
-        }
-        seen.push(steps.clone());
-        let (meant, landed) = (path::locate(&asked, &steps), path::locate(&kept, &steps));
-        match (path::manual_at(&manual, &kept, &steps), meant) {
-            (_, None) => {
-                if let Some(still) = landed {
-                    lines.push(format!("{}: removal kept {}", path::joined(&steps), path::short(still)));
-                }
-            }
-            (Some(None), Some(_)) if landed.is_none() => lines.push(format!("{}: not a key here, so it does nothing", path::joined(&steps))),
-            (guide, Some(meant)) => path::differences(meant, landed, guide.flatten(), &path::joined(&steps), &own, &mut lines),
-        }
-    }
-    for at in sounds.as_sent.iter().filter_map(|at| racks.landed(at).and_then(|at| clips.landed(&at)).and_then(|at| inner.landed(&at))) {
-        if seen.iter().any(|steps| at.starts_with(steps) || steps.starts_with(&at)) {
-            continue;
-        }
-        seen.push(at.clone());
-        if let Some(meant) = path::locate(&asked, &at) {
-            path::differences(meant, path::locate(&kept, &at), path::manual_at(&manual, &kept, &at).flatten(), &path::joined(&at), &own, &mut lines);
-        }
-    }
-    let differing = lines.iter().enumerate().filter(|(index, line)| !lines[..*index].contains(line) && !explained(line)).map(|(_, line)| line.clone());
+    let differing = differing(Meant { edits: &edits, typed: &typed, as_sent: &sounds.as_sent, next: &next, asked: &asked }, &kept, &manual, (&racks, &clips, &inner), &displaced);
     let dropped = [racks.dropped(&next, &sent, &displaced), clips.dropped(&next, &sent, &racks), inner.dropped(&next, &sent, &racks)].concat().into_iter().map(said_at);
     let lines: Vec<String> = reported.dropped.iter().cloned().chain(seeds.tell(&kept)).chain(dropped).chain(differing).collect();
     let unheard = unheard_lines(&kept, &changes, &reported.arps, &reported.written, &clips);
@@ -755,6 +725,54 @@ fn applied(host: &mut dyn Host, args: &Json) -> Result<String, String> {
     listed(&mut out, UNHEARD, &unheard);
     listed(&mut out, "Kept, overlapping on one track:", &overlaps);
     Ok(out)
+}
+
+struct Meant<'a> {
+    edits: &'a [Edit],
+    typed: &'a [Json],
+    as_sent: &'a [Vec<String>],
+    next: &'a Json,
+    asked: &'a Json,
+}
+
+fn differing(meant: Meant, kept: &Json, manual: &Json, (racks, clips, inner): (&Racks, &Lists, &Lists), displaced: &[(String, String)]) -> Vec<String> {
+    let Meant { edits, typed, as_sent, next, asked } = meant;
+    let explaining: Vec<String> = displaced.iter().filter_map(|(at, _)| racks.landed(&path::steps(at))).map(|steps| path::joined(&steps)).collect();
+    let explained = |line: &String| explaining.iter().any(|at| line.strip_prefix(at.as_str()).is_some_and(|rest| rest.starts_with([' ', ':', '/'])));
+    let (mut lines, mut seen) = (Vec::new(), Vec::new());
+    let own = |at: &str| {
+        let steps = racks.written(&clips.written(&inner.written(&path::steps(at))?)?)?;
+        if as_sent.iter().any(|kept| steps.starts_with(kept)) { path::locate(next, &steps) } else { said(edits, typed, &path::joined(&steps)) }
+    };
+    for edit in edits {
+        let Some(steps) = racks.landed(&edit.steps).and_then(|steps| clips.landed(&steps)).and_then(|steps| inner.landed(&steps)) else {
+            continue;
+        };
+        if seen.contains(&steps) {
+            continue;
+        }
+        seen.push(steps.clone());
+        let (meant, landed) = (path::locate(asked, &steps), path::locate(kept, &steps));
+        match (path::manual_at(manual, kept, &steps), meant) {
+            (_, None) => {
+                if let Some(still) = landed {
+                    lines.push(format!("{}: removal kept {}", path::joined(&steps), path::short(still)));
+                }
+            }
+            (Some(None), Some(_)) if landed.is_none() => lines.push(format!("{}: not a key here, so it does nothing", path::joined(&steps))),
+            (guide, Some(meant)) => path::differences(meant, landed, guide.flatten(), &path::joined(&steps), &own, &mut lines),
+        }
+    }
+    for at in as_sent.iter().filter_map(|at| racks.landed(at).and_then(|at| clips.landed(&at)).and_then(|at| inner.landed(&at))) {
+        if seen.iter().any(|steps| at.starts_with(steps) || steps.starts_with(&at)) {
+            continue;
+        }
+        seen.push(at.clone());
+        if let Some(meant) = path::locate(asked, &at) {
+            path::differences(meant, path::locate(kept, &at), path::manual_at(manual, kept, &at).flatten(), &path::joined(&at), &own, &mut lines);
+        }
+    }
+    lines.iter().enumerate().filter(|(index, line)| !lines[..*index].contains(line) && !explained(line)).map(|(_, line)| line.clone()).collect()
 }
 
 struct Racks {
@@ -1889,10 +1907,13 @@ fn settled(current: &Json, document: &Json) -> Json {
         return document.clone();
     };
     let has = |fields: &[(String, Json)], key: &str| fields.iter().any(|(known, _)| known == key);
+    let mut marks = Fields::new();
+    Marks::read(document).spell(&mut marks);
+    let marks = marks.into_json();
     let mut fields: Vec<(String, Json)> = asked
         .iter()
         .filter(|(key, _)| !has(&now, key) && !has(&was, key))
-        .filter_map(|(key, value)| if path::MOVING.contains(&key.as_str()) { Some((key.clone(), value.clone())) } else { held.iter().find(|(known, _)| known == key).cloned() })
+        .filter_map(|(key, _)| if path::MOVING.contains(&key.as_str()) { marks.get(key).map(|mark| (key.clone(), mark.clone())) } else { held.iter().find(|(known, _)| known == key).cloned() })
         .collect();
     fields.extend(now);
     Json::Object(fields)

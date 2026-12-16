@@ -616,7 +616,7 @@ impl Compared {
         let here = joined(&at[..host + 2]);
         match racked.places.get(index).copied().flatten() {
             None => Some(here),
-            Some(place) if place != row => Some(format!("{here} (the row at {}/{RACK}/{place} then)", joined(&racked.then))),
+            Some(place) if place != index => Some(format!("{here} (the row at {}/{RACK}/{place} then)", joined(&racked.then))),
             Some(_) => None,
         }
     }

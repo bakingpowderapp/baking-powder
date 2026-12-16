@@ -510,6 +510,7 @@ fn applied(host: &mut dyn Host, args: &Json) -> Result<String, String> {
         if let Some((_, _, moved)) = &stale {
             occupants.extend(moved.occupant(&at, &next, &current).filter(|_| !pinned));
             unnamed.extend(moved.seated(&at, &next, &current));
+            unnamed.extend(lane_rows(asked, &at).iter().filter_map(|row| moved.seated(row, &next, &current)));
             occupants.extend(indexed(asked, &at).into_iter().filter_map(|track| moved.pointed(track, &next, &current)));
             let folded = folded_sources(asked, &at);
             unnamed.extend(folded.iter().filter_map(|steps| listed_track(steps)).filter_map(|track| moved.pointed(track, &next, &current)));
@@ -1715,6 +1716,22 @@ fn indexed(asked: &Json, at: &[String]) -> Vec<usize> {
         _ => {}
     }
     out
+}
+
+fn lane_rows(asked: &Json, at: &[String]) -> Vec<Vec<String>> {
+    let hosted = match at {
+        [master, ..] if master == "master" => 1,
+        [list, _, ..] if list == "tracks" || list == "returns" => 2,
+        _ => return Vec::new(),
+    };
+    let aim = |lane: &Json| lane.get("row").and_then(|row| row.as_index(RACK_ROWS));
+    let rows: Vec<usize> = match &at[hosted..] {
+        [list] if LANES.contains(&list.as_str()) => values_of(asked).flat_map(|value| value.as_array().unwrap_or(&[]).iter().filter_map(aim)).collect(),
+        [list, _] if LANES.contains(&list.as_str()) => values_of(asked).filter_map(aim).collect(),
+        [list, _, row] if LANES.contains(&list.as_str()) && row == "row" => values_of(asked).filter_map(|value| value.as_index(RACK_ROWS)).collect(),
+        _ => Vec::new(),
+    };
+    rows.into_iter().map(|row| [&at[..hosted], &[String::from(RACK), row.to_string()]].concat()).collect()
 }
 
 fn referenced(json: &Json, track: bool, out: &mut Vec<usize>) {

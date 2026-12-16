@@ -194,6 +194,10 @@ impl Faced for Slot {
         let rows = self.readout_rows();
         each!(&self.params, |cells, _p| face::automated_rect(cells, rows, band, param, view))
     }
+
+    fn keep(&self, face: &mut Face, kept: face::Kept) {
+        each!(&self.params, |cells, p| face.keep(cells, p, kept))
+    }
 }
 
 fn draw_filtered<P: Filtered>(face: &Face, list: &mut DrawList, rows: i32, cells: &[Cell<P>], patch: &P, open: usize) {

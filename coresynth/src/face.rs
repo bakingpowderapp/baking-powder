@@ -420,6 +420,10 @@ impl Faced for Params {
     fn automated_rect(&self, band: &str, param: &str, view: View) -> Option<Rect> {
         face::automated_rect(&CORE, READOUT_ROWS, band, param, view)
     }
+
+    fn keep(&self, face: &mut Face, kept: face::Kept) {
+        face.keep(&CORE, self, kept)
+    }
 }
 
 impl Params {

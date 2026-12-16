@@ -16,7 +16,7 @@ fn origins(old: &Project, new: &Project) -> Vec<Option<usize>> {
     new.tracks.iter().map(|track| old.track_by_id(&track.id)).collect()
 }
 
-type ShownFace = (RowId, &'static str, usize, Option<usize>);
+type ShownFace = (RowId, &'static str, usize, Option<usize>, Option<face::Kept>);
 
 fn landed(origins: &[Option<usize>], track: usize) -> Option<usize> {
     origins.iter().position(|&from| from == Some(track))
@@ -360,11 +360,16 @@ impl App {
         self.drop_lost_picks();
         self.settle_armed();
         self.show(self.open);
-        if let Some((id, kind, page, band)) = shown
+        if let Some((id, kind, page, band, kept)) = shown
             && self.shown_face().is_some_and(|(now, kind_now, ..)| same_row(id, now) && kind == kind_now)
         {
             self.face.turn(page);
             self.picture.band = band;
+            if let Some(kept) = kept
+                && let Some((host, row)) = self.shown()
+            {
+                self.project.rack(host)[row].faced().keep(&mut self.face, kept);
+            }
         }
         self.regain_strip(held);
         self.settle_take();
@@ -375,7 +380,7 @@ impl App {
     }
 
     fn shown_face(&self) -> Option<ShownFace> {
-        self.shown().map(|(host, row)| self.project.rack(host)[row]).map(|row| (row.id(), row.label(), self.face.page(), self.picture.band))
+        self.shown().map(|(host, row)| self.project.rack(host)[row]).map(|row| (row.id(), row.label(), self.face.page(), self.picture.band, self.face.kept()))
     }
 
     pub(super) fn drop_lost_picks(&mut self) {

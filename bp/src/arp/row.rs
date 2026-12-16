@@ -321,4 +321,8 @@ impl Faced for MidiRow {
     fn automated_rect(&self, band: &str, param: &str, view: View) -> Option<Rect> {
         face::automated_rect(&CELLS, READOUT_ROWS, band, param, view)
     }
+
+    fn keep(&self, face: &mut Face, kept: face::Kept) {
+        face.keep(&CELLS, self, kept)
+    }
 }

@@ -98,6 +98,8 @@ pub trait Faced {
     fn spelling(&self, band: &str, param: &str, travel: f64) -> Option<String>;
 
     fn automated_rect(&self, band: &str, param: &str, view: View) -> Option<Rect>;
+
+    fn keep(&self, face: &mut Face, kept: Kept);
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -175,6 +177,8 @@ impl Faced for Blank {
     fn automated_rect(&self, _: &str, _: &str, _: View) -> Option<Rect> {
         None
     }
+
+    fn keep(&self, _: &mut Face, _: Kept) {}
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -219,6 +223,12 @@ fn offered_position(mask: u32, option: usize) -> Option<usize> {
 struct Entry {
     cell: usize,
     text: String,
+}
+
+pub struct Kept {
+    cell: usize,
+    tray: Option<usize>,
+    entry: Option<Entry>,
 }
 
 pub struct Face {
@@ -327,6 +337,17 @@ impl Face {
     pub fn open(&mut self, index: usize, tray: usize) {
         self.picked = Some(index);
         self.tray = Some(tray);
+    }
+
+    pub fn kept(&self) -> Option<Kept> {
+        self.picked.map(|cell| Kept { cell, tray: self.tray, entry: self.entry.clone() })
+    }
+
+    pub fn keep<P>(&mut self, cells: &[Cell<P>], patch: &P, kept: Kept) {
+        let view = View { page: self.page, tray: kept.tray };
+        if cells.get(kept.cell).is_some_and(|cell| pickable(cell) && !(cell.refuses)(patch)) && live_at(cells, patch, view, kept.cell) == Some(kept.cell) {
+            (self.picked, self.tray, self.entry) = (Some(kept.cell), kept.tray, kept.entry);
+        }
     }
 
     fn opened(&self, first: usize, count: usize) -> bool {

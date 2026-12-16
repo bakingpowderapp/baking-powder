@@ -1153,8 +1153,7 @@ fn moved(key: &str, value: &Json, later: &impl Fn(usize) -> usize) -> (String, J
 
 fn raw_source(row: &Json) -> Option<usize> {
     let wires = match Row::from_json(row) {
-        Some(Row::Effect(slot)) => slot.wiring().is_some(),
-        Some(Row::Midi(_) | Row::Core(_) | Row::Bus(_)) => false,
+        Some(parsed) => parsed.effect().is_some_and(|slot| slot.wiring().is_some()),
         None => true,
     };
     row.get("sourceTrack").and_then(|source| source.as_index(TRACKS)).filter(|_| wires)
@@ -1260,10 +1259,7 @@ fn matched_rows(document: &Json, steps: &[String]) -> Result<Vec<Edit>, String> 
     let entries = path::locate(document, &steps[..steps.len() - 1]).and_then(Json::as_array).unwrap_or(&[]);
     let settled = |written: usize| (written < entries.len()).then(|| presets::settled(&project, host, entries, written)).flatten();
     let row = steps.last().and_then(|row| row.parse::<usize>().ok()).and_then(settled).ok_or_else(|| format!("No row at {at}: the rack has {}", counted(entries.len(), "row")))?;
-    let source = match project.rack(host)[row] {
-        Row::Effect(slot) => slot.source(),
-        Row::Midi(_) | Row::Core(_) | Row::Bus(_) => None,
-    };
+    let source = project.rack(host)[row].effect().and_then(|slot| slot.source());
     let Some(others) = project.match_sidechains(host, row) else {
         return Err(format!("{at} is a {} row; match takes a sidechain row or an audio clip", presets::kind_of(&project.rack(host)[row]).unwrap_or_default()));
     };
@@ -1651,10 +1647,7 @@ fn sources_of(track: &Track) -> Vec<usize> {
 }
 
 fn wired(rack: &[Row]) -> impl Iterator<Item = usize> + '_ {
-    rack.iter().filter_map(|row| match row {
-        Row::Effect(slot) => slot.source().map(|(track, _)| track),
-        Row::Midi(_) | Row::Core(_) | Row::Bus(_) => None,
-    })
+    rack.iter().filter_map(Row::effect).filter_map(|slot| slot.source()).map(|(track, _)| track)
 }
 
 fn sources(project: &Project) -> Vec<usize> {

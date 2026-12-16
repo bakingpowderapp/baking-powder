@@ -4,8 +4,7 @@ use crate::{CombRead, FilterMode, FilterShape, Osc, Params, Shape, Slope, Target
 use sdk::division::Division;
 use sdk::dsp::noise::NoiseColor;
 use sdk::draw::{DrawList, Rect};
-use sdk::face::{self, Cell, Face, Faced, Format::*, Kind::*, Menu, READOUT_ROWS, View, choice, choose, desc, field, flag, flat, inert, menu, named, never, page, pick, refuses, switch, tempo, title, toggle, unless, value, viewed, wide};
-use sdk::keyboard::Key;
+use sdk::face::{Cell, Cells, Face, Format::*, Kind::*, Menu, READOUT_ROWS, choice, choose, desc, field, flag, flat, inert, menu, named, never, page, pick, refuses, switch, tempo, title, toggle, unless, value, viewed, wide};
 
 const FILTER_MODES: [&str; 7] = ["SVF LP", "SVF BP", "SVF HP", "Ladder", "Ladder BP", "Comb", "Comb N"];
 const FILTER_CHOICES: [(FilterMode, Option<FilterShape>); 7] = [
@@ -344,89 +343,13 @@ static BYPASS: [Cell<Params>; 1] = viewed([desc(wide(toggle(7, 14, "BYPASS", "AN
 
 pub static CORE: [Cell<Params>; 209] = flat(&[&TABS, &OSC1, &OSC2, &OSC3, &OSC4, &TOGGLES, &AMP, &FILTER_ENV, &FILTER, &LFO1_ROW, &LFO2_ROW, &ENV1_ROW, &ENV2_ROW, &MOD_ROW, &NOISE, &PHASES, &STEPS, &DRIFT_ROW, &SCATTER_ROW, &HEAT_ROW, &BYPASS]);
 
-impl Faced for Params {
-    fn readout_rows(&self) -> i32 {
-        READOUT_ROWS
-    }
+impl Cells for Params {
+    const CELLS: &'static [Cell<Params>] = &CORE;
 
-    fn hover(&self, face: &mut Face, point: Option<(i32, i32)>) -> bool {
-        face.hover(point, READOUT_ROWS, &CORE)
-    }
-
-    fn down(&mut self, face: &mut Face, x: i32, y: i32, bpm: f64) -> bool {
-        face.down(x, y, READOUT_ROWS, &CORE, self, bpm)
-    }
-
-    fn moved(&mut self, face: &mut Face, x: i32, y: i32) -> bool {
-        face.moved(x, y, READOUT_ROWS, &CORE, self)
-    }
-
-    fn wheel(&mut self, face: &mut Face, x: i32, y: i32, dy: i32) -> bool {
-        face.wheel(x, y, dy, READOUT_ROWS, &CORE, self)
-    }
-
-    fn up(&mut self, face: &mut Face, x: i32, y: i32) -> bool {
-        face.up(x, y, READOUT_ROWS, &CORE, self)
-    }
-
-    fn begin(&self, face: &mut Face, first: Option<char>) -> bool {
-        face.begin(&CORE, self, first)
-    }
-
-    fn key(&mut self, face: &mut Face, key: Key, command: bool, bpm: f64) -> bool {
-        face.key(key, command, &CORE, self, bpm)
-    }
-
-    fn nudge(&mut self, face: &mut Face, direction: i32, coarse: bool, bpm: f64) -> bool {
-        face.nudge(&CORE, self, direction, coarse, bpm)
-    }
-
-    fn index_at(&self, x: i32, y: i32, view: View) -> Option<usize> {
-        face::index_at(&CORE, self, READOUT_ROWS, x, y, view)
-    }
-
-    fn setting_of(&self, cell: usize) -> Option<(&'static str, &'static str, f64)> {
-        face::setting_at(&CORE, self, cell)
-    }
-
-    fn assign(&mut self, band: &str, param: &str, value: f64) -> Option<usize> {
-        face::assign_named(&CORE, self, band, param, value)
-    }
-
-    fn pick_setting(&self, face: &mut Face, cell: usize) {
-        face.pick_setting(&CORE, self, cell)
-    }
-
-    fn restore(&mut self, cell: usize) -> Option<(&'static str, &'static str)> {
-        let restored = face::restore_at(&CORE, self, cell)?;
+    fn restored(&mut self, cell: usize) {
         if let Some((which, stage)) = tv::stage_of(cell) {
             tv::straighten(self, which, stage);
         }
-        Some(restored)
-    }
-
-    fn armable(&self, cell: usize) -> Option<(&'static str, &'static str)> {
-        face::armable_cell(&CORE, cell)
-    }
-
-    fn armable_at(&self, x: i32, y: i32, view: View) -> Option<(&'static str, &'static str)> {
-        face::armable_at(&CORE, self, READOUT_ROWS, x, y, view)
-    }
-
-    fn automatable_of(&self, band: &str, param: &str) -> Option<(usize, &'static str, &'static str)> {
-        face::automatable_of(&CORE, band, param)
-    }
-
-    fn spelling(&self, band: &str, param: &str, travel: f64) -> Option<String> {
-        face::spelling(&CORE, band, param, travel)
-    }
-
-    fn automated_rect(&self, band: &str, param: &str, view: View) -> Option<Rect> {
-        face::automated_rect(&CORE, READOUT_ROWS, band, param, view)
-    }
-
-    fn keep(&self, face: &mut Face, kept: face::Kept) {
-        face.keep(&CORE, self, kept)
     }
 }
 

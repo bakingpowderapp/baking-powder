@@ -153,14 +153,14 @@ macro_rules! effects {
             fn faced(self) -> &'static [Knob] {
                 static FACED: [OnceLock<Vec<Knob>>; Kind::COUNT] = [const { OnceLock::new() }; Kind::COUNT];
                 FACED[self as usize].get_or_init(|| match self {
-                    $(Kind::$kind => sdk::face::knobs_of(<params::$kind as face::Cells>::CELLS, params::$kind::DEFAULT, spelled::<params::$kind>),)+
+                    $(Kind::$kind => sdk::face::knobs_of(<params::$kind as sdk::face::Cells>::CELLS, params::$kind::DEFAULT, spelled::<params::$kind>),)+
                 })
             }
 
             pub(crate) fn manual(self, fields: &mut Fields) {
                 match self {
                     $(Kind::$kind => {
-                        let described = sdk::face::described(<params::$kind as face::Cells>::CELLS, params::$kind::DEFAULT, spelled::<params::$kind>);
+                        let described = sdk::face::described(<params::$kind as sdk::face::Cells>::CELLS, params::$kind::DEFAULT, spelled::<params::$kind>);
                         params::$kind::manual(&params::$kind::DEFAULT, "", &|path| keyed::description(self, path).map_or_else(|| sdk::face::description(&described, path), String::from), fields);
                         fields.push("lanes", param::lanes(self.knobs()));
                     })+
@@ -217,7 +217,7 @@ macro_rules! effects {
             pub fn unheard(&self, path: &str) -> Option<Vec<(String, Json)>> {
                 let knobs = self.kind().faced();
                 match self {
-                    $(Params::$kind(p) => sdk::face::unheard(<params::$kind as face::Cells>::CELLS, knobs, p, path, spelled::<params::$kind>),)+
+                    $(Params::$kind(p) => sdk::face::unheard(<params::$kind as sdk::face::Cells>::CELLS, knobs, p, path, spelled::<params::$kind>),)+
                 }
             }
 
@@ -258,8 +258,9 @@ macro_rules! effects {
             }
         })+
 
-        $(impl face::Cells for params::$kind {
+        $(impl sdk::face::Cells for params::$kind {
             const CELLS: &'static [sdk::face::Cell<Self>] = &face::$module::CELLS;
+            const READOUT_ROWS: i32 = face::readout_rows(Kind::$kind);
         })+
 
         pub enum Effect {

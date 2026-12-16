@@ -185,6 +185,105 @@ impl Faced for Blank {
     fn keep(&self, _: &mut Face, _: Kept) {}
 }
 
+pub trait Cells: Patch + 'static {
+    const CELLS: &'static [Cell<Self>];
+    const READOUT_ROWS: i32 = READOUT_ROWS;
+
+    fn restored(&mut self, _: usize) {}
+}
+
+pub fn param_of<P: Cells>(table: &'static [Param<P>], band: &str, name: &str) -> Option<&'static Param<P>> {
+    crate::param::find(table, band, name).or_else(|| switched(P::CELLS, band, name).map(|cell| &cell.param))
+}
+
+pub fn listed<P: Cells>(table: &[Param<P>]) -> Vec<Param<P>> {
+    table.iter().copied().chain(switches(P::CELLS)).collect()
+}
+
+impl<P: Cells> Faced for P {
+    fn readout_rows(&self) -> i32 {
+        P::READOUT_ROWS
+    }
+
+    fn hover(&self, face: &mut Face, point: Option<(i32, i32)>) -> bool {
+        face.hover(point, P::READOUT_ROWS, P::CELLS)
+    }
+
+    fn down(&mut self, face: &mut Face, x: i32, y: i32, bpm: f64) -> bool {
+        face.down(x, y, P::READOUT_ROWS, P::CELLS, self, bpm)
+    }
+
+    fn moved(&mut self, face: &mut Face, x: i32, y: i32) -> bool {
+        face.moved(x, y, P::READOUT_ROWS, P::CELLS, self)
+    }
+
+    fn wheel(&mut self, face: &mut Face, x: i32, y: i32, dy: i32) -> bool {
+        face.wheel(x, y, dy, P::READOUT_ROWS, P::CELLS, self)
+    }
+
+    fn up(&mut self, face: &mut Face, x: i32, y: i32) -> bool {
+        face.up(x, y, P::READOUT_ROWS, P::CELLS, self)
+    }
+
+    fn begin(&self, face: &mut Face, first: Option<char>) -> bool {
+        face.begin(P::CELLS, self, first)
+    }
+
+    fn key(&mut self, face: &mut Face, key: Key, command: bool, bpm: f64) -> bool {
+        face.key(key, command, P::CELLS, self, bpm)
+    }
+
+    fn nudge(&mut self, face: &mut Face, direction: i32, coarse: bool, bpm: f64) -> bool {
+        face.nudge(P::CELLS, self, direction, coarse, bpm)
+    }
+
+    fn index_at(&self, x: i32, y: i32, view: View) -> Option<usize> {
+        index_at(P::CELLS, self, P::READOUT_ROWS, x, y, view)
+    }
+
+    fn setting_of(&self, cell: usize) -> Option<(&'static str, &'static str, f64)> {
+        setting_at(P::CELLS, self, cell)
+    }
+
+    fn assign(&mut self, band: &str, param: &str, value: f64) -> Option<usize> {
+        assign_named(P::CELLS, self, band, param, value)
+    }
+
+    fn pick_setting(&self, face: &mut Face, cell: usize) {
+        face.pick_setting(P::CELLS, self, cell)
+    }
+
+    fn restore(&mut self, cell: usize) -> Option<(&'static str, &'static str)> {
+        let restored = restore_at(P::CELLS, self, cell)?;
+        self.restored(cell);
+        Some(restored)
+    }
+
+    fn armable(&self, cell: usize) -> Option<(&'static str, &'static str)> {
+        armable_cell(P::CELLS, cell)
+    }
+
+    fn armable_at(&self, x: i32, y: i32, view: View) -> Option<(&'static str, &'static str)> {
+        armable_at(P::CELLS, self, P::READOUT_ROWS, x, y, view)
+    }
+
+    fn automatable_of(&self, band: &str, param: &str) -> Option<(usize, &'static str, &'static str)> {
+        automatable_of(P::CELLS, band, param)
+    }
+
+    fn spelling(&self, band: &str, param: &str, travel: f64) -> Option<String> {
+        spelling(P::CELLS, band, param, travel)
+    }
+
+    fn automated_rect(&self, band: &str, param: &str, view: View) -> Option<Rect> {
+        automated_rect(P::CELLS, P::READOUT_ROWS, band, param, view)
+    }
+
+    fn keep(&self, face: &mut Face, kept: Kept) {
+        face.keep(P::CELLS, self, kept)
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Hit {
     Nothing,

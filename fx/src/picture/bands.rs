@@ -1,4 +1,4 @@
-use crate::face::Cells;
+use sdk::face::Cells;
 use crate::params::bands::{Band, Bands, Stage};
 use crate::params::{FREAK_BANDS, SPLIT_BANDS};
 use sdk::param::Param;

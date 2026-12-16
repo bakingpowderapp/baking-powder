@@ -1,9 +1,9 @@
 use sdk::division::{self, Division};
 use sdk::draw::{DrawList, Rect};
-use sdk::face::{self, Act, Cell, Face, Faced, Format::*, Kind::*, VALUE_SCALE, button, choice, choose, desc, field, flag, flat, held, inert, linear, open, page, paged, pick, refuses, saved, scaled, switch, tempo, title, toggle, trayed, unless, value, viewed, wide, widened, View};
-use crate::Params;
+use sdk::face::{self, Act, Cell, Cells, Face, Faced, Format::*, Kind::*, VALUE_SCALE, button, choice, choose, desc, field, flag, flat, held, inert, linear, open, page, paged, pick, refuses, saved, scaled, switch, tempo, title, toggle, trayed, unless, value, viewed, wide, widened, View};
+use crate::{Kind, Params};
 use sdk::keyboard::Key;
-use sdk::param::{self, Param};
+use sdk::param::Param;
 use crate::params::{self as params, FREAK_BANDS, BandStereo, Channel, Chorus, ChorusMode, ChorusStage, Compressor, Curve, DelayMode, Delay, Eq, EqBand, Filtered, Flanger, FlangerShape, FlangerStage, Freak, FreakSlope, Gate, Lookahead, LookaheadCurve, DetectMode, DetectSlope, DetectStereo, Parallel, Pass, Phaser, PhaserShape, PhaserStage, Repeat, RepeatStyle, Reverb, RippleShape, Routing, STAGES, STAGE_LABELS, Shape, Sidechain, Signal, Slope, Slot, Space, Suppressor, Tank, Time, Transient, Utility, VolumeLfo, EQ_BANDS, PASS_BANDS, FLIP_LABELS};
 use crate::picture::{draw_banded, draw_curve, draw_duck, draw_filter, draw_duck_tv, draw_ramp, draw_reduction, draw_roll, draw_shape, draw_space, draw_suppress};
 use crate::picture::Picture;
@@ -72,6 +72,9 @@ pub(crate) mod volume_lfo;
 pub(super) use eq::soloed;
 
 macro_rules! each {
+    ($params:expr, |$p:ident| $body:expr) => {
+        each!($params, |_cells, $p| $body)
+    };
     ($params:expr, |$cells:ident, $p:ident| $body:expr) => {
         match $params {
             Params::Chorus($p) => { let $cells: &[Cell<Chorus>] = &chorus::CELLS; $body }
@@ -96,15 +99,18 @@ macro_rules! each {
     };
 }
 
-pub(crate) trait Cells: Sized + 'static {
-    const CELLS: &'static [Cell<Self>];
+pub(crate) const fn readout_rows(kind: Kind) -> i32 {
+    match kind {
+        Kind::Freak => freak::READOUT_ROWS,
+        _ => face::READOUT_ROWS,
+    }
 }
 
 pub(super) fn param_of<P: Cells>(table: &'static [Param<P>], band: &str, name: &str) -> Option<&'static Param<P>> {
     if face::holds(P::CELLS, band, name) {
         return None;
     }
-    param::find(table, band, name).or_else(|| face::switched(P::CELLS, band, name).map(|cell| &cell.param))
+    face::param_of(table, band, name)
 }
 
 pub(super) fn params_of<P: Cells>(table: &[Param<P>]) -> Vec<Param<P>> {
@@ -113,94 +119,83 @@ pub(super) fn params_of<P: Cells>(table: &[Param<P>]) -> Vec<Param<P>> {
 
 impl Faced for Slot {
     fn readout_rows(&self) -> i32 {
-        match self.params {
-            Params::Freak(_) => freak::READOUT_ROWS,
-            _ => face::READOUT_ROWS,
-        }
+        each!(&self.params, |p| p.readout_rows())
     }
 
     fn hover(&self, face: &mut Face, point: Option<(i32, i32)>) -> bool {
-        let rows = self.readout_rows();
-        each!(&self.params, |cells, _p| face.hover(point, rows, cells))
+        each!(&self.params, |p| p.hover(face, point))
     }
 
     fn down(&mut self, face: &mut Face, x: i32, y: i32, bpm: f64) -> bool {
-        let rows = self.readout_rows();
-        each!(&mut self.params, |cells, p| face.down(x, y, rows, cells, p, bpm))
+        each!(&mut self.params, |p| p.down(face, x, y, bpm))
     }
 
     fn moved(&mut self, face: &mut Face, x: i32, y: i32) -> bool {
-        let rows = self.readout_rows();
-        each!(&mut self.params, |cells, p| face.moved(x, y, rows, cells, p))
+        each!(&mut self.params, |p| p.moved(face, x, y))
     }
 
     fn wheel(&mut self, face: &mut Face, x: i32, y: i32, dy: i32) -> bool {
-        let rows = self.readout_rows();
-        each!(&mut self.params, |cells, p| face.wheel(x, y, dy, rows, cells, p))
+        each!(&mut self.params, |p| p.wheel(face, x, y, dy))
     }
 
     fn up(&mut self, face: &mut Face, x: i32, y: i32) -> bool {
-        let rows = self.readout_rows();
-        each!(&mut self.params, |cells, p| face.up(x, y, rows, cells, p))
+        each!(&mut self.params, |p| p.up(face, x, y))
     }
 
     fn begin(&self, face: &mut Face, first: Option<char>) -> bool {
-        each!(&self.params, |cells, p| face.begin(cells, p, first))
+        each!(&self.params, |p| p.begin(face, first))
     }
 
     fn key(&mut self, face: &mut Face, key: Key, command: bool, bpm: f64) -> bool {
-        each!(&mut self.params, |cells, p| face.key(key, command, cells, p, bpm))
+        each!(&mut self.params, |p| p.key(face, key, command, bpm))
     }
 
     fn nudge(&mut self, face: &mut Face, direction: i32, coarse: bool, bpm: f64) -> bool {
-        each!(&mut self.params, |cells, p| face.nudge(cells, p, direction, coarse, bpm))
+        each!(&mut self.params, |p| p.nudge(face, direction, coarse, bpm))
     }
 
     fn index_at(&self, x: i32, y: i32, view: View) -> Option<usize> {
-        let rows = self.readout_rows();
-        each!(&self.params, |cells, p| face::index_at(cells, p, rows, x, y, view))
+        each!(&self.params, |p| p.index_at(x, y, view))
     }
 
     fn setting_of(&self, cell: usize) -> Option<(&'static str, &'static str, f64)> {
-        each!(&self.params, |cells, p| face::setting_at(cells, p, cell))
+        each!(&self.params, |p| p.setting_of(cell))
     }
 
     fn assign(&mut self, band: &str, param: &str, value: f64) -> Option<usize> {
-        each!(&mut self.params, |cells, p| face::assign_named(cells, p, band, param, value))
+        each!(&mut self.params, |p| p.assign(band, param, value))
     }
 
     fn pick_setting(&self, face: &mut Face, cell: usize) {
-        each!(&self.params, |cells, p| face.pick_setting(cells, p, cell))
+        each!(&self.params, |p| p.pick_setting(face, cell))
     }
 
     fn restore(&mut self, cell: usize) -> Option<(&'static str, &'static str)> {
-        each!(&mut self.params, |cells, p| face::restore_at(cells, p, cell))
+        each!(&mut self.params, |p| p.restore(cell))
     }
 
     fn armable(&self, cell: usize) -> Option<(&'static str, &'static str)> {
-        each!(&self.params, |cells, _p| face::armable_cell(cells, cell))
+        each!(&self.params, |p| p.armable(cell))
     }
 
     fn armable_at(&self, x: i32, y: i32, view: View) -> Option<(&'static str, &'static str)> {
-        let rows = self.readout_rows();
-        each!(&self.params, |cells, p| face::armable_at(cells, p, rows, x, y, view))
+        each!(&self.params, |p| p.armable_at(x, y, view))
     }
 
     fn automatable_of(&self, band: &str, param: &str) -> Option<(usize, &'static str, &'static str)> {
-        each!(&self.params, |cells, _p| face::automatable_of(cells, band, param))
+        each!(&self.params, |p| p.automatable_of(band, param))
     }
 
     fn spelling(&self, band: &str, param: &str, travel: f64) -> Option<String> {
-        each!(&self.params, |cells, _p| face::spelling(cells, band, param, travel))
+        each!(&self.params, |p| p.spelling(band, param, travel))
     }
 
     fn automated_rect(&self, band: &str, param: &str, view: View) -> Option<Rect> {
-        let rows = self.readout_rows();
-        each!(&self.params, |cells, _p| face::automated_rect(cells, rows, band, param, view))
+        each!(&self.params, |p| p.automated_rect(band, param, view))
     }
 
     fn keep(&self, face: &mut Face, kept: face::Kept) {
-        each!(&self.params, |cells, p| face.keep(cells, p, kept))
+        each!(&self.params, |p| p.keep(face, kept))
     }
 }
 

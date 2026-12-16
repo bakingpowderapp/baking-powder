@@ -509,7 +509,7 @@ pub static PARAMS: &[Param<Params>] = &FLAT;
 
 pub fn knobs() -> &'static [Knob] {
     static KNOBS: OnceLock<Vec<Knob>> = OnceLock::new();
-    KNOBS.get_or_init(|| param::knobs(&listed(), Params::DEFAULT, spelled))
+    KNOBS.get_or_init(|| param::knobs(&face::listed(PARAMS), Params::DEFAULT, spelled))
 }
 
 pub fn manual(fields: &mut Fields) {
@@ -573,14 +573,6 @@ fn spelled(patch: &Params, against: &Params) -> Json {
     fields.into_json()
 }
 
-fn listed() -> Vec<Param<Params>> {
-    PARAMS.iter().copied().chain(face::switches(&CORE)).collect()
-}
-
-fn param_of(band: &str, name: &str) -> Option<&'static Param<Params>> {
-    param::find(PARAMS, band, name).or_else(|| face::switched(&CORE, band, name).map(|cell| &cell.param))
-}
-
 impl Params {
     pub const OSCS: usize = 4;
     pub const MAX_STACK: usize = 4;
@@ -600,7 +592,7 @@ impl Params {
     }
 
     pub fn automatable(band: &str, name: &str) -> bool {
-        param_of(band, name).is_some()
+        face::param_of(PARAMS, band, name).is_some()
     }
 
     pub fn unheard(&self, path: &str) -> Option<Vec<(String, Json)>> {
@@ -609,15 +601,15 @@ impl Params {
     }
 
     pub fn steps(band: &str, name: &str) -> &'static [&'static str] {
-        param_of(band, name).map(|param| param.scale.words()).unwrap_or_default()
+        face::param_of(PARAMS, band, name).map(|param| param.scale.words()).unwrap_or_default()
     }
 
     pub fn travel_of(&self, band: &str, name: &str) -> Option<f64> {
-        param_of(band, name).map(|param| param.travel_of(self))
+        face::param_of(PARAMS, band, name).map(|param| param.travel_of(self))
     }
 
     pub fn set_travel(&mut self, band: &str, name: &str, travel: f64) -> bool {
-        match param_of(band, name) {
+        match face::param_of(PARAMS, band, name) {
             Some(param) => {
                 param.set_travel(self, travel);
                 true

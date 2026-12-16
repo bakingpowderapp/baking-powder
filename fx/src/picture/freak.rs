@@ -2,7 +2,7 @@ use sdk::draw::{DrawList, Rect, Tone};
 use sdk::face::Format::Hertz;
 use sdk::face::{LABEL_SCALE, THROW, spell};
 use sdk::font;
-use crate::face::Cells;
+use sdk::face::Cells;
 use crate::params::freak::{FreakBand, SHAPE1, SHAPE2, SHAPE3, SHAPE4};
 use crate::Params;
 use crate::params::{FREAK_BANDS, Freak, Slot};

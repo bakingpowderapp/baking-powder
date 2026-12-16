@@ -1,9 +1,8 @@
 use super::{Arp, RATE_LABELS, RATES, Snap, Style, TOP_VELOCITY, Ties, order};
 use sdk::draw::{DrawList, Rect, Tone};
 use sdk::id::RowId;
-use sdk::face::{self, Act, Cell, Face, Faced, Format::*, ICON_NOTES, ICON_PITCH, ICON_STEPS, Kind::*, READOUT_ROWS, View, button, choose, desc, field, flag, held, icon, inert, pick, refuses, switch, tempo, title, toggle, value, wide};
+use sdk::face::{self, Act, Cell, Cells, Face, Format::*, ICON_NOTES, ICON_PITCH, ICON_STEPS, Kind::*, READOUT_ROWS, button, choose, desc, field, flag, held, icon, inert, pick, refuses, switch, tempo, title, toggle, value, wide};
 use sdk::json::Json;
-use sdk::keyboard::Key;
 use sdk::param::{self, Knob, Param, Patch, UNIT, int, linear, log, table};
 use sdk::schema::{Fields, MAX_TIMES, params};
 use std::sync::OnceLock;
@@ -72,11 +71,11 @@ impl MidiRow {
 
     pub fn knobs() -> &'static [Knob] {
         static KNOBS: OnceLock<Vec<Knob>> = OnceLock::new();
-        KNOBS.get_or_init(|| param::knobs(&listed(), MidiRow::DEFAULT, spelled))
+        KNOBS.get_or_init(|| param::knobs(&face::listed(PARAMS), MidiRow::DEFAULT, spelled))
     }
 
     pub fn automatable(band: &str, name: &str) -> bool {
-        param_of(band, name).is_some()
+        face::param_of(PARAMS, band, name).is_some()
     }
 
     pub fn unheard(&self, path: &str) -> Option<Vec<(String, Json)>> {
@@ -85,15 +84,15 @@ impl MidiRow {
     }
 
     pub fn steps(band: &str, name: &str) -> &'static [&'static str] {
-        param_of(band, name).map(|param| param.scale.words()).unwrap_or_default()
+        face::param_of(PARAMS, band, name).map(|param| param.scale.words()).unwrap_or_default()
     }
 
     pub fn travel_of(&self, band: &str, name: &str) -> Option<f64> {
-        param_of(band, name).map(|param| param.travel_of(self))
+        face::param_of(PARAMS, band, name).map(|param| param.travel_of(self))
     }
 
     pub fn set_travel(&mut self, band: &str, name: &str, travel: f64) -> bool {
-        match param_of(band, name) {
+        match face::param_of(PARAMS, band, name) {
             Some(param) => {
                 param.set_travel(self, travel);
                 true
@@ -117,14 +116,6 @@ fn spelled(row: &MidiRow, against: &MidiRow) -> Json {
     let mut fields = Fields::new();
     row.fields(against, &mut fields);
     fields.into_json()
-}
-
-fn listed() -> Vec<Param<MidiRow>> {
-    PARAMS.iter().copied().chain(face::switches(&CELLS)).collect()
-}
-
-fn param_of(band: &str, name: &str) -> Option<&'static Param<MidiRow>> {
-    param::find(PARAMS, band, name).or_else(|| face::switched(&CELLS, band, name).map(|cell| &cell.param))
 }
 
 table! {
@@ -249,84 +240,6 @@ static CELLS: [Cell<MidiRow>; 27] = [
     desc(wide(value(Centre, 7, 0, "TRANSPOSE", TRANSPOSE, Semitones), 3), "Moves every note entering this row up or down, in semitones"),
 ];
 
-impl Faced for MidiRow {
-    fn readout_rows(&self) -> i32 {
-        READOUT_ROWS
-    }
-
-    fn hover(&self, face: &mut Face, point: Option<(i32, i32)>) -> bool {
-        face.hover(point, READOUT_ROWS, &CELLS)
-    }
-
-    fn down(&mut self, face: &mut Face, x: i32, y: i32, bpm: f64) -> bool {
-        face.down(x, y, READOUT_ROWS, &CELLS, self, bpm)
-    }
-
-    fn moved(&mut self, face: &mut Face, x: i32, y: i32) -> bool {
-        face.moved(x, y, READOUT_ROWS, &CELLS, self)
-    }
-
-    fn wheel(&mut self, face: &mut Face, x: i32, y: i32, dy: i32) -> bool {
-        face.wheel(x, y, dy, READOUT_ROWS, &CELLS, self)
-    }
-
-    fn up(&mut self, face: &mut Face, x: i32, y: i32) -> bool {
-        face.up(x, y, READOUT_ROWS, &CELLS, self)
-    }
-
-    fn begin(&self, face: &mut Face, first: Option<char>) -> bool {
-        face.begin(&CELLS, self, first)
-    }
-
-    fn key(&mut self, face: &mut Face, key: Key, command: bool, bpm: f64) -> bool {
-        face.key(key, command, &CELLS, self, bpm)
-    }
-
-    fn nudge(&mut self, face: &mut Face, direction: i32, coarse: bool, bpm: f64) -> bool {
-        face.nudge(&CELLS, self, direction, coarse, bpm)
-    }
-
-    fn index_at(&self, x: i32, y: i32, view: View) -> Option<usize> {
-        face::index_at(&CELLS, self, READOUT_ROWS, x, y, view)
-    }
-
-    fn setting_of(&self, cell: usize) -> Option<(&'static str, &'static str, f64)> {
-        face::setting_at(&CELLS, self, cell)
-    }
-
-    fn assign(&mut self, band: &str, param: &str, value: f64) -> Option<usize> {
-        face::assign_named(&CELLS, self, band, param, value)
-    }
-
-    fn pick_setting(&self, face: &mut Face, cell: usize) {
-        face.pick_setting(&CELLS, self, cell)
-    }
-
-    fn restore(&mut self, cell: usize) -> Option<(&'static str, &'static str)> {
-        face::restore_at(&CELLS, self, cell)
-    }
-
-    fn armable(&self, cell: usize) -> Option<(&'static str, &'static str)> {
-        face::armable_cell(&CELLS, cell)
-    }
-
-    fn armable_at(&self, x: i32, y: i32, view: View) -> Option<(&'static str, &'static str)> {
-        face::armable_at(&CELLS, self, READOUT_ROWS, x, y, view)
-    }
-
-    fn automatable_of(&self, band: &str, param: &str) -> Option<(usize, &'static str, &'static str)> {
-        face::automatable_of(&CELLS, band, param)
-    }
-
-    fn spelling(&self, band: &str, param: &str, travel: f64) -> Option<String> {
-        face::spelling(&CELLS, band, param, travel)
-    }
-
-    fn automated_rect(&self, band: &str, param: &str, view: View) -> Option<Rect> {
-        face::automated_rect(&CELLS, READOUT_ROWS, band, param, view)
-    }
-
-    fn keep(&self, face: &mut Face, kept: face::Kept) {
-        face.keep(&CELLS, self, kept)
-    }
+impl Cells for MidiRow {
+    const CELLS: &'static [Cell<MidiRow>] = &CELLS;
 }

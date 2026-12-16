@@ -624,11 +624,21 @@ fn applied(host: &mut dyn Host, args: &Json) -> Result<String, String> {
         let revision = host.revisions().mark(&current);
         let (asked, mut after) = (stopped.as_ref().unwrap_or(&next), settled(&current, stopped.as_ref().unwrap_or(&next)));
         drawn(&mut after, &current, &given);
-        let displaced: Vec<String> = aim::displaced(asked, &after).into_iter().map(|(at, why)| format!("{at}: {why}")).collect();
+        let displaced = aim::displaced(asked, &after);
         let mut out = previewed(revision, elsewhere, &operations, &current, &after, &strayed);
         let (racks, clips) = (Racks::of(&next, &held), Lists::clips(&next));
+        let laid = clips.relaid(racks.relaid(&next)?)?;
+        let inner = Lists::inner(&laid, &after);
+        let reported = ledger.reported(&racks, &clips, &inner);
+        let sent = |at: &[String]| edits.iter().any(|edit| edit.did.is_none() && edit.sent != Json::Null && at.starts_with(&edit.steps));
+        let dropped = [racks.dropped(&next, &sent, &displaced), clips.dropped(&next, &sent, &racks), inner.dropped(&next, &sent, &racks)].concat().into_iter().map(said_at);
+        let kept: Vec<String> = reported.dropped.iter().cloned().chain(edits.iter().flat_map(|edit| edit.kept.iter().cloned())).chain(dropped).collect();
         listed(&mut out, WHOLES, &whole_lines(&wholes, &clips));
-        listed(&mut out, DISPLACED, &displaced);
+        listed(&mut out, ROWS_LANDED, &[reported.rows, racks.relanded(&after)].concat());
+        listed(&mut out, CLIPS_LANDED, &[reported.clips, clips.relanded()].concat());
+        listed(&mut out, ENTRIES_LANDED, &[reported.entries, inner.relanded()].concat());
+        listed(&mut out, DISPLACED, &reported.displaced.into_iter().chain(displaced.into_iter().map(|(at, why)| format!("{at}: {why}"))).collect::<Vec<_>>());
+        listed(&mut out, KEPT, &kept);
         let mut arps = Vec::new();
         for (edit, typed) in edits.iter().zip(&typed).filter(|(edit, _)| path::locate(asked, &edit.steps).is_some()) {
             arped(edit, typed, &racks, &mut arps);

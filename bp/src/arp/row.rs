@@ -19,7 +19,7 @@ params!(MidiRow (fields, read, document) {
     flag force_key = false, "forceKey" => "moves each note the row sends on to the nearest note of the song's root and scale, after the arp; a note in the key passes unchanged";
     choice ties: Ties = Ties::Up, "ties" => "under forceKey, where a note goes when the key notes above and below are equally near, as every note outside a seven-note scale is: up, down, alternate, which takes turns from up at each such note and starts over whenever playback starts or loops, or smart, which keeps the note's interval above the lowest held key as the key spells it, or above the song's root for that key itself";
     own arp: Arp = Arp::DEFAULT, "arp", |p, d, key, f| f.nested(key, |fields| p.arp.fields(&d.arp, fields)), |json, d, key| Arp::read(json.and_then(|json| json.get(key)), d.arp), |d, key, _, f| f.whole(key, |fields| Arp::document(&d.arp, fields));
-    state id: RowId = RowId::NONE;
+    tag id: RowId = RowId::NONE;
 });
 
 impl MidiRow {

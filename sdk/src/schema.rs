@@ -11,6 +11,7 @@ macro_rules! params {
     (@type nested $ty:ty) => { $ty };
     (@type always $ty:ty) => { $ty };
     (@type state $ty:ty) => { $ty };
+    (@type tag $ty:ty) => { $ty };
     (@type switch) => { bool };
     (@type lead) => { f64 };
     (@type pick $ty:ty) => { $ty };
@@ -48,6 +49,7 @@ macro_rules! params {
     (@write nested $ty:ty, $p:tt, $d:tt, $f:tt, $field:ident, $key:literal) => { $f.nested($key, |fields| $p.$field.fields(&$d.$field, fields)) };
     (@write always $ty:ty, $p:tt, $d:tt, $f:tt, $field:ident, $key:literal) => { $f.whole($key, |fields| $p.$field.fields(&$d.$field, fields)) };
     (@write state $ty:ty, $p:tt, $d:tt, $f:tt, $field:ident) => {};
+    (@write tag $ty:ty, $p:tt, $d:tt, $f:tt, $field:ident) => {};
     (@write switch, $p:tt, $d:tt, $f:tt, $field:ident, $key:literal) => { $f.lead($key, $crate::json::Json::Bool($p.$field), $p.$field == $d.$field) };
     (@write lead, $p:tt, $d:tt, $f:tt, $field:ident, $key:literal, $range:expr) => { $f.lead($key, $crate::json::Json::Number($p.$field), $p.$field == $d.$field) };
     (@write pick $ty:ty, $p:tt, $d:tt, $f:tt, $field:ident, $key:literal) => { $f.lead($key, $crate::json::Json::String(String::from($p.$field.name())), $p.$field == $d.$field) };
@@ -64,6 +66,7 @@ macro_rules! params {
     (@read nested $ty:ty, $j:tt, $d:tt, $field:ident, $key:literal) => { <$ty>::from_json($j.and_then(|j| j.get($key)), $d.$field) };
     (@read always $ty:ty, $j:tt, $d:tt, $field:ident, $key:literal) => { <$ty>::from_json($j.and_then(|j| j.get($key)), $d.$field) };
     (@read state $ty:ty, $j:tt, $d:tt, $field:ident) => { $d.$field };
+    (@read tag $ty:ty, $j:tt, $d:tt, $field:ident) => { $d.$field };
     (@read switch, $j:tt, $d:tt, $field:ident, $key:literal) => { $crate::schema::flag($j, $key, $d.$field) };
     (@read lead, $j:tt, $d:tt, $field:ident, $key:literal, $range:expr) => {{
         let range = $range;
@@ -77,6 +80,7 @@ macro_rules! params {
     (@manual nested $ty:ty, $f:tt, $d:tt, $describe:tt, $prefix:tt, $field:ident, $key:literal) => { $f.whole($key, |fields| <$ty>::manual(&$d.$field, &$crate::schema::inner($prefix, $key), $describe, fields)) };
     (@manual always $ty:ty, $f:tt, $d:tt, $describe:tt, $prefix:tt, $field:ident, $key:literal) => { $f.whole($key, |fields| <$ty>::manual(&$d.$field, &$crate::schema::inner($prefix, $key), $describe, fields)) };
     (@manual state $ty:ty, $f:tt, $d:tt, $describe:tt, $prefix:tt, $field:ident) => {};
+    (@manual tag $ty:ty, $f:tt, $d:tt, $describe:tt, $prefix:tt, $field:ident) => {};
     (@manual switch, $f:tt, $d:tt, $describe:tt, $prefix:tt, $field:ident, $key:literal) => { $f.manual($key, $crate::schema::either($d.$field), &$describe(&$crate::schema::path($prefix, $key))) };
     (@manual lead, $f:tt, $d:tt, $describe:tt, $prefix:tt, $field:ident, $key:literal, $range:expr) => { $f.manual($key, $crate::schema::bounded($d.$field, $range, false), &$describe(&$crate::schema::path($prefix, $key))) };
     (@manual pick $ty:ty, $f:tt, $d:tt, $describe:tt, $prefix:tt, $field:ident, $key:literal) => { $f.manual($key, $crate::schema::one_of(<$ty>::KEYS, $d.$field.name()), &$describe(&$crate::schema::path($prefix, $key))) };
@@ -95,11 +99,22 @@ macro_rules! params {
     (@write text, $p:tt, $d:tt, $f:tt, $field:ident, $key:literal) => { $f.name($key, &$p.$field, &$d.$field) };
     (@read text, $j:tt, $d:tt, $field:ident, $key:literal) => { $crate::schema::name($j, $key).map_or_else(|| $d.$field.clone(), String::from) };
     (@manual text, $f:tt, $d:tt, $describe:tt, $prefix:tt, $field:ident, $key:literal) => { $f.manual($key, $crate::schema::text(&$d.$field), &$describe(&$crate::schema::path($prefix, $key))) };
+    (@equal tag, $mine:expr, $theirs:expr) => { true };
+    (@equal $kind:ident, $mine:expr, $theirs:expr) => { $mine == $theirs };
+    (@equal $name:ident { $($kind:ident $field:ident),+ }) => {
+        impl PartialEq for $name {
+            fn eq(&self, other: &$name) -> bool {
+                $($crate::params!(@equal $kind, self.$field, other.$field))&&+
+            }
+        }
+    };
     ($name:ident { $($kind:ident $field:ident $(: $ty:ty)? = $default:expr $(, $key:literal $(, $arg:expr)*)?;)+ }) => {
-        #[derive(Clone, Copy, PartialEq, Debug)]
+        #[derive(Clone, Copy, Debug)]
         pub struct $name {
             $(pub $field: $crate::params!(@type $kind $($ty)?),)+
         }
+
+        $crate::params!(@equal $name { $($kind $field),+ });
 
         impl $name {
             pub const DEFAULT: $name = $name { $($field: $default,)+ };
@@ -118,10 +133,12 @@ macro_rules! params {
         }
     };
     ($name:ident ($fields:ident, $from_json:ident, $manual:ident) { $($kind:ident $field:ident $(: $ty:ty)? = $default:expr $(, $key:literal $(, $arg:expr)*)? $(=> $about:literal)?;)+ }) => {
-        #[derive(Clone, Copy, PartialEq, Debug)]
+        #[derive(Clone, Copy, Debug)]
         pub struct $name {
             $(pub $field: $crate::params!(@type $kind $($ty)?),)+
         }
+
+        $crate::params!(@equal $name { $($kind $field),+ });
 
         impl $name {
             pub const DEFAULT: $name = $name { $($field: $default,)+ };

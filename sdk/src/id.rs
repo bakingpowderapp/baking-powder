@@ -53,14 +53,6 @@ impl RowId {
     }
 }
 
-impl PartialEq for RowId {
-    fn eq(&self, _: &RowId) -> bool {
-        true
-    }
-}
-
-impl Eq for RowId {}
-
 impl std::fmt::Debug for RowId {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "RowId({:?})", self.as_str())

@@ -232,13 +232,20 @@ impl Reacts {
     pub const NEVER: Reacts = Reacts { input: false, signal: false };
 }
 
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, Debug)]
 pub struct Slot {
     pub wet: f64,
     pub bypass: bool,
     pub times: usize,
     pub params: Params,
     pub id: RowId,
+}
+
+impl PartialEq for Slot {
+    fn eq(&self, other: &Slot) -> bool {
+        let Slot { wet, bypass, times, params, id: _ } = self;
+        (wet, bypass, times, params) == (&other.wet, &other.bypass, &other.times, &other.params)
+    }
 }
 
 impl Slot {

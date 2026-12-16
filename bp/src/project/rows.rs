@@ -50,7 +50,7 @@ pub fn removed_index(index: usize, gone: usize) -> Option<usize> {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, Debug)]
 pub struct Layer {
     pub level: f64,
     pub patch: Params,
@@ -59,18 +59,32 @@ pub struct Layer {
     pub id: RowId,
 }
 
+impl PartialEq for Layer {
+    fn eq(&self, other: &Layer) -> bool {
+        let Layer { level, patch, seed, times, id: _ } = self;
+        (level, patch, seed, times) == (&other.level, &other.patch, &other.seed, &other.times)
+    }
+}
+
 impl Layer {
     pub const DEFAULT: Layer = Layer { level: 1.0, patch: Params::DEFAULT, seed: 0, times: 1, id: RowId::NONE };
 }
 
 pub const BUSES: usize = 2;
 
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, Debug)]
 pub struct Bus {
     pub levels: [f64; BUSES],
     pub master: usize,
     pub face: Blank,
     pub id: RowId,
+}
+
+impl PartialEq for Bus {
+    fn eq(&self, other: &Bus) -> bool {
+        let Bus { levels, master, face, id: _ } = self;
+        (levels, master, face) == (&other.levels, &other.master, &other.face)
+    }
 }
 
 impl Bus {

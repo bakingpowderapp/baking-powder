@@ -2,8 +2,8 @@ use super::tools::{self, Host, flag_arg, revision_arg, text_arg};
 use super::{aim, arrange, bands, counted, harmony, library, notes, path, presets};
 use crate::arp::Arp;
 use sdk::json::{Json, tidy};
-use crate::project::codec::{Laned, clip_from_json, fade_to_json, fades_from_json, ceiling_from_json, lanes_landed, palette_column, palette_spelled, span_from_json, takes_decibels};
-use crate::project::{BEATS_PER_BAR, Ceiling, Clip, DECKS, DEFAULT_BPM, File, Host as Owner, LEAST_BPM, LONGEST_TICKS, LfoField, MOST_BPM, Note, Project, RACK_ROWS, Rebanded, Row, SEND_COUNT, Slope, SongNote, Span, TRACKS, beats, fresh_id, is_track_id, moved_index, plays_no_core, removed_index, ticks, warp};
+use crate::project::codec::{Laned, clip_from_json, fade_to_json, fades_from_json, ceiling_from_json, lanes_landed, palette_column, palette_spelled, seed_from_json, span_from_json, takes_decibels};
+use crate::project::{BEATS_PER_BAR, Ceiling, Clip, DECKS, DEFAULT_BPM, File, Host as Owner, LEAST_BPM, LONGEST_TICKS, LfoField, MOST_BPM, Note, Project, RACK_ROWS, Rebanded, Row, SEND_COUNT, Slope, SongNote, Span, TRACKS, beats, fresh_id, fresh_seed, is_track_id, moved_index, plays_no_core, removed_index, ticks, warp};
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -21,6 +21,7 @@ const MOST_HIDDEN: usize = 12;
 const LABELS: [&str; 3] = ["name", "kind", "param"];
 const TRACK_KEYS: [&str; 2] = ["sourceTrack", "follows"];
 const ID: &str = "id";
+const SEED: &str = "seed";
 const DRAWN: &str = "a fresh id, drawn when written";
 const VALUE: &str = "value";
 const RACK: &str = "rack";
@@ -464,6 +465,7 @@ fn applied(host: &mut dyn Host, args: &Json) -> Result<String, String> {
     let mut occupants: Vec<String> = Vec::new();
     let mut done: Vec<Did> = Vec::new();
     let mut open = notes::Open::of(&current);
+    let mut seeds = Seeds::of(&current);
     for (asked, missing) in requests {
         let mut at = path::steps(text_arg(asked, "path").unwrap_or(""));
         let pinned = path::pinned(&mut at, &next)?;
@@ -533,11 +535,13 @@ fn applied(host: &mut dyn Host, args: &Json) -> Result<String, String> {
                 unmarked(&mut edit.sent);
             }
             identified(&mut next, &current);
+            seeds.settle(&mut next, &edit, edits.len())?;
             numbering.settle(&next);
             edits.push(edit);
         }
         open.iter_mut().for_each(|open| open.follow(&next, asked));
     }
+    seeds.restore(&mut next);
     let rebanded = numbering.rebanded();
     let strayed = numbering.strayed();
     let operations = operations(&done);
@@ -613,6 +617,7 @@ fn applied(host: &mut dyn Host, args: &Json) -> Result<String, String> {
     }
     host.adopt(stopped.as_ref().unwrap_or(&next))?;
     let kept = host.document();
+    seeds.tell(&kept, &mut edits);
     let inner = Lists::inner(&laid, &kept);
     let asked = inner.relaid(laid)?;
     let displaced = aim::displaced(stopped.as_ref().unwrap_or(&next), &kept);
@@ -1334,6 +1339,85 @@ fn identified(document: &mut Json, current: &Json) {
         keys.insert(0, (String::from(ID), Json::String(id.clone())));
         taken.push(id);
     }
+}
+
+struct Seeds {
+    untouched: Vec<u64>,
+    taken: Vec<(usize, u64, u64)>,
+}
+
+impl Seeds {
+    fn of(current: &Json) -> Seeds {
+        Seeds { untouched: core_seeds(current).into_iter().map(|(seed, _)| seed).collect(), taken: Vec::new() }
+    }
+
+    fn settle(&mut self, next: &mut Json, edit: &Edit, index: usize) -> Result<(), String> {
+        let held = core_seeds(next);
+        for &seed in &self.untouched {
+            let (rewritten, kept): (Vec<&Vec<String>>, Vec<&Vec<String>>) = holders(&held, seed).into_iter().partition(|at| wrote(edit, at));
+            if kept.len() != 1 {
+                continue;
+            }
+            for at in rewritten {
+                let taken = core_seeds(next);
+                let place = at[1].parse::<usize>().ok().zip(at[3].parse::<usize>().ok()).map(|(track, row)| (track * RACK_ROWS + row) as u64);
+                let fresh = fresh_seed(place, |free| !holders(&taken, free).is_empty());
+                path::place(next, &seeded(at), Json::Number(fresh as f64))?;
+                self.taken.push((index, seed, fresh));
+            }
+        }
+        let held = core_seeds(next);
+        self.untouched.retain(|seed| matches!(holders(&held, *seed)[..], [at] if !wrote(edit, at)));
+        Ok(())
+    }
+
+    fn restore(&mut self, next: &mut Json) {
+        self.taken.retain(|&(_, seed, fresh)| {
+            let held = core_seeds(next);
+            let [at] = holders(&held, fresh)[..] else {
+                return true;
+            };
+            !(holders(&held, seed).is_empty() && path::place(next, &seeded(at), Json::Number(seed as f64)).is_ok())
+        });
+    }
+
+    fn tell(&self, kept: &Json, edits: &mut [Edit]) {
+        let held = core_seeds(kept);
+        for &(index, seed, fresh) in &self.taken {
+            if let ([copy], [holder], Some(edit)) = (&holders(&held, fresh)[..], &holders(&held, seed)[..], edits.get_mut(index)) {
+                edit.kept.push(format!("{}: sent {seed}, kept {fresh}, as {} held seed {seed} before this write and keeps it", path::joined(&seeded(copy)), path::joined(holder)));
+            }
+        }
+    }
+}
+
+fn core_seeds(document: &Json) -> Vec<(u64, Vec<String>)> {
+    let tracks = document.get("tracks").and_then(Json::as_array).unwrap_or(&[]);
+    let cored = |track: &Json| !matches!(track.get("kind").and_then(Json::as_str), Some("audio" | "group"));
+    let mut out = Vec::new();
+    for (index, track) in tracks.iter().take(TRACKS).enumerate().filter(|(_, track)| cored(track)) {
+        for (row, entry) in track.get(RACK).and_then(Json::as_array).unwrap_or(&[]).iter().enumerate() {
+            let seed = seed_from_json(entry);
+            if seed != 0 && entry.get("kind").and_then(Json::as_str) == Some("core") {
+                out.push((seed, vec![String::from("tracks"), index.to_string(), String::from(RACK), row.to_string()]));
+            }
+        }
+    }
+    out
+}
+
+fn holders(held: &[(u64, Vec<String>)], seed: u64) -> Vec<&Vec<String>> {
+    held.iter().filter(|(held, _)| *held == seed).map(|(_, at)| at).collect()
+}
+
+fn seeded(core: &[String]) -> Vec<String> {
+    [core, &[String::from(SEED)]].concat()
+}
+
+fn wrote(edit: &Edit, core: &[String]) -> bool {
+    let leaf = seeded(core);
+    let said = || edit.said.as_ref().and_then(|said| path::locate(said, &leaf[edit.steps.len()..])).is_some_and(|seed| *seed != Json::Null);
+    edit.sent != Json::Null && leaf.starts_with(&edit.steps) && (edit.did.is_none() || said())
 }
 
 fn shared_id(document: &Json) -> Option<String> {

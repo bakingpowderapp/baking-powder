@@ -91,6 +91,10 @@ pub fn fresh_id(taken: impl Fn(&str) -> bool) -> String {
     std::iter::repeat_with(drawn_id).find(|id| !taken(id)).unwrap_or_default()
 }
 
+pub fn fresh_seed(place: Option<u64>, taken: impl Fn(u64) -> bool) -> u64 {
+    place.filter(|place| *place != 0 && !taken(*place)).unwrap_or_else(|| (SEEDS..).find(|seed| !taken(*seed)).unwrap_or(SEEDS))
+}
+
 #[derive(Clone, PartialEq, Debug)]
 pub struct Track {
     pub id: String,
@@ -307,7 +311,7 @@ impl Project {
             }
         }
         for (track, row, implied) in unset {
-            let seed = implied.filter(|place| *place != 0 && !taken.contains(place)).unwrap_or_else(|| (SEEDS..).find(|seed| !taken.contains(seed)).unwrap_or(SEEDS));
+            let seed = fresh_seed(implied, |seed| taken.contains(&seed));
             taken.push(seed);
             if let Row::Core(layer) = &mut self.tracks[track].rack[row] {
                 layer.seed = seed;

@@ -27,9 +27,13 @@ impl Layer {
     fn from_json(json: &Json) -> Layer {
         let mut layer = Layer { patch: Params::from_json(Some(json), Params::DEFAULT), ..Layer::DEFAULT };
         layer.read(Some(json));
-        layer.seed = json.get("seed").and_then(Json::as_f64).filter(|seed| seed.fract() == 0.0 && (1.0..=MOST_SEED).contains(seed)).map_or(0, |seed| seed as u64);
+        layer.seed = seed_from_json(json);
         layer
     }
+}
+
+pub fn seed_from_json(json: &Json) -> u64 {
+    json.get("seed").and_then(Json::as_f64).filter(|seed| seed.fract() == 0.0 && (1.0..=MOST_SEED).contains(seed)).map_or(0, |seed| seed as u64)
 }
 
 impl Bus {

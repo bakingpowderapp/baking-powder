@@ -921,7 +921,7 @@ pub(super) fn reverted(current: &Json, after: &Json, recorded: &[Change]) -> Res
     let (old, new, held) = (tracks_of(&before), tracks_of(&after), tracks_of(&now));
     let then = racked(&aligned(&after, &placed(new, held)), &now);
     let mut next = now.clone();
-    let (mut stale, mut gone) = (Vec::new(), Vec::new());
+    let (mut stale, mut gone_tracks, mut gone_rows) = (Vec::new(), Vec::new(), Vec::new());
     for change in changes(&racked(&aligned(&before, &placed(old, held)), &now), &then) {
         let kept = holder(&change.at);
         if locate(&now, kept) != locate(&then, kept) {
@@ -929,7 +929,10 @@ pub(super) fn reverted(current: &Json, after: &Json, recorded: &[Change]) -> Res
             continue;
         }
         match change.at.as_slice() {
-            [.., list, _] if (list == TRACK_LIST || list == RACK) && matches!(change.before, None | Some(Json::Null)) => gone.extend(locate(&then, &change.at).and_then(id_of).map(String::from)),
+            [.., list, _] if (list == TRACK_LIST || list == RACK) && matches!(change.before, None | Some(Json::Null)) => {
+                let gone = if list == TRACK_LIST { &mut gone_tracks } else { &mut gone_rows };
+                gone.extend(locate(&then, &change.at).and_then(id_of).map(String::from));
+            }
             _ => place(&mut next, &change.at, change.before.unwrap_or(Json::Null))?,
         }
     }
@@ -964,10 +967,10 @@ pub(super) fn reverted(current: &Json, after: &Json, recorded: &[Change]) -> Res
         if let Json::Object(fields) = owner
             && let Some((_, Json::Array(rows))) = fields.iter_mut().find(|(field, _)| field == RACK)
         {
-            *rows = restored(rows_of(was), rows_of(is), rows, &gone);
+            *rows = restored(rows_of(was), rows_of(is), rows, &gone_rows);
         }
     }
-    let tracks = restored(old, new, tracks_of(&next), &gone);
+    let tracks = restored(old, new, tracks_of(&next), &gone_tracks);
     if tracks.len() > TRACKS {
         let returning: Vec<String> = old.iter().filter_map(|track| Some((track, id_of(track)?))).filter(|(_, id)| new.iter().all(|later| id_of(later) != Some(id))).map(|(track, id)| named_track(id, track)).collect();
         return Err(format!("{} would return, making {} tracks, and a song holds {TRACKS} at most; remove a track first, or read and write instead of undoing", returning.join(", "), tracks.len()));

@@ -370,12 +370,18 @@ impl Numbering {
 fn overrun(current: &Json, next: &Json) -> Option<String> {
     let orphan = arrange::orphan(next).filter(|_| arrange::orphan(current).is_none()).map(|track| format!("tracks/{track} would be marked inGroup with no group or member right above it"));
     let crowded = arrange::crowded(next).filter(|_| arrange::crowded(current).is_none());
-    let displaced = || {
+    let lost = || {
         let kept = Project::from_json(next)?.to_json();
         let dropped: Vec<String> = aim::displaced(next, &kept).into_iter().map(|(at, why)| format!("{at} would be dropped as {why}")).collect();
-        (!dropped.is_empty()).then(|| dropped.join("; "))
+        if !dropped.is_empty() {
+            return Some(dropped.join("; "));
+        }
+        let (racks, clips) = (Racks::of(next, &[]), Lists::clips(next));
+        let laid = clips.relaid(racks.relaid(next).ok()?).ok()?;
+        let unkept: Vec<String> = [racks.dropped(next, &|_| false, &[]), clips.dropped(next, &|_| false, &racks), Lists::inner(&laid, &kept).dropped(next, &|_| false, &racks)].concat().into_iter().map(said_at).collect();
+        (!unkept.is_empty()).then(|| format!("undone, it would be kept differently: {}", unkept.join("; ")))
     };
-    orphan.or(crowded).or_else(displaced).map(|why| format!("{why}; read and write instead of undoing"))
+    orphan.or(crowded).or_else(lost).map(|why| format!("{why}; read and write instead of undoing"))
 }
 
 fn called(item: &Json) -> Option<&str> {

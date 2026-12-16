@@ -497,6 +497,7 @@ fn applied(host: &mut dyn Host, args: &Json) -> Result<String, String> {
     let mut bounces = tools::Bounces { render: !preview, waves: Vec::new(), named: Vec::new() };
     let mut given = Vec::new();
     let (mut occupants, mut unnamed): (Vec<String>, Vec<String>) = (Vec::new(), Vec::new());
+    let mut sources: Vec<Vec<String>> = Vec::new();
     let mut done: Vec<Did> = Vec::new();
     let mut open = notes::Open::of(&current);
     let mut seeds = Seeds::of(&current);
@@ -507,7 +508,9 @@ fn applied(host: &mut dyn Host, args: &Json) -> Result<String, String> {
         if let Some((_, _, moved)) = &stale {
             occupants.extend(moved.occupant(&at, &next, &current).filter(|_| !pinned));
             occupants.extend(indexed(asked, &at).into_iter().filter_map(|track| moved.pointed(track, &next, &current)));
-            unnamed.extend(folded_sources(asked, &at).iter().filter_map(|steps| listed_track(steps)).filter_map(|track| moved.pointed(track, &next, &current)));
+            let folded = folded_sources(asked, &at);
+            unnamed.extend(folded.iter().filter_map(|steps| listed_track(steps)).filter_map(|track| moved.pointed(track, &next, &current)));
+            sources.extend(folded);
         }
         numbering.check(asked, &at, pinned, &next);
         ids_given(asked, &at, &mut given)?;
@@ -609,7 +612,7 @@ fn applied(host: &mut dyn Host, args: &Json) -> Result<String, String> {
     }
     let elsewhere = match &stale {
         Some((revision, then, moved)) => {
-            let mut reached: Vec<Vec<String>> = edits.iter().map(|edit| edit.steps.clone()).collect();
+            let mut reached: Vec<Vec<String>> = edits.iter().map(|edit| edit.steps.clone()).chain(sources).collect();
             let plain = |(edit, again): &(&Edit, &Option<Vec<String>>)| edit.did.is_none() && again.is_none();
             let hosts: Vec<&[String]> = edits.iter().zip(&again).filter(plain).filter_map(|(edit, _)| presets::reshaped(&edit.steps)).collect();
             if !moved.changes.is_empty() && (!sounds.rewritten.is_empty() || !hosts.is_empty()) {

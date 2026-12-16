@@ -102,7 +102,7 @@ pub(super) struct Banding {
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Shift {
+pub(super) enum Shift {
     Insert(usize),
     Remove(usize),
     Move(usize, usize),
@@ -601,9 +601,6 @@ fn applied(host: &mut dyn Host, args: &Json) -> Result<String, String> {
         return Ok(out);
     }
     let imports = imported(host, &mut next, stopped.as_mut(), waves, &mut wholes);
-    if let Some(shifts) = shifts.filter(|shifts| !shifts.is_empty()) {
-        host.follow(&shifts);
-    }
     let racks = Racks::of(&next, &held);
     let clips = Lists::clips(&next);
     let laid = clips.relaid(racks.relaid(&next)?)?;

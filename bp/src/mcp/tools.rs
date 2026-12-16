@@ -26,7 +26,6 @@ pub trait Host {
     fn document(&self) -> Json;
     fn manual(&self) -> Json;
     fn adopt(&mut self, document: &Json) -> Result<(), String>;
-    fn follow(&mut self, _shifts: &[write::Shift]) {}
     fn rebanded(&mut self, _moved: &[(Owner, usize, Rebanded)]) {}
     fn connected(&mut self, client: String);
     fn import(&mut self, path: &str) -> Result<Json, String>;

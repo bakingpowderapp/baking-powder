@@ -32,7 +32,7 @@ pub use headroom::{Level, lowered, next_lowering, staged, staging};
 pub use hold::{Fetch, Held};
 pub use library::Shelf;
 pub use tools::{Bounces, Host, Lineup, Listening, Mixdown, Sink, WaveRead, browsing, housed, listening, serve};
-pub use write::{Revisions, Shift};
+pub use write::Revisions;
 
 pub const DEFAULT_PORT: u16 = 9393;
 pub const LEAST_PORT: u16 = 1024;

@@ -186,7 +186,6 @@ pub(super) struct Agent {
     staging: Option<Staging>,
     server: Option<mcp::Server>,
     revisions: mcp::Revisions,
-    shifts: Vec<mcp::Shift>,
     rebanded: Vec<(crate::project::Host, usize, Rebanded)>,
     prompted: Vec<Prompted>,
     waits_on: Option<Prompt>,
@@ -197,7 +196,7 @@ pub(super) struct Agent {
 
 impl Agent {
     pub(super) fn new() -> Agent {
-        Agent { calls: None, arrived: std::collections::VecDeque::new(), browsing: Vec::new(), hearing: None, heard_before: Vec::new(), landing: Vec::new(), lands_at: None, rendering: None, flat: Vec::new(), unducked: None, bounce_soloed: None, staging: None, server: None, revisions: mcp::Revisions::default(), shifts: Vec::new(), rebanded: Vec::new(), prompted: Vec::new(), waits_on: None, pulse: Arc::default(), held: Arc::default(), status: mcp::Status::default() }
+        Agent { calls: None, arrived: std::collections::VecDeque::new(), browsing: Vec::new(), hearing: None, heard_before: Vec::new(), landing: Vec::new(), lands_at: None, rendering: None, flat: Vec::new(), unducked: None, bounce_soloed: None, staging: None, server: None, revisions: mcp::Revisions::default(), rebanded: Vec::new(), prompted: Vec::new(), waits_on: None, pulse: Arc::default(), held: Arc::default(), status: mcp::Status::default() }
     }
 
     fn base(&self) -> String {
@@ -845,70 +844,31 @@ impl App {
         fields.push("shownBeats", Json::from("two numbers: the song beats of openClip the piano roll shows; read only"));
     }
 
-    fn follow_tracks(&mut self, shifts: &[mcp::Shift], landed: &Project) {
-        for (done, shift) in shifts.iter().enumerate() {
-            let count = self.project.tracks.len();
-            match *shift {
-                mcp::Shift::Insert(at) if at <= count => {
-                    let mut track = landed_at(&shifts[done + 1..], at).and_then(|at| landed.tracks.get(at)).cloned().unwrap_or_else(Track::blank);
-                    track.renumber(|_| None);
-                    self.insert_track(at, track, false);
-                }
-                mcp::Shift::Remove(at) if at < count => {
-                    self.remove_track(at);
-                }
-                mcp::Shift::Move(from, to) if from.max(to) < count => self.move_track(from, to),
-                _ => return,
-            }
-        }
-    }
-
-    pub(super) fn follow_rows(&mut self, landed: &Project, origin: impl Fn(usize) -> Option<usize>) -> Vec<usize> {
+    pub(super) fn follow_rows(&mut self, landed: &Project, origins: &[Option<usize>], rebanded: &[(crate::project::Host, usize, Rebanded)]) -> Vec<usize> {
+        let rows = |owner: crate::project::Host, at: crate::project::Host| landings(self.project.rack(owner), landed.rack(at));
+        let generators = origins.iter().enumerate().map(|(at, from)| from.map_or_else(Generator::default, |from| {
+            let at = crate::project::Host::Track(at);
+            let rows = rows(crate::project::Host::Track(from), at);
+            followed(self.generator(from), &rows, |armed| armed_landed(landed, rebanded, &rows, at, armed))
+        })).collect();
+        let returns = std::array::from_fn(|send| {
+            let owner = if send < SEND_COUNT { crate::project::Host::Send(send) } else { crate::project::Host::Master };
+            self.armed_returns[send].clone().and_then(|armed| armed_landed(landed, rebanded, &rows(owner, owner), owner, armed))
+        });
         let shown = self.host();
-        let mut picked = self.picks();
-        let tracks = (0..landed.tracks.len()).filter_map(|at| origin(at).filter(|&from| from < self.project.tracks.len()).map(|from| (crate::project::Host::Track(from), crate::project::Host::Track(at))));
-        let returns = (0..SEND_COUNT).map(crate::project::Host::Send).chain(std::iter::once(crate::project::Host::Master)).map(|host| (host, host));
-        let pairs: Vec<(crate::project::Host, crate::project::Host)> = tracks.chain(returns).collect();
-        for (host, lands_at) in pairs {
-            let (old, new) = (self.project.rack(host), landed.rack(lands_at));
-            if old == new {
-                continue;
-            }
-            let landings = landings(old, new);
-            let lands = |row: usize| landings.get(row).copied().flatten();
-            let kept = |armed: &mut Option<automation::Armed>| {
-                armed.take_if(|armed| !armed.aim.remap(&lands));
-            };
-            if host == shown {
-                self.open = self.open.and_then(lands);
-                kept(&mut self.armed);
-                picked = picked.into_iter().filter_map(lands).collect();
+        let (open, armed, picked) = match session::host_landed(origins, shown) {
+            Some(at) => {
+                let rows = rows(shown, at);
+                let lands = |row: usize| rows.get(row).copied().flatten();
+                let mut picked: Vec<usize> = self.picks().into_iter().filter_map(lands).collect();
                 picked.sort_unstable();
                 picked.dedup();
+                (self.open.and_then(lands), self.armed.clone().and_then(|armed| armed_landed(landed, rebanded, &rows, at, armed)), picked)
             }
-            match host {
-                crate::project::Host::Track(track) => {
-                    if let Some(generator) = self.generators.get_mut(track) {
-                        *generator = followed(std::mem::take(generator), &landings);
-                    }
-                }
-                crate::project::Host::Send(send) => kept(&mut self.armed_returns[send]),
-                crate::project::Host::Master => kept(&mut self.armed_returns[SEND_COUNT]),
-            }
-        }
+            None => (self.open, self.armed.clone(), Vec::new()),
+        };
+        (self.generators, self.armed_returns, self.open, self.armed) = (generators, returns, open, armed);
         picked
-    }
-
-    fn follow_agent_bands(&mut self, landed: &Project, rebanded: &[(crate::project::Host, usize, Rebanded)]) {
-        let follow = |owner: crate::project::Host, armed: Option<automation::Armed>| armed.and_then(|armed| rebanded_aim(landed, rebanded, owner, armed));
-        self.armed = follow(self.host(), self.armed.take());
-        for (track, generator) in self.generators.iter_mut().enumerate() {
-            generator.armed = follow(crate::project::Host::Track(track), generator.armed.take());
-        }
-        for (send, armed) in self.armed_returns.iter_mut().enumerate() {
-            let owner = if send < SEND_COUNT { crate::project::Host::Send(send) } else { crate::project::Host::Master };
-            *armed = follow(owner, armed.take());
-        }
     }
 
     fn transport_moved(&self, document: &Json) -> bool {
@@ -927,12 +887,13 @@ fn rebanded_aim(landed: &Project, rebanded: &[(crate::project::Host, usize, Reba
     armed.aim.rebanded(entry, moved).map(|aim| automation::Armed { aim, ..armed })
 }
 
-pub(super) fn followed(mut generator: Generator, landings: &[Option<usize>]) -> Generator {
-    let lands = |row: usize| landings.get(row).copied().flatten();
-    generator.core = generator.core.and_then(|solo| lands(solo.row).map(|row| CoreSolo { row, ..solo }));
-    generator.open = generator.open.and_then(lands);
-    generator.armed.take_if(|armed| !armed.aim.remap(&lands));
-    generator
+pub(super) fn armed_landed(landed: &Project, rebanded: &[(crate::project::Host, usize, Rebanded)], rows: &[Option<usize>], owner: crate::project::Host, mut armed: automation::Armed) -> Option<automation::Armed> {
+    armed.aim.remap(&|row| rows.get(row).copied().flatten()).then(|| rebanded_aim(landed, rebanded, owner, armed))?
+}
+
+fn followed(generator: Generator, rows: &[Option<usize>], armed: impl FnOnce(automation::Armed) -> Option<automation::Armed>) -> Generator {
+    let lands = |row: usize| rows.get(row).copied().flatten();
+    Generator { core: generator.core.and_then(|solo| lands(solo.row).map(|row| CoreSolo { row, ..solo })), open: generator.open.and_then(lands), armed: generator.armed.and_then(armed) }
 }
 
 pub(super) fn landings(old: &[Row], new: &[Row]) -> Vec<Option<usize>> {
@@ -975,14 +936,6 @@ pub(super) fn landings(old: &[Row], new: &[Row]) -> Vec<Option<usize>> {
     }
     let twin = |was: usize| (0..old.len()).filter(|&twin| lands[twin].is_some() && old[twin] == old[was]).min_by_key(|&twin| twin.abs_diff(was)).and_then(|twin| lands[twin]);
     (0..old.len()).map(|was| lands[was].or_else(|| twin(was))).collect()
-}
-
-fn landed_at(shifts: &[mcp::Shift], track: usize) -> Option<usize> {
-    shifts.iter().try_fold(track, |at, shift| match *shift {
-        mcp::Shift::Insert(new) => Some(at + usize::from(at >= new)),
-        mcp::Shift::Remove(gone) => (at != gone).then(|| at - usize::from(at > gone)),
-        mcp::Shift::Move(from, to) => Some(moved_index(at, from, to)),
-    })
 }
 
 fn named(names: &[&str]) -> String {
@@ -1503,26 +1456,14 @@ impl Host for App {
         files::manual()
     }
 
-    fn follow(&mut self, shifts: &[mcp::Shift]) {
-        self.agent.shifts = shifts.to_vec();
-    }
-
     fn rebanded(&mut self, moved: &[(crate::project::Host, usize, Rebanded)]) {
         self.agent.rebanded = moved.to_vec();
     }
 
     fn adopt(&mut self, document: &Json) -> Result<(), String> {
-        let shifts = std::mem::take(&mut self.agent.shifts);
         let rebanded = std::mem::take(&mut self.agent.rebanded);
         let project = Project::from_json(document).ok_or_else(|| String::from("The document would not read as a project"))?;
-        self.follow_tracks(&shifts, &project);
-        let held = self.held_strip().filter(|(owner, _)| project.hosts_here(*owner)).and_then(|(owner, mut armed)| {
-            let landed = landings(self.project.rack(owner), project.rack(owner));
-            armed.aim.remap(&|row| landed.get(row).copied().flatten()).then(|| rebanded_aim(&project, &rebanded, owner, armed))?.map(|armed| (owner, armed))
-        });
-        let picked = self.follow_rows(&project, Some);
-        self.follow_agent_bands(&project, &rebanded);
-        self.settle_project(project, Some, held);
+        let picked = self.follow_project(project, &rebanded);
         self.pick_rows(picked);
         if self.transport_moved(document) {
             self.transport_from_json(document);

@@ -2,7 +2,7 @@ use super::*;
 use super::edit::Clipboard;
 use super::generator::Generator;
 use super::region::Covered;
-use super::serve::{followed, landings};
+use super::serve::{armed_landed, landings};
 use super::settings::Settings;
 use super::sorry::Sorry;
 
@@ -13,6 +13,17 @@ pub(super) fn pick_key(json: &Json) -> Option<(usize, i32)> {
 
 fn origins(old: &Project, new: &Project) -> Vec<Option<usize>> {
     new.tracks.iter().map(|track| old.track_by_id(&track.id)).collect()
+}
+
+fn landed(origins: &[Option<usize>], track: usize) -> Option<usize> {
+    origins.iter().position(|&from| from == Some(track))
+}
+
+pub(super) fn host_landed(origins: &[Option<usize>], host: Host) -> Option<Host> {
+    match host {
+        Host::Track(track) => landed(origins, track).map(Host::Track),
+        Host::Send(_) | Host::Master => Some(host),
+    }
 }
 
 impl App {
@@ -292,38 +303,41 @@ impl App {
         if step.marks.range != self.ruler.range() {
             self.set_marks(step.marks);
         }
-        let origins = self.carry_clipboard(&step.project);
-        let landed = |track: usize| origins.iter().position(|&from| from == Some(track));
-        let (old, new) = (&self.project.tracks, &step.project.tracks);
-        let generators = origins.iter().enumerate().map(|(at, from)| from.map(|from| followed(self.generator(from), &landings(&old[from].rack, &new[at].rack))).unwrap_or_default()).collect();
-        let lost = self.monitored.is_none() && landed(self.selection.track).is_none();
-        self.follow_rows(&step.project, |at| origins[at].filter(|&from| landed(from) == Some(at)));
-        let held = self.held_strip().map(|(host, armed)| match host {
-            Host::Track(track) => (landed(track).map_or(host, Host::Track), armed),
-            Host::Send(_) | Host::Master => (host, armed),
+        self.follow_project(step.project, &[]);
+    }
+
+    pub(super) fn follow_project(&mut self, project: Project, rebanded: &[(Host, usize, Rebanded)]) -> Vec<usize> {
+        let held = self.held_strip();
+        let origins = self.carry_tracks(&project);
+        let track = landed(&origins, self.selection.track);
+        let lost = self.monitored.is_none() && track.is_none();
+        let held = held.and_then(|(owner, armed)| {
+            let at = host_landed(&origins, owner)?;
+            armed_landed(&project, rebanded, &landings(self.project.rack(owner), project.rack(at)), at, armed).map(|armed| (at, armed))
         });
-        self.settle_project(step.project, landed, held);
-        self.generators = generators;
+        let picked = self.follow_rows(&project, &origins, rebanded);
+        self.settle_project(project, track, held);
         if lost {
             self.armed = self.generator(self.selection.track).armed;
             self.arrive();
             self.settle_armed();
         }
+        picked
     }
 
-    fn carry_clipboard(&mut self, project: &Project) -> Vec<Option<usize>> {
+    fn carry_tracks(&mut self, project: &Project) -> Vec<Option<usize>> {
         let (song, origins) = (self.disk.song, origins(&self.project, project));
         for (index, track) in self.project.tracks.iter().enumerate().filter(|(index, _)| !origins.contains(&Some(*index))) {
             self.clipboard.lose(song, index, &track.id);
         }
-        self.clipboard.renumber(song, |track| origins.iter().position(|&from| from == Some(track)));
+        self.renumber(|track| landed(&origins, track));
         self.clipboard.find(song, |gone| project.track_by_id(gone).filter(|&at| origins[at].is_none()));
         origins
     }
 
     pub(super) fn turn_to(&mut self, song: u64, project: Project, path: Option<String>, marks: Marks) {
         if song == self.disk.song {
-            self.carry_clipboard(&project);
+            self.carry_tracks(&project);
         }
         self.change_song(song);
         self.replace_project(project, path);
@@ -332,16 +346,10 @@ impl App {
         self.recover_missing();
     }
 
-    pub(super) fn settle_project(&mut self, project: Project, landed: impl Fn(usize) -> Option<usize>, held: Option<(Host, automation::Armed)>) {
-        if project.tracks.len() != self.project.tracks.len() {
-            self.generators.clear();
-            self.close_track_menu();
-            self.rename = None;
-        }
+    fn settle_project(&mut self, project: Project, track: Option<usize>, held: Option<(Host, automation::Armed)>) {
         let (kind, page, band) = (self.shown_kind(), self.face.page(), self.picture.band);
         self.project = project;
-        self.selection.track = landed(self.selection.track).unwrap_or(self.selection.track);
-        self.selection.renumber(&landed);
+        self.selection.track = track.unwrap_or(self.selection.track);
         self.selection.settle(self.project.tracks.len());
         self.drop_lost_picks();
         self.settle_armed();
@@ -350,10 +358,7 @@ impl App {
             self.face.turn(page);
             self.picture.band = band;
         }
-        self.lfo_strip = held.and_then(|held| self.automations().into_iter().position(|lane| lane == held));
-        if self.lfo_strip.is_none() {
-            self.lfo_face.close();
-        }
+        self.regain_strip(held);
         self.settle_take();
     }
 

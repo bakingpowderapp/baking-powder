@@ -247,13 +247,11 @@ pub(super) fn remove_at<T>(list: &mut Vec<T>, at: usize) {
 }
 
 pub(super) fn move_at<T: Default>(list: &mut Vec<T>, from: usize, to: usize) {
-    if from < list.len() {
-        let entry = list.remove(from);
-        if list.len() < to {
-            list.resize_with(to, T::default);
-        }
-        list.insert(to, entry);
+    let entry = if from < list.len() { list.remove(from) } else { T::default() };
+    if list.len() < to {
+        list.resize_with(to, T::default);
     }
+    list.insert(to, entry);
 }
 
 impl App {

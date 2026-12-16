@@ -404,7 +404,7 @@ pub(super) fn reheaded(given: &Json, document: &Json, steps: &[String]) -> Resul
 }
 
 fn plain(steps: &[String], sent: Json, kept: Vec<String>) -> Edit {
-    Edit { steps: steps.to_vec(), sent, did: None, arranged: false, said: None, shifts: Vec::new(), kept, banded: Vec::new() }
+    Edit { steps: steps.to_vec(), sent, did: None, arranged: false, reread: false, said: None, shifts: Vec::new(), kept, banded: Vec::new() }
 }
 
 pub(super) fn unbanded(document: &Json, steps: &[String]) -> Result<Option<Vec<Edit>>, String> {

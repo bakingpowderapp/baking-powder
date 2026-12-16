@@ -527,7 +527,7 @@ pub(super) fn rack_of<'a>(project: &Project, steps: &'a [String]) -> Option<(Hos
 
 pub(super) fn owned(project: &Project, owner: &[String], did: String, said: Option<Json>) -> Result<Vec<Edit>, String> {
     let sent = path::locate(&project.to_json(), owner).cloned().ok_or("The project came back without the rack's owner")?;
-    Ok(vec![Edit { steps: owner.to_vec(), sent, did: Some(Did::plain(did)), arranged: true, said, shifts: Vec::new(), kept: Vec::new(), banded: Vec::new() }])
+    Ok(vec![Edit { steps: owner.to_vec(), sent, did: Some(Did::plain(did)), arranged: true, reread: true, said, shifts: Vec::new(), kept: Vec::new(), banded: Vec::new() }])
 }
 
 fn unracked(document: &Json, steps: &[String]) -> Result<Option<Vec<Edit>>, String> {
@@ -739,7 +739,7 @@ pub(super) fn racked(row: &Json, chain: Vec<Row>, kept: Vec<String>, document: &
     let rows: Vec<Row> = match file {
         Some(file) => match preset(file).as_ref().and_then(|fetched| fetched.get("document")).and_then(Preset::from_json) {
             Some(Preset::Row(head, chain, _)) => std::iter::once(head).chain(chain).collect(),
-            _ => return Ok(vec![Edit { steps: row_at.to_vec(), sent: row.clone(), did: None, arranged: false, said: None, shifts: Vec::new(), kept: Vec::new(), banded: Vec::new() }]),
+            _ => return Ok(vec![Edit { steps: row_at.to_vec(), sent: row.clone(), did: None, arranged: false, reread: false, said: None, shifts: Vec::new(), kept: Vec::new(), banded: Vec::new() }]),
         },
         None => Row::from_json(row).map(|head| std::iter::once(head).chain(chain).collect()).unwrap_or_default(),
     };
@@ -802,7 +802,7 @@ pub(super) fn racked(row: &Json, chain: Vec<Row>, kept: Vec<String>, document: &
     let said = listed([bands::moved_by(&map, &[], " below"), renumbered], "nothing else moved");
     let typed = Json::Object(vec![(String::from("rack"), Json::Array((0..=own.start).map(|slot| if slot == own.start { raw.clone() } else { Json::Null }).collect()))]);
     let did = format!("Inserted {what} at {}: {said}", bands::spot(after, &list, landed.start));
-    let edits = vec![Edit { steps: owner.to_vec(), sent, did: Some(Did::plain(did)), arranged: true, said: Some(typed), shifts: Vec::new(), kept, banded: Vec::new() }];
+    let edits = vec![Edit { steps: owner.to_vec(), sent, did: Some(Did::plain(did)), arranged: true, reread: true, said: Some(typed), shifts: Vec::new(), kept, banded: Vec::new() }];
     Ok(renumbering(edits, list_steps, numbered.shifts(&map, after.len())))
 }
 
@@ -1383,7 +1383,7 @@ fn quantized(given: &Json, document: &Json, project: &mut Project, steps: &[Stri
 
 fn noted(project: &Project, index: usize, did: String) -> Result<Vec<Edit>, String> {
     let sent = project.to_json().get("tracks").and_then(Json::as_array).and_then(|tracks| tracks.get(index)).cloned().ok_or_else(|| format!("The project came back without tracks/{index}"))?;
-    Ok(vec![Edit { steps: vec![String::from("tracks"), index.to_string()], sent, did: Some(Did::plain(did)), arranged: false, said: None, shifts: Vec::new(), kept: Vec::new(), banded: Vec::new() }])
+    Ok(vec![Edit { steps: vec![String::from("tracks"), index.to_string()], sent, did: Some(Did::plain(did)), arranged: false, reread: true, said: None, shifts: Vec::new(), kept: Vec::new(), banded: Vec::new() }])
 }
 
 pub(super) fn flattened(app: &dyn tools::Host, document: &Json, steps: &[String]) -> Result<Vec<Edit>, String> {
@@ -1707,7 +1707,7 @@ fn edits(project: &Project, document: &Json, scope: Scope, before: Marks, after:
 }
 
 fn edit(steps: &[&str], sent: Json, did: &Did) -> Edit {
-    Edit { steps: steps.iter().map(|step| String::from(*step)).collect(), sent, did: Some(did.clone()), arranged: true, said: None, shifts: Vec::new(), kept: Vec::new(), banded: Vec::new() }
+    Edit { steps: steps.iter().map(|step| String::from(*step)).collect(), sent, did: Some(did.clone()), arranged: true, reread: true, said: None, shifts: Vec::new(), kept: Vec::new(), banded: Vec::new() }
 }
 
 pub(crate) fn counted(count: usize, noun: &str) -> String {

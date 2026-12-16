@@ -1,5 +1,6 @@
 use sdk::schema::{Fields, MAX_TIMES, bounded, choice, either, flag, index, items, name, number, one_of, params};
 use sdk::division::Division;
+use sdk::id::RowId;
 use crate::{Kind, Params};
 use sdk::json::{Json, tidy};
 use sdk::param::{BIPOLAR, LIMITER_RELEASE_MS, Param, Scale, UNIT, bank, field, flat, floored, int, linear, log, release_ms, skewed, table};
@@ -237,11 +238,12 @@ pub struct Slot {
     pub bypass: bool,
     pub times: usize,
     pub params: Params,
+    pub id: RowId,
 }
 
 impl Slot {
     pub fn new(kind: Kind) -> Slot {
-        Slot { wet: 1.0, bypass: false, times: 1, params: Params::default_for(kind) }
+        Slot { wet: 1.0, bypass: false, times: 1, params: Params::default_for(kind), id: RowId::NONE }
     }
 
     pub fn kind(&self) -> Kind {
@@ -346,7 +348,7 @@ impl Slot {
     pub fn from_json(json: &Json) -> Option<Slot> {
         let kind = Kind::from_name(json.get("kind")?.as_str()?)?;
         let times = number(Some(json), "times", 1.0).round().clamp(1.0, MAX_TIMES as f64) as usize;
-        let mut slot = Slot { wet: number(Some(json), "wet", 1.0).clamp(0.0, 1.0), bypass: flag(Some(json), "bypass", false), times, params: Params::from_json(kind, Some(json)) };
+        let mut slot = Slot { wet: number(Some(json), "wet", 1.0).clamp(0.0, 1.0), bypass: flag(Some(json), "bypass", false), times, params: Params::from_json(kind, Some(json)), id: RowId::NONE };
         if let Some(signal) = slot.params.signal_mut() {
             *signal = Signal::from_json(json);
         }

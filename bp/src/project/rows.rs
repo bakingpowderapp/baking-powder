@@ -3,6 +3,7 @@ use crate::arp::{Arp, MidiRow, Ties};
 use coresynth::Params;
 use fx::Slot;
 use sdk::face::Blank;
+use sdk::id::RowId;
 use sdk::json::Json;
 use sdk::param::Knob;
 use sdk::spectrum::Target;
@@ -41,10 +42,11 @@ pub struct Layer {
     pub patch: Params,
     pub seed: u64,
     pub times: usize,
+    pub id: RowId,
 }
 
 impl Layer {
-    pub const DEFAULT: Layer = Layer { level: 1.0, patch: Params::DEFAULT, seed: 0, times: 1 };
+    pub const DEFAULT: Layer = Layer { level: 1.0, patch: Params::DEFAULT, seed: 0, times: 1, id: RowId::NONE };
 }
 
 pub const BUSES: usize = 2;
@@ -54,11 +56,12 @@ pub struct Bus {
     pub levels: [f64; BUSES],
     pub master: usize,
     pub face: Blank,
+    pub id: RowId,
 }
 
 impl Bus {
     pub const KIND: &'static str = "bus";
-    pub const DEFAULT: Bus = Bus { levels: [1.0; BUSES], master: 0, face: Blank };
+    pub const DEFAULT: Bus = Bus { levels: [1.0; BUSES], master: 0, face: Blank, id: RowId::NONE };
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -75,6 +78,29 @@ impl Row {
             Row::Core(layer) => Row::Core(Layer { seed: 0, ..layer }),
             row => row,
         }
+    }
+
+    pub fn id(&self) -> RowId {
+        match self {
+            Row::Midi(midi) => midi.id,
+            Row::Core(layer) => layer.id,
+            Row::Effect(slot) => slot.id,
+            Row::Bus(bus) => bus.id,
+        }
+    }
+
+    pub fn set_id(&mut self, id: RowId) {
+        match self {
+            Row::Midi(midi) => midi.id = id,
+            Row::Core(layer) => layer.id = id,
+            Row::Effect(slot) => slot.id = id,
+            Row::Bus(bus) => bus.id = id,
+        }
+    }
+
+    pub fn unnamed(mut self) -> Row {
+        self.set_id(RowId::NONE);
+        self
     }
 
     pub fn renumbered(mut self, map: impl Fn(usize) -> Option<usize>) -> Row {

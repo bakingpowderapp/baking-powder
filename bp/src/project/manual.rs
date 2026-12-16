@@ -77,8 +77,11 @@ fn rack(about: &str) -> Json {
     Json::Array(rows)
 }
 
+const ROW_ID: &str = "the row's own id, four lowercase letters and digits, a letter first, as k3vz, one no other row in the song holds; it moves with the row, and a row written without one takes a fresh one";
+
 fn bus_row() -> Json {
     let mut fields = Fields::new();
+    fields.push("id", Json::from(ROW_ID));
     fields.push("kind", Json::from(Bus::KIND));
     fields.push("levels", Json::from(format!("{BUSES} numbers 0 to 1, default 1: the level of bus 1, the rows above this one, and of bus 2, the rows below; each bus runs its own Cores and effects and the two are summed; one bus row a MIDI track's rack at most")));
     fields.into_json()
@@ -86,12 +89,14 @@ fn bus_row() -> Json {
 
 fn midi_row() -> Json {
     let mut fields = Fields::new();
+    fields.push("id", Json::from(ROW_ID));
     MidiRow::manual(&mut fields);
     fields.into_json()
 }
 
 fn core_row() -> Json {
     let mut fields = Fields::new();
+    fields.push("id", Json::from(ROW_ID));
     fields.push("kind", Json::from("core"));
     Layer::document(&Layer::DEFAULT, &mut fields);
     fields.push("seed", Json::from("whole number 1 or more: the run of random draws its drift and scatter take, moving with the Core; left out, one no Core holds; one another Core held before the write stays with that Core, else with the first in the song"));
@@ -101,6 +106,7 @@ fn core_row() -> Json {
 
 fn effect_row(kind: Kind) -> Json {
     let mut fields = Fields::new();
+    fields.push("id", Json::from(ROW_ID));
     Slot::manual(kind, &mut fields);
     if kind.takes_signal() {
         let source = if kind == Kind::Gate { "sidechain source track, not the gate's own, which opens the gate instead of its own input, muted or not" } else { "sidechain source track, muted or not" };

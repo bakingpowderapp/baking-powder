@@ -1,6 +1,5 @@
 use crate::arp::MidiRow;
 use crate::theory::{self, Root, ScaleName};
-use std::hash::BuildHasher;
 
 mod automation;
 mod chains;
@@ -32,6 +31,7 @@ pub const VELOCITY: u8 = 127;
 pub const DEFAULT_BPM: f64 = 120.0;
 pub use fx::Rebanded;
 pub use sdk::division::{LEAST_BPM, MOST_BPM};
+pub use sdk::id::{LENGTH as ID_LENGTH, RowId};
 pub const TRACKS: usize = 64;
 pub const SEND_COUNT: usize = 16;
 pub const RACK_ROWS: usize = 40;
@@ -45,9 +45,6 @@ pub const SEND_NAMES: [&str; SEND_COUNT] = ["A", "B", "C", "D", "E", "F", "G", "
 pub const UNITY_POSITION: f32 = 0.75;
 pub const TOP_DB: f32 = 6.0;
 pub const DELAY_MS: f32 = 100.0;
-pub const ID_LENGTH: usize = 4;
-const ID_LETTERS: &[u8] = b"abcdefghijklmnopqrstuvwxyz";
-const ID_SIGNS: &[u8] = b"abcdefghijklmnopqrstuvwxyz0123456789";
 
 pub fn gain_to_position(gain: f32) -> f32 {
     if gain >= 1.0 {
@@ -74,21 +71,11 @@ pub fn ticks(beats: f64) -> i32 {
 }
 
 pub fn is_track_id(id: &str) -> bool {
-    id.len() == ID_LENGTH && id.bytes().next().is_some_and(|first| first.is_ascii_lowercase()) && id.bytes().all(|sign| sign.is_ascii_lowercase() || sign.is_ascii_digit())
-}
-
-fn drawn_id() -> String {
-    let mut bits = std::collections::hash_map::RandomState::new().hash_one(0u8);
-    let mut id = String::with_capacity(ID_LENGTH);
-    for signs in std::iter::once(ID_LETTERS).chain(std::iter::repeat_n(ID_SIGNS, ID_LENGTH - 1)) {
-        id.push(char::from(signs[(bits % signs.len() as u64) as usize]));
-        bits /= signs.len() as u64;
-    }
-    id
+    sdk::id::valid(id)
 }
 
 pub fn fresh_id(taken: impl Fn(&str) -> bool) -> String {
-    std::iter::repeat_with(drawn_id).find(|id| !taken(id)).unwrap_or_default()
+    sdk::id::fresh(taken)
 }
 
 pub fn fresh_seed(place: Option<u64>, taken: impl Fn(u64) -> bool) -> u64 {
@@ -200,9 +187,8 @@ impl Project {
         let Some(Row::Effect(fx::Slot { params: fx::Params::Sidechain(like), .. })) = self.rack(host).get(row).copied() else {
             return None;
         };
-        let hosts: Vec<Host> = (0..self.tracks.len()).map(Host::Track).chain((0..SEND_COUNT).map(Host::Send)).chain(std::iter::once(Host::Master)).collect();
         let mut matched = Vec::new();
-        for owner in hosts {
+        for owner in self.hosts() {
             for (index, entry) in self.rack_mut(owner).iter_mut().enumerate() {
                 if let Row::Effect(fx::Slot { params: fx::Params::Sidechain(held), .. }) = entry
                     && held.signal.source == like.signal.source
@@ -291,6 +277,7 @@ impl Project {
         let mut project = Project::blank();
         project.add_midi_track(0);
         project.add_midi_track(1);
+        project.identify();
         project.seed();
         project
     }
@@ -374,8 +361,23 @@ impl Project {
         self.tracks.iter().position(|track| track.id == id).filter(|_| is_track_id(id))
     }
 
+    pub fn row_by_id(&self, id: RowId) -> Option<(Host, usize)> {
+        if id.is_none() {
+            return None;
+        }
+        self.hosts().find_map(|host| self.rack(host).iter().position(|row| row.id().same(id)).map(|row| (host, row)))
+    }
+
+    fn id_taken(&self, id: &str) -> bool {
+        self.track_by_id(id).is_some() || RowId::parse(id).is_some_and(|id| self.row_by_id(id).is_some())
+    }
+
     fn unused_id(&self) -> String {
-        fresh_id(|id| self.track_by_id(id).is_some())
+        fresh_id(|id| self.id_taken(id))
+    }
+
+    pub fn unused_row_id(&self) -> RowId {
+        RowId::fresh(|id| self.id_taken(id.as_str()))
     }
 
     pub fn identify(&mut self) {
@@ -383,6 +385,19 @@ impl Project {
             let id = &self.tracks[index].id;
             if !is_track_id(id) || self.tracks[..index].iter().any(|earlier| earlier.id == *id) {
                 self.tracks[index].id = self.unused_id();
+            }
+        }
+        let mut named: Vec<RowId> = Vec::new();
+        for host in self.hosts() {
+            for row in 0..self.rack(host).len() {
+                let id = self.rack(host)[row].id();
+                if id.is_none() || named.iter().any(|earlier| earlier.same(id)) {
+                    let fresh = self.unused_row_id();
+                    self.rack_mut(host)[row].set_id(fresh);
+                    named.push(fresh);
+                } else {
+                    named.push(id);
+                }
             }
         }
     }

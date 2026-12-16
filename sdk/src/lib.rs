@@ -4,6 +4,7 @@ pub mod dsp;
 pub mod face;
 pub mod font;
 pub mod hash;
+pub mod id;
 pub mod json;
 pub mod keyboard;
 pub mod notes;

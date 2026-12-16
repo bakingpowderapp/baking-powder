@@ -53,23 +53,33 @@ impl Bus {
     }
 }
 
+const ROW_ID: &str = "id";
+
 impl Row {
     pub fn to_json(&self) -> Json {
-        match self {
+        let mut json = match self {
             Row::Midi(midi) => midi.to_json(),
             Row::Core(layer) => layer.to_json(),
             Row::Effect(slot) => slot.to_json(),
             Row::Bus(bus) => bus.to_json(),
+        };
+        if let Json::Object(fields) = &mut json
+            && !self.id().is_none()
+        {
+            fields.insert(0, (String::from(ROW_ID), Json::String(String::from(self.id().as_str()))));
         }
+        json
     }
 
     pub fn from_json(json: &Json) -> Option<Row> {
-        match json.get("kind")?.as_str()? {
-            MidiRow::KIND => Some(Row::Midi(MidiRow::from_json(json))),
-            "core" => Some(Row::Core(Layer::from_json(json))),
-            Bus::KIND => Some(Row::Bus(Bus::from_json(json))),
-            _ => Slot::from_json(json).map(Row::Effect),
-        }
+        let mut row = match json.get("kind")?.as_str()? {
+            MidiRow::KIND => Row::Midi(MidiRow::from_json(json)),
+            "core" => Row::Core(Layer::from_json(json)),
+            Bus::KIND => Row::Bus(Bus::from_json(json)),
+            _ => Row::Effect(Slot::from_json(json)?),
+        };
+        row.set_id(json.get(ROW_ID).and_then(Json::as_str).and_then(RowId::parse).unwrap_or(RowId::NONE));
+        Some(row)
     }
 }
 
@@ -208,11 +218,11 @@ impl Preset {
         match self {
             Preset::Row(row, chain, lfos) => {
                 let rows: Vec<Row> = std::iter::once(row).chain(chain).copied().collect();
-                let mut json = row.renumbered(|_| None).to_json();
+                let mut json = row.renumbered(|_| None).unnamed().to_json();
                 let spelled: Vec<Json> = lfos.iter().filter_map(|lfo| lfo_to_json(lfo, &|at| rows.get(at).copied())).collect();
                 if let Json::Object(fields) = &mut json {
                     if !chain.is_empty() {
-                        fields.push((String::from(CHAIN), rows_to_json(&chain.iter().map(|row| row.renumbered(|_| None)).collect::<Vec<Row>>())));
+                        fields.push((String::from(CHAIN), rows_to_json(&chain.iter().map(|row| row.renumbered(|_| None).unnamed()).collect::<Vec<Row>>())));
                     }
                     if !spelled.is_empty() {
                         fields.push((String::from("lfos"), Json::Array(spelled)));
@@ -223,7 +233,7 @@ impl Preset {
             Preset::Rack(sound) => {
                 let mut fields = Fields::new();
                 fields.push("kind", Json::String(String::from("rack")));
-                fields.push("rack", rows_to_json(&sound.rack.iter().map(|row| row.renumbered(|_| None)).collect::<Vec<Row>>()));
+                fields.push("rack", rows_to_json(&sound.rack.iter().map(|row| row.renumbered(|_| None).unnamed()).collect::<Vec<Row>>()));
                 let rows = |at: usize| sound.rack.get(at).copied();
                 fields.list("lfos", sound.lfos.iter().filter_map(|lfo| lfo_to_json(lfo, &rows)).collect());
                 fields.into_json()
@@ -241,14 +251,14 @@ impl Preset {
         match json.get("kind")?.as_str()? {
             "rack" => {
                 let (rack, landed) = rows_from_json(json.get("rack"));
-                let rack: Vec<Row> = rack.into_iter().map(Row::unseeded).collect();
+                let rack: Vec<Row> = rack.into_iter().map(Row::unseeded).map(Row::unnamed).collect();
                 let lfos = rowed_lfos(json.get("lfos"), &|at| landing(&landed, &rack, at));
                 Some(Preset::Rack(Sound { rack, lfos }))
             }
             "chords" => Some(Preset::Chords(columns_from_json(json.get("palette")))),
             _ => Row::from_json(json).map(Row::unseeded).map(|row| {
                 let (chain, landed) = if row.parallel().is_some() { rows_from_json(json.get(CHAIN)) } else { (Vec::new(), Vec::new()) };
-                let mut rows: Vec<Row> = std::iter::once(row).chain(chain).collect();
+                let mut rows: Vec<Row> = std::iter::once(row).chain(chain).map(Row::unnamed).collect();
                 settle_chains(&mut rows);
                 rows.truncate(group(&rows, 0).end);
                 let at = |at: usize| match at.checked_sub(1) {

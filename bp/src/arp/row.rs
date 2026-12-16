@@ -1,5 +1,6 @@
 use super::{Arp, RATE_LABELS, RATES, Snap, Style, TOP_VELOCITY, Ties, order};
 use sdk::draw::{DrawList, Rect, Tone};
+use sdk::id::RowId;
 use sdk::face::{self, Act, Cell, Face, Faced, Format::*, ICON_NOTES, ICON_PITCH, ICON_STEPS, Kind::*, READOUT_ROWS, View, button, choose, desc, field, flag, held, icon, inert, pick, refuses, switch, tempo, title, toggle, value, wide};
 use sdk::json::Json;
 use sdk::keyboard::Key;
@@ -18,6 +19,7 @@ params!(MidiRow (fields, read, document) {
     flag force_key = false, "forceKey" => "moves each note the row sends on to the nearest note of the song's root and scale, after the arp; a note in the key passes unchanged";
     choice ties: Ties = Ties::Up, "ties" => "under forceKey, where a note goes when the key notes above and below are equally near, as every note outside a seven-note scale is: up, down, alternate, which takes turns from up at each such note and starts over whenever playback starts or loops, or smart, which keeps the note's interval above the lowest held key as the key spells it, or above the song's root for that key itself";
     own arp: Arp = Arp::DEFAULT, "arp", |p, d, key, f| f.nested(key, |fields| p.arp.fields(&d.arp, fields)), |json, d, key| Arp::read(json.and_then(|json| json.get(key)), d.arp), |d, key, _, f| f.whole(key, |fields| Arp::document(&d.arp, fields));
+    state id: RowId = RowId::NONE;
 });
 
 impl MidiRow {

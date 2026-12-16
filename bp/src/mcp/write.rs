@@ -496,7 +496,7 @@ fn applied(host: &mut dyn Host, args: &Json) -> Result<String, String> {
     let mut numbering = Numbering::default();
     let mut bounces = tools::Bounces { render: !preview, waves: Vec::new(), named: Vec::new() };
     let mut given = Vec::new();
-    let mut occupants: Vec<String> = Vec::new();
+    let (mut occupants, mut unnamed): (Vec<String>, Vec<String>) = (Vec::new(), Vec::new());
     let mut done: Vec<Did> = Vec::new();
     let mut open = notes::Open::of(&current);
     let mut seeds = Seeds::of(&current);
@@ -504,8 +504,10 @@ fn applied(host: &mut dyn Host, args: &Json) -> Result<String, String> {
         let mut at = path::steps(text_arg(asked, "path").unwrap_or(""));
         let pinned = path::pinned(&mut at, &next)?;
         path::ended(&mut at, &next);
-        if let Some((_, _, moved)) = stale.as_ref().filter(|_| !pinned) {
-            occupants.extend(moved.occupant(&at, &next, &current));
+        if let Some((_, _, moved)) = &stale {
+            occupants.extend(moved.occupant(&at, &next, &current).filter(|_| !pinned));
+            occupants.extend(indexed(asked, &at).into_iter().filter_map(|track| moved.pointed(track, &next, &current)));
+            unnamed.extend(folded_sources(asked, &at).iter().filter_map(|steps| listed_track(steps)).filter_map(|track| moved.pointed(track, &next, &current)));
         }
         numbering.check(asked, &at, pinned, &next);
         ids_given(asked, &at, &mut given)?;
@@ -623,8 +625,14 @@ fn applied(host: &mut dyn Host, args: &Json) -> Result<String, String> {
                     }
                 }
             }
-            let named = if occupants.is_empty() { "" } else { ", or name a track by its id to write it wherever it sits" };
-            let touched: Vec<String> = occupants.into_iter().chain(moved.changes.iter().filter(|change| reached.iter().any(|at| change.reaches(at))).map(|change| path::joined(&change.at))).collect();
+            let changed: Vec<String> = moved.changes.iter().filter(|change| reached.iter().any(|at| change.reaches(at))).map(|change| path::joined(&change.at)).collect();
+            let named = if occupants.is_empty() || !unnamed.is_empty() || !changed.is_empty() { "" } else { ", or name a track by its id to write it wherever it sits" };
+            let mut touched: Vec<String> = Vec::new();
+            for at in occupants.into_iter().chain(unnamed).chain(changed) {
+                if !touched.contains(&at) {
+                    touched.push(at);
+                }
+            }
             if !touched.is_empty() {
                 return Err(format!("Nothing written: the song changed since revision {revision} at {}; read with since {revision}{named}", touched.join(", ")));
             }
@@ -1673,6 +1681,57 @@ fn pinned_edit(asked: &Json, at: &[String], document: &Json) -> Result<Json, Str
         }
     }
     Ok(pinned)
+}
+
+fn values_of(asked: &Json) -> impl Iterator<Item = &Json> {
+    asked.get(VALUE).into_iter().chain(asked.get("insert").filter(|insert| matches!(insert, Json::Object(_))))
+}
+
+fn folded_sources(asked: &Json, at: &[String]) -> Vec<Vec<String>> {
+    let mut out = Vec::new();
+    values_of(asked).for_each(|value| path::folded_sources(value, at.last().map(String::as_str), &mut out));
+    out
+}
+
+fn indexed(asked: &Json, at: &[String]) -> Vec<usize> {
+    let mut out = Vec::new();
+    if !(at.is_empty() || at == ["tracks"]) {
+        values_of(asked).for_each(|value| referenced(value, at.last().is_some_and(|key| TRACK_KEYS.contains(&key.as_str())), &mut out));
+    }
+    let clips = asked.get("join").and_then(Json::as_array).into_iter().flatten().filter_map(Json::as_str);
+    out.extend(clips.filter_map(|clip| listed_track(&path::steps(clip.trim()))));
+    match (asked.get("move"), at) {
+        (Some(Json::String(band)), [.., rack, _]) if rack == RACK => out.extend(listed_track(&path::steps(band.trim()))),
+        (Some(to), [tracks, _]) if tracks == "tracks" => out.extend(track_at(to)),
+        _ => {}
+    }
+    out
+}
+
+fn referenced(json: &Json, track: bool, out: &mut Vec<usize>) {
+    match json {
+        Json::Object(fields) => fields.iter().for_each(|(key, value)| referenced(value, TRACK_KEYS.contains(&key.as_str()), out)),
+        Json::Array(items) => items.iter().for_each(|item| referenced(item, false, out)),
+        other if track => out.extend(track_at(other)),
+        _ => {}
+    }
+}
+
+fn track_at(value: &Json) -> Option<usize> {
+    match value {
+        Json::String(at) => match path::steps(at.trim()).as_slice() {
+            [tracks, track] if tracks == "tracks" => track.parse().ok(),
+            _ => None,
+        },
+        other => other.as_index(TRACKS),
+    }
+}
+
+fn listed_track(steps: &[String]) -> Option<usize> {
+    match steps {
+        [tracks, track, ..] if tracks == "tracks" => track.parse().ok(),
+        _ => None,
+    }
 }
 
 fn sourced(json: &mut Json, scope: &Json, track: bool) -> Result<(), String> {

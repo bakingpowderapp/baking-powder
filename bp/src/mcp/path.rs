@@ -562,13 +562,42 @@ impl Compared {
     }
 
     pub(super) fn occupant(&self, at: &[String], next: &Json, current: &Json) -> Option<String> {
-        let [list, _, ..] = at else {
+        let [list, track, ..] = at else {
             return None;
         };
-        let id = locate(next, &at[..2]).filter(|_| list == TRACK_LIST).and_then(track_id)?;
+        let (track, place) = self.held_then(track.parse().ok().filter(|_| list == TRACK_LIST)?, next, current)?;
+        Some(moved_here(track, place.filter(|place| *place != track)?))
+    }
+
+    pub(super) fn pointed(&self, track: usize, next: &Json, current: &Json) -> Option<String> {
+        match self.held_then(track, next, current)? {
+            (track, None) => Some(format!("{TRACK_LIST}/{track}")),
+            (track, Some(place)) if place != track => Some(moved_here(track, place)),
+            _ => None,
+        }
+    }
+
+    fn held_then(&self, track: usize, next: &Json, current: &Json) -> Option<(usize, Option<usize>)> {
+        let id = tracks_of(next).get(track).and_then(track_id)?;
         let track = track_index(current, id).ok()?;
-        let place = self.moved_from(track)?;
-        Some(format!("{TRACK_LIST}/{track} (the track at {TRACK_LIST}/{place} then)"))
+        Some((track, self.places.get(track).copied().flatten()))
+    }
+}
+
+fn moved_here(track: usize, place: usize) -> String {
+    format!("{TRACK_LIST}/{track} (the track at {TRACK_LIST}/{place} then)")
+}
+
+pub(super) fn folded_sources(json: &Json, key: Option<&str>, out: &mut Vec<Vec<String>>) {
+    match json {
+        Json::String(line) if line.starts_with(FOLDED) && key.is_some_and(|key| FOLDS.contains(&key)) => {
+            if let (at, None) = folded_path(line) {
+                out.push(steps(at));
+            }
+        }
+        Json::Object(fields) => fields.iter().for_each(|(key, value)| folded_sources(value, Some(key), out)),
+        Json::Array(items) => items.iter().for_each(|item| folded_sources(item, None, out)),
+        _ => {}
     }
 }
 

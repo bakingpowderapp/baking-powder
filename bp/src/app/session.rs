@@ -322,6 +322,7 @@ impl App {
             armed_landed(&project, rebanded, &landings(self.project.rack(owner), project.rack(at)), at, armed).map(|armed| (at, armed))
         });
         let picked = self.follow_rows(&project, &origins, rebanded);
+        self.follow_grips(&project, &origins, rebanded);
         self.settle_project(project, track, held, shown);
         if lost {
             self.armed = self.generator(self.selection.track).armed;

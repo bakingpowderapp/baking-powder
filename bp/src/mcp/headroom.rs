@@ -1,7 +1,7 @@
 use super::tools::{Host, beats_arg};
 use super::{bands, counted, object, path, write};
-use crate::project::codec::{curve_from_json, curve_to_json, lfo_from_json, lfo_to_json};
-use crate::project::{self, Aim, Automation, Curve, LaneLfo, LfoField, Node, Project, Row, TOP_DB, UNITY_POSITION, bowed, chained};
+use crate::project::codec::{curve_from_json, curve_to_json, fader_db, fader_gain, fader_position, fader_rise, lfo_from_json, lfo_to_json};
+use crate::project::{self, Aim, Automation, Curve, LaneLfo, LfoField, Node, Project, Row, UNITY_POSITION, bowed, chained};
 use sdk::json::{self, Json, single};
 use sdk::schema::items;
 
@@ -11,7 +11,6 @@ const LANDED_DB: f64 = 0.2;
 const LEAST_SLOPE: f64 = 0.25;
 const LOWEST_CEILING_DB: f64 = -60.0;
 const UNITY: f64 = UNITY_POSITION as f64;
-const TOP: f64 = TOP_DB as f64;
 const PROBES: usize = 64;
 const EVEN_DB: f64 = 0.005;
 
@@ -38,11 +37,7 @@ impl Drop {
     }
 
     fn step(self) -> f64 {
-        self.db * (1.0 - UNITY) / TOP
-    }
-
-    fn lifted(position: f64) -> f64 {
-        (position - UNITY) / (1.0 - UNITY) * TOP
+        fader_rise(self.db)
     }
 
     fn lowered(self, position: f64) -> f64 {
@@ -51,12 +46,18 @@ impl Drop {
         } else if position - self.step() >= UNITY {
             position - self.step()
         } else {
-            UNITY * 10f64.powf((Drop::lifted(position) - self.db) / 20.0)
+            fader_position(10f64.powf((fader_db(position) - self.db) / 20.0))
         }
     }
 
     fn level_db(self, position: f64) -> f64 {
-        if self.fader && position > UNITY { Drop::lifted(position) } else { 20.0 * (position / self.knee()).log10() }
+        if !self.fader {
+            20.0 * position.log10()
+        } else if position > UNITY {
+            fader_db(position)
+        } else {
+            20.0 * fader_gain(position).log10()
+        }
     }
 
     fn even(self, low: f64, high: f64) -> bool {

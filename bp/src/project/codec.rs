@@ -511,14 +511,23 @@ impl Units {
     }
 }
 
-fn fader_gain(position: f64) -> f64 {
+pub(crate) fn fader_gain(position: f64) -> f64 {
     let unity = f64::from(UNITY_POSITION);
-    if position >= unity { 10f64.powf((position - unity) / (1.0 - unity) * f64::from(TOP_DB) / 20.0) } else { position / unity }
+    if position >= unity { 10f64.powf(fader_db(position) / 20.0) } else { position / unity }
 }
 
 pub(crate) fn fader_position(gain: f64) -> f64 {
     let unity = f64::from(UNITY_POSITION);
-    if gain >= 1.0 { unity + 20.0 * gain.log10() / f64::from(TOP_DB) * (1.0 - unity) } else { gain * unity }
+    if gain >= 1.0 { unity + fader_rise(20.0 * gain.log10()) } else { gain * unity }
+}
+
+pub(crate) fn fader_db(position: f64) -> f64 {
+    let unity = f64::from(UNITY_POSITION);
+    (position - unity) / (1.0 - unity) * f64::from(TOP_DB)
+}
+
+pub(crate) fn fader_rise(db: f64) -> f64 {
+    db / f64::from(TOP_DB) * (1.0 - f64::from(UNITY_POSITION))
 }
 
 fn aim_to_json(fields: &mut Fields, aim: &Aim, rows: Rows) -> Option<Units> {

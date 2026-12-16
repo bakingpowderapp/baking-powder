@@ -1,4 +1,5 @@
 use super::tools::{self, Host, flag_arg, revision_arg, text_arg};
+use super::identity::{self, DRAWN};
 use super::{aim, arrange, bands, counted, harmony, library, notes, path, presets};
 use crate::arp::Arp;
 use crate::grid::Marks;
@@ -28,7 +29,6 @@ const LABELS: [&str; 3] = ["name", "kind", "param"];
 const TRACK_KEYS: [&str; 2] = ["sourceTrack", "follows"];
 const ID: &str = "id";
 const SEED: &str = "seed";
-const DRAWN: &str = "a fresh id, drawn when written";
 const VALUE: &str = "value";
 const RACK: &str = "rack";
 const CLIPS: &str = "clips";
@@ -501,7 +501,9 @@ fn applied(host: &mut dyn Host, args: &Json) -> Result<String, String> {
     let mut done: Vec<Did> = Vec::new();
     let mut open = notes::Open::of(&current);
     let mut seeds = Seeds::of(&current);
+    let mut identities = identity::Identities::of(&current);
     for (asked, missing) in requests {
+        let inserting = matches!(asked.get("insert"), Some(Json::Object(_)));
         let mut at = path::steps(text_arg(asked, "path").unwrap_or(""));
         let pinned = path::pinned(&mut at, &next)?;
         path::ended(&mut at, &next);
@@ -544,6 +546,7 @@ fn applied(host: &mut dyn Host, args: &Json) -> Result<String, String> {
             let kept = unkept.is_some().then(|| edit.steps[..2].to_vec());
             let midi = kept.as_ref().map(|owner| [&owner[..], &[String::from(RACK), String::from("0")]].concat());
             edit.said = unkept.or(edit.said.take());
+            identities.written(&mut edit, inserting, &next, &preset_kind);
             typed.push(edit.sent.clone());
             let (steps, rewritten) = (edit.steps.clone(), sounds.rewritten.len());
             let owned: Vec<Vec<String>> = held.iter().filter(|owner| !racked(owner, &steps)).cloned().chain(kept.clone()).collect();
@@ -569,6 +572,7 @@ fn applied(host: &mut dyn Host, args: &Json) -> Result<String, String> {
                 numbering.follow(&edit, &next);
                 ledger.follow(&edit, &next, midi.as_deref());
                 path::place(&mut next, &edit.steps, edit.sent.clone())?;
+                identities.placed(&mut next)?;
                 arrange::seated(&next, seat, &edit.steps)?;
             } else if edit.sent.get("kind").and_then(Json::as_str) == Some("project") {
                 numbering.follow(&edit, &next);
@@ -651,8 +655,9 @@ fn applied(host: &mut dyn Host, args: &Json) -> Result<String, String> {
         let revision = host.revisions().mark(&current);
         let (asked, landed) = (stopped.as_ref().unwrap_or(&next), settled(&current, stopped.as_ref().unwrap_or(&next)));
         let mut after = landed.clone();
+        let told = identities.tell(&after, true);
         drawn(&mut after, &current, &given);
-        rows_drawn(&mut after, &current, asked);
+        rows_drawn(&mut after, &current, args);
         let displaced = aim::displaced(asked, &after);
         let mut out = previewed(revision, elsewhere, &operations, &current, &after, &strayed);
         let (racks, clips) = (Racks::of(&next, &held), Lists::clips(&next));
@@ -663,7 +668,7 @@ fn applied(host: &mut dyn Host, args: &Json) -> Result<String, String> {
         let sent = |at: &[String]| edits.iter().any(|edit| edit.did.is_none() && edit.sent != Json::Null && at.starts_with(&edit.steps));
         let differing = differing(Meant { edits: &edits, typed: &typed, as_sent: &sounds.as_sent, next: &next, asked: &relaid }, &landed, &manual, (&racks, &clips, &inner), &displaced);
         let dropped = [racks.dropped(&next, &sent, &displaced), clips.dropped(&next, &sent, &racks), inner.dropped(&next, &sent, &racks)].concat().into_iter().map(said_at);
-        let kept: Vec<String> = reported.dropped.iter().cloned().chain(seeds.tell(&after)).chain(dropped).chain(differing).collect();
+        let kept: Vec<String> = reported.dropped.iter().cloned().chain(seeds.tell(&after)).chain(told).chain(dropped).chain(differing).collect();
         listed(&mut out, WHOLES, &whole_lines(&ledger.wholes, &clips));
         listed(&mut out, ROWS_LANDED, &[reported.rows, racks.relanded(&after)].concat());
         listed(&mut out, CLIPS_LANDED, &[reported.clips, clips.relanded()].concat());
@@ -695,7 +700,7 @@ fn applied(host: &mut dyn Host, args: &Json) -> Result<String, String> {
     let sent = |at: &[String]| edits.iter().any(|edit| edit.did.is_none() && edit.sent != Json::Null && at.starts_with(&edit.steps));
     let differing = differing(Meant { edits: &edits, typed: &typed, as_sent: &sounds.as_sent, next: &next, asked: &asked }, &kept, &manual, (&racks, &clips, &inner), &displaced);
     let dropped = [racks.dropped(&next, &sent, &displaced), clips.dropped(&next, &sent, &racks), inner.dropped(&next, &sent, &racks)].concat().into_iter().map(said_at);
-    let lines: Vec<String> = reported.dropped.iter().cloned().chain(seeds.tell(&kept)).chain(dropped).chain(differing).collect();
+    let lines: Vec<String> = reported.dropped.iter().cloned().chain(seeds.tell(&kept)).chain(identities.tell(&kept, false)).chain(dropped).chain(differing).collect();
     let unheard = unheard_lines(&kept, &changes, &reported.arps, &reported.written, &clips);
     let relanded: Vec<String> = reported.rows.iter().cloned().chain(racks.relanded(&kept)).collect();
     let overlaps = overlapping(&kept, &changes);
@@ -1921,8 +1926,8 @@ fn row_ids(document: &Json) -> Vec<String> {
     racks_mut(&mut document.clone()).into_iter().flatten().filter_map(|row| row.get(ID)?.as_str().map(String::from)).collect()
 }
 
-fn rows_drawn(after: &mut Json, current: &Json, asked: &Json) {
-    let held: Vec<String> = row_ids(current).into_iter().chain(row_ids(asked)).collect();
+fn rows_drawn(after: &mut Json, current: &Json, args: &Json) {
+    let held: Vec<String> = row_ids(current).into_iter().chain(identity::sent_ids(args)).collect();
     for row in racks_mut(after).into_iter().flatten() {
         if let Json::Object(keys) = row
             && let Some((_, id)) = keys.iter_mut().find(|(key, _)| key == ID)

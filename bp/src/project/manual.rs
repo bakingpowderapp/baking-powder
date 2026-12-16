@@ -77,7 +77,7 @@ fn rack(about: &str) -> Json {
     Json::Array(rows)
 }
 
-const ROW_ID: &str = "the row's own id, four lowercase letters and digits, a letter first, as k3vz, one no other row in the song holds; it moves with the row, and a row written without one takes a fresh one";
+const ROW_ID: &str = "the row's own id, four lowercase letters and digits, a letter first, as k3vz, one no other row in the song holds; it moves with the row. Written with the id a row of its rack held before the write, a row is that row wherever it lands; written without one, it is the first row of its kind there that no other row written or kept holds, a Core first the one holding its seed; inserted, it keeps the id sent with it unless another row holds it; any other row, one of another kind than its id named included, takes a fresh one";
 
 fn bus_row() -> Json {
     let mut fields = Fields::new();

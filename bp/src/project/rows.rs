@@ -24,6 +24,20 @@ pub fn moved_index(index: usize, from: usize, to: usize) -> usize {
     }
 }
 
+pub fn claimed_by_kind<T>(standing: &[T], held: &[bool], written: &[T], same_kind: impl Fn(&T, &T) -> bool, seed: impl Fn(&T) -> Option<u64>) -> Vec<Option<usize>> {
+    let mut free: Vec<bool> = (0..standing.len()).map(|at| !held.get(at).copied().unwrap_or(false)).collect();
+    let mut claim = |own: &T, alike: &dyn Fn(&T) -> bool| {
+        let at = (0..standing.len()).find(|&at| free[at] && same_kind(own, &standing[at]) && alike(&standing[at]))?;
+        free[at] = false;
+        Some(at)
+    };
+    let mut claimed: Vec<Option<usize>> = written.iter().map(|own| seed(own).and_then(|sown| claim(own, &|row| seed(row) == Some(sown)))).collect();
+    for (own, found) in written.iter().zip(claimed.iter_mut()).filter(|(_, found)| found.is_none()) {
+        *found = claim(own, &|_| true);
+    }
+    claimed
+}
+
 pub fn inserted_index(index: usize, at: usize, count: usize) -> usize {
     if index >= at { index + count } else { index }
 }

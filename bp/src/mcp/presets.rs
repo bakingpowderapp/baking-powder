@@ -7,6 +7,7 @@ type Fields = Vec<(String, Json)>;
 type Landing = (Vec<String>, String, Vec<Option<usize>>, Vec<Option<usize>>, Option<(Rebanded, usize)>);
 
 const PRESET: &str = "preset";
+const ID: &str = "id";
 const RACK: &str = "rack";
 const MASTER: &str = "master";
 const LEFT_OUT: [&str; 4] = ["description", "author", "website", "lfos"];
@@ -552,8 +553,9 @@ fn row(project: &mut Project, scratch: &Json, site: &Site, appended: bool, neste
     if let Some(chain) = bands::chain_said(project.rack(host), row) {
         line.push_str(&format!(", {chain}"));
     }
-    if !site.beside.is_empty() {
-        line.push_str(&format!(", its {} as written beside preset", site.beside.iter().map(|(key, _)| key.as_str()).collect::<Vec<_>>().join(", ")));
+    let beside: Vec<&str> = site.beside.iter().map(|(key, _)| key.as_str()).filter(|key| *key != ID).collect();
+    if !beside.is_empty() {
+        line.push_str(&format!(", its {} as written beside preset", beside.join(", ")));
     }
     if swapped.is_some() {
         let held = |key: &str| path::locate(scratch, &[&at[..], &[String::from(key)]].concat());

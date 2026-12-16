@@ -15,6 +15,7 @@ mod harmony;
 mod headroom;
 mod hold;
 mod http;
+mod identity;
 mod library;
 mod notes;
 mod path;

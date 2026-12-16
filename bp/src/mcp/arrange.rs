@@ -6,7 +6,7 @@ use crate::flatten::{self, Flattened};
 use crate::roll;
 use sdk::json::{Json, tidy};
 use crate::project::codec::clip_from_json;
-use crate::project::{Automation, CHAINS, Clip, Cores, Host, LONGEST_TICKS, Note, Preset, Project, RACK_ROWS, Row, RowId, SEND_COUNT, TICKS_PER_BAR, TRACKS, Track, band_rows, beats, chained, continues, group, joined, settled_index, settling, stacked, taken, ticks, wanted};
+use crate::project::{Automation, CHAINS, Clip, Cores, Host, LONGEST_TICKS, Note, Preset, Project, RACK_ROWS, Row, SEND_COUNT, TICKS_PER_BAR, TRACKS, Track, band_rows, beats, chained, continues, group, joined, settled_index, settling, stacked, taken, ticks, wanted};
 use std::rc::Rc;
 
 const MOST_COPIES: i32 = 1024;
@@ -725,31 +725,17 @@ fn capitalized(said: &str) -> String {
     letters.next().map(|first| first.to_uppercase().chain(letters).collect()).unwrap_or_default()
 }
 
-fn row_place(host: Host, index: usize) -> String {
-    match host {
-        Host::Track(track) => format!("tracks/{track}/rack/{index}"),
-        Host::Send(send) => format!("returns/{send}/rack/{index}"),
-        Host::Master => format!("master/rack/{index}"),
-    }
-}
-
-fn yielded(row: &Json, project: &Project, host: Host, at: &[String], kept: &mut Vec<Placed>) -> Json {
+fn yielded(row: &Json, project: &Project, host: Host, index: usize) -> Json {
     let mut row = row.clone();
-    let Some(landed) = at.last().and_then(|index| index.parse::<usize>().ok()).and_then(|index| project.rack(host).get(index)).map(Row::id) else {
-        return row;
-    };
-    if let Json::Object(keys) = &mut row
+    if let (Json::Object(keys), Some(landed)) = (&mut row, project.rack(host).get(index).map(Row::id))
         && let Some((_, id)) = keys.iter_mut().find(|(key, _)| key == "id")
-        && let Some(sent) = id.as_str().map(String::from).filter(|sent| sent != landed.as_str())
     {
         *id = Json::String(String::from(landed.as_str()));
-        let holder = RowId::parse(&sent).and_then(|sent| project.row_by_id(sent)).map_or_else(String::new, |(host, index)| format!(", as {} held id {sent} before this write and keeps it", row_place(host, index)));
-        kept.push(([at, &[String::from("id")]].concat(), format!(": sent \"{sent}\", kept \"{}\"{holder}", landed.as_str())));
     }
     row
 }
 
-pub(super) fn racked(row: &Json, asked: &Json, chain: Vec<Row>, mut kept: Vec<Placed>, document: &Json, steps: &[String], preset: &dyn Fn(&str) -> Option<Rc<Json>>) -> Result<Vec<Edit>, String> {
+pub(super) fn racked(row: &Json, asked: &Json, chain: Vec<Row>, kept: Vec<Placed>, document: &Json, steps: &[String], preset: &dyn Fn(&str) -> Option<Rc<Json>>) -> Result<Vec<Edit>, String> {
     let at = path::joined(steps);
     let banded = bands::band_path(steps);
     let row_at = banded.map_or(steps, |(row_at, _)| row_at);
@@ -801,8 +787,7 @@ pub(super) fn racked(row: &Json, asked: &Json, chain: Vec<Row>, mut kept: Vec<Pl
     stand.set_chains([0; CHAINS]);
     let (_, own) = lay(&mut project, if file.is_some() { vec![stand] } else { rows.clone() });
     let mut sent = path::locate(&project.to_json(), owner).cloned().ok_or("The project came back without the rack's owner")?;
-    let placed = [owner, &[String::from("rack"), own.start.to_string()]].concat();
-    path::place(&mut sent, &placed[owner.len()..], yielded(row, &project, host, &placed, &mut kept))?;
+    path::place(&mut sent, &[String::from("rack"), own.start.to_string()], yielded(row, &project, host, own.start))?;
     if file.is_none() {
         let mut probe = document.clone();
         path::place(&mut probe, owner, sent.clone())?;

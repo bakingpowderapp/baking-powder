@@ -200,7 +200,7 @@ impl Renderer {
                 None => {
                     let travel = sweep.faded(seconds).travel(cycles);
                     let alpha = lfo.lag_alpha(frames as f64 / self.sample_rate);
-                    let travel = self.lagged.get_mut(index).and_then(|lagged| lagged.get_mut(own)).map_or(travel, |held| eased(held, travel, alpha));
+                    let travel = self.lagged.get_mut(index).and_then(|lagged| lagged.get_mut(own)).map_or(travel, |lag| eased(&mut lag.held, travel, alpha));
                     self.set_lane(cell, &lfo.aim, travel);
                 }
             }
@@ -345,7 +345,7 @@ impl Renderer {
                 let (at, lane) = self.behind(at, lane, back, self.clocking());
                 let cycles = if segment.playing { lane.beats * lfo.cycles_per_beat(segment.bpm) } else { lfo.cycles_elapsed(lane.beats, lane.seconds) };
                 let travel = lfo.travel_cycles(curves, at, cycles, lane.seconds);
-                let travel = held.next().map_or(travel, |held| eased(held, travel, lfo.lag_alpha(seconds)));
+                let travel = held.next().map_or(travel, |lag| eased(&mut lag.held, travel, lfo.lag_alpha(seconds)));
                 let gain = position_to_gain(travel as f32);
                 (&lfo.aim, travel, gain, gain)
             });

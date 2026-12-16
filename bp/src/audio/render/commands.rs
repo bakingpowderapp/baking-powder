@@ -241,8 +241,8 @@ impl Renderer {
                 let old = std::mem::replace(&mut self.curves, curves);
                 self.retire(Displaced::Curves(old));
             }
-            Message::Lfos(lfos, mut lagged, origins) => {
-                carry(&mut lagged, &lfos, &self.lagged, &self.lfos, |index| origins.get(index));
+            Message::Lfos(lfos, mut lagged) => {
+                carry(&mut lagged, &self.lagged);
                 let old = std::mem::replace(&mut self.lfos, lfos);
                 self.retire(Displaced::Lfos(old));
                 let old = std::mem::replace(&mut self.lagged, lagged);
@@ -254,7 +254,7 @@ impl Renderer {
                 self.retire(Displaced::Curves(old));
             }
             Message::ReturnLfos(lfos, mut lagged) => {
-                carry(&mut lagged, &lfos, &self.return_lagged, &self.return_lfos, Some);
+                carry(&mut lagged, &self.return_lagged);
                 let old = std::mem::replace(&mut self.return_lfos, lfos);
                 self.retire(Displaced::Lfos(old));
                 let old = std::mem::replace(&mut self.return_lagged, lagged);
@@ -714,16 +714,9 @@ fn shift(from: usize, to: usize, mut swap: impl FnMut(usize)) {
     }
 }
 
-fn carry(fresh: &mut Lagged, lfos: &Lfos, held: &Lagged, known: &Lfos, origin: impl Fn(usize) -> Option<usize>) {
-    for (index, (fresh, lfos)) in fresh.iter_mut().zip(lfos).enumerate() {
-        let Some((smoothed, aimed)) = origin(index).and_then(|from| held.get(from).zip(known.get(from))) else {
-            continue;
-        };
-        for (slot, lfo) in fresh.iter_mut().zip(lfos) {
-            if let Some(at) = aimed.iter().position(|old| old.aim == lfo.aim) {
-                *slot = smoothed.get(at).copied().flatten();
-            }
-        }
+fn carry(fresh: &mut Lagged, held: &Lagged) {
+    for lag in fresh.iter_mut().flatten() {
+        lag.held = lag.from.and_then(|(index, lane)| held.get(index).and_then(|lanes| lanes.get(lane))).and_then(|was| was.held);
     }
 }
 

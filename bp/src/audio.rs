@@ -66,7 +66,7 @@ pub struct Rehearsal {
 }
 type Curves = Vec<Vec<Curve>>;
 type Lfos = Vec<Vec<LaneLfo>>;
-type Lagged = Vec<Vec<Option<f64>>>;
+type Lagged = Vec<Vec<Lag>>;
 const RETURNS: usize = SEND_COUNT + 1;
 
 fn return_host(index: usize) -> Host {
@@ -304,6 +304,12 @@ pub(crate) struct Alone {
 }
 
 #[derive(Clone, Copy)]
+pub(crate) struct Lag {
+    held: Option<f64>,
+    from: Option<(usize, usize)>,
+}
+
+#[derive(Clone, Copy)]
 pub(crate) struct Origins([Option<u8>; TRACKS]);
 
 impl Origins {
@@ -536,7 +542,7 @@ pub(crate) enum Message {
     Song(Box<Song>),
     Leaders { leaders: [u8; TRACKS], order: [u8; TRACKS] },
     Curves(Box<Curves>, Origins),
-    Lfos(Box<Lfos>, Lagged, Origins),
+    Lfos(Box<Lfos>, Lagged),
     ReturnCurves(Box<Curves>),
     ReturnLfos(Box<Lfos>, Lagged),
     Tempo { bpm: f64 },

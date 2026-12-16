@@ -36,9 +36,6 @@ pub(in crate::audio) fn plays(index: usize, track: &Track, waves: &[Arc<Wave>], 
     joined
 }
 
-fn unlagged(lfos: &Lfos) -> Lagged {
-    lfos.iter().map(|lfos| vec![None; lfos.len()]).collect()
-}
 
 fn song_lfos(automation: &Automation, rack: &[Row]) -> Vec<LaneLfo> {
     automation.waves().into_iter().filter(|lfo| lfo.aim.fits(rack)).collect()
@@ -403,7 +400,8 @@ impl Audio {
             self.link.send(Message::Master { gain: project.master.gain });
         }
         self.master.places = places(&written.master.rack);
-        kept.master = self.link.sync_rack(Host::Master, &mut self.master.rack, &project.master.rack, false).1;
+        let (mut restacked, rows) = self.link.sync_rack(Host::Master, &mut self.master.rack, &project.master.rack, false);
+        kept.master = rows;
         self.master.strips = followed(&self.master.strips, &kept.master);
         for (index, (send, mirror)) in project.sends.iter().zip(self.sends.iter_mut()).enumerate() {
             if mirror.gain != send.gain {
@@ -411,7 +409,9 @@ impl Audio {
                 self.link.send(Message::Return { send: index, gain: send.gain });
             }
             mirror.places = places(&written.sends[index].rack);
-            kept.returns[index] = self.link.sync_rack(Host::Send(index), &mut mirror.rack, &send.rack, false).1;
+            let (changed, rows) = self.link.sync_rack(Host::Send(index), &mut mirror.rack, &send.rack, false);
+            restacked |= changed;
+            kept.returns[index] = rows;
             mirror.strips = followed(&mirror.strips, &kept.returns[index]);
         }
         if self.solo != solo {
@@ -444,11 +444,11 @@ impl Audio {
             self.restore(project, &gone);
         }
         let lfos: Lfos = tracks.iter().map(|track| song_lfos(&track.automation, &track.rack)).collect();
-        if reordered || lfos != self.lfos {
+        if reordered || reshaped || lfos != self.lfos {
             let gone = gone(&lfos, &self.lfos, origin, &rows, |lfo| &lfo.aim);
+            let lagged = lags(&lfos, &self.lfos, origin, &rows);
             self.lfos = lfos.clone();
-            let lagged = unlagged(&lfos);
-            self.link.send(Message::Lfos(Box::new(lfos), lagged, origins));
+            self.link.send(Message::Lfos(Box::new(lfos), lagged));
             self.restore(project, &gone);
         }
         let return_rows: Vec<&[Option<usize>]> = kept.returns.iter().chain(std::iter::once(&kept.master)).map(Vec::as_slice).collect();
@@ -460,10 +460,10 @@ impl Audio {
             self.restore_returns(project, &gone);
         }
         let return_lfos: Lfos = project.returns().map(|ret| song_lfos(&ret.automation, &ret.rack)).collect();
-        if return_lfos != self.return_lfos {
+        if restacked || return_lfos != self.return_lfos {
             let gone = gone(&return_lfos, &self.return_lfos, Some, &return_rows, |lfo| &lfo.aim);
+            let lagged = lags(&return_lfos, &self.return_lfos, Some, &return_rows);
             self.return_lfos = return_lfos.clone();
-            let lagged = unlagged(&return_lfos);
             self.link.send(Message::ReturnLfos(Box::new(return_lfos), lagged));
             self.restore_returns(project, &gone);
         }
@@ -555,17 +555,40 @@ struct Gone {
     rows: Vec<(usize, usize)>,
 }
 
-fn gone<T>(now: &[Vec<T>], before: &[Vec<T>], origin: impl Fn(usize) -> Option<usize>, kept: &[&[Option<usize>]], aim: impl Fn(&T) -> &Aim) -> Gone {
+fn landings<T>(was: &[T], rows: &[Option<usize>], aim: impl Fn(&T) -> &Aim) -> Vec<Option<Aim>> {
+    let landed = |row: usize| rows.iter().position(|&from| from == Some(row));
+    was.iter()
+        .map(|lane| {
+            let mut landing = aim(lane).clone();
+            landing.remap(&landed).then_some(landing)
+        })
+        .collect()
+}
+
+fn lags(now: &Lfos, before: &Lfos, origin: impl Fn(usize) -> Option<usize>, kept: &[&[Option<usize>]]) -> Lagged {
+    let lagged = now.iter().enumerate().map(|(index, lanes)| {
+        let from = origin(index);
+        let was = from.and_then(|from| before.get(from)).map_or(&[][..], Vec::as_slice);
+        let landings = landings(was, kept.get(index).copied().unwrap_or_default(), |lfo| &lfo.aim);
+        let mut claimed = vec![false; was.len()];
+        let lagged = lanes.iter().map(|lane| {
+            let continued = (0..was.len()).find(|&at| !claimed[at] && landings[at].as_ref() == Some(&lane.aim));
+            if let Some(at) = continued {
+                claimed[at] = true;
+            }
+            Lag { held: None, from: from.zip(continued) }
+        });
+        lagged.collect()
+    });
+    lagged.collect()
+}
+
+fn gone<T>(now: &[Vec<T>], before: &[Vec<T>], origin: impl Fn(usize) -> Option<usize>, kept: &[&[Option<usize>]], aim: impl Fn(&T) -> &Aim + Copy) -> Gone {
     let mut gone = Gone::default();
     for (index, lanes) in now.iter().enumerate() {
         let was = origin(index).and_then(|from| before.get(from)).map_or(&[][..], Vec::as_slice);
-        let rows = kept.get(index).copied().unwrap_or_default();
-        let landed = |row: usize| rows.iter().position(|&from| from == Some(row));
-        let landings = was.iter().filter_map(|lane| {
-            let mut landing = aim(lane).clone();
-            landing.remap(&landed).then_some(landing)
-        });
-        let lost: Vec<Aim> = landings.filter(|landing| !lanes.iter().any(|lane| aim(lane) == landing)).collect();
+        let landings = landings(was, kept.get(index).copied().unwrap_or_default(), aim);
+        let lost: Vec<Aim> = landings.into_iter().flatten().filter(|landing| !lanes.iter().any(|lane| aim(lane) == landing)).collect();
         if lost.contains(&Aim::Gain) {
             gone.volume.push(index);
         }

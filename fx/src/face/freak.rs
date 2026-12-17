@@ -2,7 +2,7 @@ use super::*;
 use sdk::face::spanned;
 use crate::params::freak::{CURVE_OR_NONE, FreakBand, Order, SubSlope};
 
-pub(crate) const READOUT_ROWS: i32 = 8;
+pub(crate) const READOUT_ROWS: i32 = face::READOUT_ROWS + 1;
 
 const BIAS_PRE_LABELS: [&str; 2] = ["Post", "Pre"];
 const TIMES_LABELS: [&str; 4] = ["1x", "2x", "3x", "4x"];

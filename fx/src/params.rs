@@ -30,6 +30,7 @@ pub trait Filtered {
 
 pub mod bands;
 pub mod chorus;
+pub mod chorus_n;
 pub mod compressor;
 pub mod delay;
 pub mod eq;
@@ -49,6 +50,7 @@ pub mod utility;
 pub mod volume_lfo;
 
 pub use chorus::{Chorus, ChorusMode, ChorusShape, ChorusStage};
+pub use chorus_n::ChorusN;
 pub use compressor::Compressor;
 pub use delay::{Delay, DelayMode};
 pub use eq::{BandPass, Channel, Eq, EqBand, PassBand, Shape};
@@ -141,6 +143,7 @@ impl Params {
             Params::Compressor(_) | Params::Delay(_) | Params::Freak(_) | Params::Transient(_) => input(true),
             Params::Reverb(p) => input(!steady || p.shimmer > 0.0),
             Params::Chorus(p) => input(!steady || p.reacts()),
+            Params::ChorusN(_) => Reacts::NEVER,
             Params::Flanger(p) => input(!steady || p.reacts()),
             Params::Phaser(p) => input(!steady || p.reacts()),
             Params::Utility(p) => input(p.limit),

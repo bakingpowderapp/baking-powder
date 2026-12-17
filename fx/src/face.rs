@@ -51,6 +51,7 @@ macro_rules! tap {
 
 pub(crate) mod bands;
 pub(crate) mod chorus;
+pub(crate) mod chorus_n;
 pub(crate) mod compressor;
 pub(crate) mod delay;
 pub(crate) mod eq;
@@ -78,6 +79,7 @@ macro_rules! each {
     ($params:expr, |$cells:ident, $p:ident| $body:expr) => {
         match $params {
             Params::Chorus($p) => { let $cells: &[Cell<Chorus>] = &chorus::CELLS; $body }
+            Params::ChorusN($p) => { let $cells: &[Cell<params::ChorusN>] = &chorus_n::CELLS; $body }
             Params::Compressor($p) => { let $cells: &[Cell<Compressor>] = &compressor::CELLS; $body }
             Params::Delay($p) => { let $cells: &[Cell<Delay>] = &delay::CELLS; $body }
             Params::Eq($p) => { let $cells: &[Cell<Eq>] = &eq::CELLS; $body }

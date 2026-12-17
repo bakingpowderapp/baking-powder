@@ -2,6 +2,7 @@ mod band_pass;
 mod bands;
 mod bound;
 mod chorus;
+mod chorus_n;
 mod compressor;
 mod delay;
 mod eq;
@@ -376,6 +377,7 @@ impl Kind {
 
 effects! {
     Chorus: chorus, "Chorus", "chorus";
+    ChorusN: chorus_n, "Chorus N", "chorus-n";
     Compressor: compressor, "Compressor", "compressor";
     Delay: delay, "Delay", "delay";
     Eq: eq, "EQ", "eq";

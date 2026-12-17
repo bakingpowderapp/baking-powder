@@ -64,7 +64,7 @@ pub use freak::{BandStereo, Curve, DetectMode, DetectSlope, DetectStereo, FLIP_L
 pub use gate::Gate;
 pub use parallel::{Chain, Parallel};
 pub use phaser::{Phaser, PhaserShape, PhaserStage, Routing, STAGES, STAGE_LABELS};
-pub use phaser_n::PhaserN;
+pub use phaser_n::{PhaserN, PhaserNStage};
 pub use repeat::{Repeat, RepeatStyle};
 pub use reverb::{Reverb, Tank};
 pub use sidechain::Sidechain;
@@ -196,6 +196,7 @@ impl Params {
             Params::Flanger(p) => p.latency(sample_rate),
             Params::Florus(p) => p.latency(sample_rate),
             Params::Phaser(p) => p.latency(sample_rate),
+            Params::PhaserN(p) => p.latency(sample_rate),
             Params::Parallel(p) => p.latency(sample_rate),
             _ => 0,
         }
@@ -210,6 +211,7 @@ impl Params {
             Params::Flanger(p) => p.latency(sample_rate),
             Params::Florus(p) => p.latency(sample_rate),
             Params::Phaser(p) => p.latency(sample_rate),
+            Params::PhaserN(p) => p.latency(sample_rate),
             Params::Parallel(_) if matches!(name, "OUTPUT" | "WET" | "LEVEL") => usize::MAX,
             Params::Parallel(p) => p.latency(sample_rate),
             Params::Suppressor(p) if name == suppressor::BAND_2_CROSSOVER.name => p.lookahead(sample_rate),

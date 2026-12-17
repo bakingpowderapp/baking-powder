@@ -1,20 +1,36 @@
 use super::*;
-use crate::params::PhaserN;
-use crate::params::phaser_n::{CENTER, DEPTH, FEEDBACK, RATE, SPREAD};
+use super::bands::{beyond, slope, wet};
+use crate::params::PhaserNStage;
+use crate::params::phaser_n::{KNOBS, PhaserN};
+use sdk::face::four_by_two;
 
-fn stage_index(p: &PhaserN) -> f64 {
-    PhaserN::STAGES.iter().position(|stages| *stages == p.stage_count()).unwrap_or_default() as f64
+fn stage_index<const N: usize>(p: &PhaserN) -> f64 {
+    PhaserNStage::STAGES.iter().position(|stages| *stages == p.bands[N].stage.stage_count()).unwrap_or_default() as f64
 }
 
-fn set_stages(p: &mut PhaserN, v: f64) {
-    p.stages = choice(&PhaserN::STAGES, v);
+fn set_stages<const N: usize>(p: &mut PhaserN, v: f64) {
+    p.bands[N].stage.stages = choice(&PhaserNStage::STAGES, v);
 }
 
-pub(crate) const CELLS: [Cell<PhaserN>; 6] = sdk::face::three_by_two([
-    desc(value(Rise, 0, 0, "RATE", RATE, LfoHertz), "How fast the notches sweep, up to 400 Hz"),
-    desc(value(Rise, 0, 0, "DEPTH", DEPTH, Octaves), "How wide the notches sweep, centred on CENTER, up to 24 octaves"),
-    desc(value(Rise, 0, 0, "CENTER", CENTER, Hertz), "The middle of the sweep"),
-    desc(value(Rise, 0, 0, "SPREAD", SPREAD, Spread), "How far the right side's sweep runs ahead of the left; none sweeps both together"),
-    desc(value(Centre, 0, 0, "FEEDBACK", FEEDBACK, SignedPercent), "Feeds the swept sound back in, so it rings sharper; negative rings at other pitches"),
-    desc(pick(0, 0, 1, "PHASER N", "STAGES", field!(stage_index, set_stages), &PhaserN::STAGE_LABELS), "How many all-pass stages; each two make one notch"),
-]);
+fn beyond_band<const N: usize>(p: &PhaserN) -> bool {
+    beyond::<PhaserNStage, N>(p)
+}
+
+const fn band_view<const N: usize>() -> [Cell<PhaserN>; 8] {
+    let knobs = KNOBS[N];
+    viewed(
+        four_by_two([
+            desc(unless(value(Rise, 0, 0, "RATE", knobs.rate, LfoHertz), beyond_band::<N>), "How fast the notches sweep, up to 400 Hz"),
+            desc(unless(value(Rise, 0, 0, "DEPTH", knobs.depth, Octaves), beyond_band::<N>), "How wide the notches sweep, centred on CENTER, up to 24 octaves"),
+            desc(unless(value(Rise, 0, 0, "CENTER", knobs.center, Hertz), beyond_band::<N>), "The middle of the sweep"),
+            desc(unless(value(Rise, 0, 0, "SPREAD", knobs.spread, Spread), beyond_band::<N>), "How far the right side's sweep runs ahead of the left; none sweeps both together"),
+            desc(unless(value(Centre, 0, 0, "FEEDBACK", knobs.feedback, SignedPercent), beyond_band::<N>), "Feeds the swept sound back in, so it rings sharper; negative rings at other pitches"),
+            desc(unless(pick(0, 0, 1, knobs.rate.band, "STAGES", field!(stage_index::<N>, set_stages::<N>), &PhaserNStage::STAGE_LABELS), beyond_band::<N>), "How many all-pass stages; each two make one notch"),
+            wet::<PhaserNStage, N>(),
+            slope::<PhaserNStage>(),
+        ]),
+        N,
+    )
+}
+
+pub(crate) static CELLS: [Cell<PhaserN>; 32] = flat(&[&band_view::<0>(), &band_view::<1>(), &band_view::<2>(), &band_view::<3>()]);

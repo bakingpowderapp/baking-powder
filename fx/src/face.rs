@@ -243,6 +243,7 @@ impl Slot {
             Params::Flanger(_) => flanger::CELLS.get(cell).and_then(|cell| cell.page),
             Params::Florus(_) => florus::CELLS.get(cell).and_then(|cell| cell.page),
             Params::Phaser(_) => phaser::CELLS.get(cell).and_then(|cell| cell.page),
+            Params::PhaserN(_) => phaser_n::CELLS.get(cell).and_then(|cell| cell.page),
             Params::Parallel(_) => parallel::CELLS.get(cell).and_then(|cell| cell.page),
             Params::Suppressor(_) => suppressor::CELLS.get(cell).and_then(|cell| cell.page),
             _ => None,
@@ -257,6 +258,7 @@ impl Slot {
             Params::Flanger(p) => picture.band.unwrap_or(0).min(p.count() - 1),
             Params::Florus(p) => picture.band.unwrap_or(0).min(p.count() - 1),
             Params::Phaser(p) => picture.band.unwrap_or(0).min(p.count() - 1),
+            Params::PhaserN(p) => picture.band.unwrap_or(0).min(p.count() - 1),
             Params::Parallel(p) => picture.band.unwrap_or(0).min(p.count() - 1),
             Params::Suppressor(p) => picture.band.unwrap_or(0).min(p.count() - 1),
             Params::Eq(_) => page,
@@ -356,6 +358,7 @@ impl Slot {
             Params::Flanger(p) => face.draw(list, rows, &flanger::CELLS, p, |list, inner| draw_banded(list, inner, p, strips, spectrum, picture.marks(p), |_, _| {})),
             Params::Florus(p) => face.draw(list, rows, &florus::CELLS, p, |list, inner| draw_banded(list, inner, p, strips, spectrum, picture.marks(p), |_, _| {})),
             Params::Phaser(p) => face.draw(list, rows, &phaser::CELLS, p, |list, inner| draw_banded(list, inner, p, strips, spectrum, picture.marks(p), |_, _| {})),
+            Params::PhaserN(p) => face.draw(list, rows, &phaser_n::CELLS, p, |list, inner| draw_banded(list, inner, p, strips, spectrum, picture.marks(p), |_, _| {})),
             Params::Sidechain(p) => {
                 let shown = face.shown_value(&sidechain::CELLS, p);
                 face.draw_pictured(list, rows, &sidechain::CELLS, p, |list, inner| match &shown {

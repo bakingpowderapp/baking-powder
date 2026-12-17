@@ -1,15 +1,16 @@
 use super::*;
+use super::bands::{BandLevels, Bands, stage};
 
-params!(PhaserN {
-    lead rate_hz = 0.5, "rateHz", PhaserN::MIN_RATE_HZ..=PhaserN::MAX_RATE_HZ;
-    lead depth_octaves = 2.0, "depthOctaves", 0.0..=PhaserN::MAX_DEPTH_OCTAVES;
-    lead center_hz = 800.0, "centerHz", PhaserN::MIN_CENTER_HZ..=PhaserN::MAX_CENTER_HZ;
+params!(PhaserNStage {
+    lead rate_hz = 0.5, "rateHz", PhaserNStage::MIN_RATE_HZ..=PhaserNStage::MAX_RATE_HZ;
+    lead depth_octaves = 2.0, "depthOctaves", 0.0..=PhaserNStage::MAX_DEPTH_OCTAVES;
+    lead center_hz = 800.0, "centerHz", PhaserNStage::MIN_CENTER_HZ..=PhaserNStage::MAX_CENTER_HZ;
     lead spread = 0.5, "spread", 0.0..=1.0;
     lead feedback = 0.3, "feedback", -1.0..=1.0;
-    custom stages: usize = 4, "stages", "one of 2, 4, 6, 8, 12, 16; default 4", |p, d, f| f.lead("stages", Json::Number(p.stages as f64), p.stages == d.stages), |json, d| PhaserN::nearest_stages(number(json, "stages", d.stages as f64));
+    custom stages: usize = 4, "stages", "one of 2, 4, 6, 8, 12, 16; default 4", |p, d, f| f.lead("stages", Json::Number(p.stages as f64), p.stages == d.stages), |json, d| PhaserNStage::nearest_stages(number(json, "stages", d.stages as f64));
 });
 
-impl PhaserN {
+impl PhaserNStage {
     pub const MIN_RATE_HZ: f64 = 0.01;
     pub const MAX_RATE_HZ: f64 = 400.0;
     pub const MAX_DEPTH_OCTAVES: f64 = 24.0;
@@ -19,24 +20,45 @@ impl PhaserN {
     pub const STAGE_LABELS: [&'static str; 6] = ["2", "4", "6", "8", "12", "16"];
 
     pub fn nearest_stages(count: f64) -> usize {
-        PhaserN::STAGES.into_iter().min_by(|one, other| (*one as f64 - count).abs().total_cmp(&(*other as f64 - count).abs())).unwrap_or(PhaserN::DEFAULT.stages)
+        PhaserNStage::STAGES.into_iter().min_by(|one, other| (*one as f64 - count).abs().total_cmp(&(*other as f64 - count).abs())).unwrap_or(PhaserNStage::DEFAULT.stages)
     }
 
     pub fn stage_count(&self) -> usize {
-        PhaserN::nearest_stages(self.stages as f64)
-    }
-
-    pub fn reacts(&self) -> bool {
-        self.feedback != 0.0
+        PhaserNStage::nearest_stages(self.stages as f64)
     }
 }
 
-table! {
-    pub PARAMS: PhaserN {
-        RATE = "PHASER N", "RATE", field!(rate_hz), log(PhaserN::MIN_RATE_HZ, PhaserN::MAX_RATE_HZ);
-        DEPTH = "PHASER N", "DEPTH", field!(depth_octaves), skewed(0.0, PhaserN::MAX_DEPTH_OCTAVES, 2.0);
-        CENTER = "PHASER N", "CENTER", field!(center_hz), log(PhaserN::MIN_CENTER_HZ, PhaserN::MAX_CENTER_HZ);
-        SPREAD = "PHASER N", "SPREAD", field!(spread), UNIT;
-        FEEDBACK = "PHASER N", "FEEDBACK", field!(feedback), BIPOLAR;
+fn describe(key: &str) -> Option<&'static str> {
+    Some(match key {
+        "rateHz" => "how fast the notches sweep",
+        "depthOctaves" => "the whole sweep's span in octaves, half below centerHz and half above",
+        "centerHz" => "the middle of the sweep",
+        "spread" => "right LFO phase ahead of the left; 1 is half a cycle, 180°, and 0 sweeps both alike",
+        "feedback" => "feeds the swept sound back in, so it rings sharper; negative rings at other pitches",
+        "stages" => "how many all-pass stages; each two make one notch",
+        _ => return None,
+    })
+}
+
+stage!(PhaserNStage, "", |stage| stage.feedback != 0.0, describe);
+
+pub type PhaserN = Bands<PhaserNStage>;
+
+bank!(pub PhaserNKnobs: PhaserN { rate, depth, center, spread, feedback });
+
+const fn knobs<const N: usize>(band: &'static str) -> PhaserNKnobs {
+    PhaserNKnobs {
+        rate: Param::new(band, "RATE", field!(bands[N].stage.rate_hz), log(PhaserNStage::MIN_RATE_HZ, PhaserNStage::MAX_RATE_HZ)),
+        depth: Param::new(band, "DEPTH", field!(bands[N].stage.depth_octaves), skewed(0.0, PhaserNStage::MAX_DEPTH_OCTAVES, 2.0)),
+        center: Param::new(band, "CENTER", field!(bands[N].stage.center_hz), log(PhaserNStage::MIN_CENTER_HZ, PhaserNStage::MAX_CENTER_HZ)),
+        spread: Param::new(band, "SPREAD", field!(bands[N].stage.spread), UNIT),
+        feedback: Param::new(band, "FEEDBACK", field!(bands[N].stage.feedback), BIPOLAR),
     }
 }
+
+pub const KNOBS: [PhaserNKnobs; SPLIT_BANDS] = [knobs::<0>("PHASER N 1"), knobs::<1>("PHASER N 2"), knobs::<2>("PHASER N 3"), knobs::<3>("PHASER N 4")];
+
+const LEVELS: [BandLevels<PhaserN>; SPLIT_BANDS] = PhaserN::LEVELS;
+
+static FLAT: [Param<PhaserN>; 35] = flat(&[&KNOBS[0].all(), &KNOBS[1].all(), &KNOBS[2].all(), &KNOBS[3].all(), &LEVELS[0].all(), &LEVELS[1].all(), &LEVELS[2].all(), &LEVELS[3].all(), &PhaserN::CROSSOVERS]);
+pub static PARAMS: &[Param<PhaserN>] = &FLAT;

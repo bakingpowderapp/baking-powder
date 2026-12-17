@@ -119,7 +119,7 @@ impl App {
 
     pub(super) fn watched_insert(&self) -> Target {
         self.shown()
-            .filter(|&(host, row)| self.core_shown() && matches!(self.project.rack(host)[row], Row::Effect(slot) if matches!(slot.kind(), Kind::Eq | Kind::Space | Kind::Freak | Kind::Chorus | Kind::Flanger | Kind::Florus | Kind::Phaser | Kind::Parallel | Kind::Suppressor)))
+            .filter(|&(host, row)| self.core_shown() && matches!(self.project.rack(host)[row], Row::Effect(slot) if matches!(slot.kind(), Kind::Eq | Kind::Space | Kind::Freak | Kind::Chorus | Kind::Flanger | Kind::Florus | Kind::Phaser | Kind::PhaserN | Kind::Parallel | Kind::Suppressor)))
             .map_or(Target::NONE, |(host, row)| self.audio.as_ref().map_or(Target::NONE, |audio| audio.tapped(host, row)))
     }
 

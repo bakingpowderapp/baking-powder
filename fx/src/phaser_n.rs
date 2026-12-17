@@ -1,12 +1,12 @@
+use crate::Clock;
+use crate::bands::{Engine, GLIDE_SECONDS, Multiband};
+use crate::bound::Guard;
 use crate::lfo_shape::{begun, seconds};
-use crate::params;
-use crate::silence::Silence;
-use crate::{Clock, Unit};
+use crate::params::PhaserNStage;
 use sdk::dsp::{self, Mix, OnePoleHp};
 use std::f64::consts::{PI, TAU};
 
 const MAX_STAGES: usize = 16;
-const GLIDE_SECONDS: f64 = 0.030;
 const FADE_SECONDS: f64 = 0.010;
 const LOWEST_HEARD_HZ: f64 = 20.0;
 const HIGHEST_HEARD_HZ: f64 = 20_000.0;
@@ -25,7 +25,7 @@ struct Knobs {
 }
 
 impl Knobs {
-    fn of(p: &params::PhaserN) -> Knobs {
+    fn of(p: &PhaserNStage) -> Knobs {
         Knobs {
             rate: p.rate_hz,
             depth: p.depth_octaves,
@@ -50,28 +50,23 @@ struct Limits {
     floor_hz: f64,
     ceiling_hz: f64,
     dc_pole: f64,
-    knee: f64,
-    room: f64,
 }
 
 impl Limits {
     fn at(sample_rate: f64) -> Limits {
-        let knee = dsp::db_to_gain(CAP_KNEE_DB);
         Limits {
             inv_sr: 1.0 / sample_rate,
             floor_hz: LOWEST_HEARD_HZ,
             ceiling_hz: HIGHEST_HEARD_HZ.min(NYQUIST_SHARE * sample_rate),
             dc_pole: (-TAU * LOWEST_HEARD_HZ / sample_rate).exp(),
-            knee,
-            room: dsp::db_to_gain(CAP_TOP_DB) - knee,
         }
     }
+}
 
-    fn capped(&self, x: f64) -> f32 {
-        let over = x.abs() - self.knee;
-        let held = if over > 0.0 { (self.knee + self.room * (over / self.room).tanh()).copysign(x) } else { x };
-        dsp::finite(held as f32)
-    }
+fn capped(x: f64, knee: f64, room: f64) -> f32 {
+    let over = x.abs() - knee;
+    let held = if over > 0.0 { (knee + room * (over / room).tanh()).copysign(x) } else { x };
+    dsp::finite(held as f32)
 }
 
 #[derive(Clone, Copy)]
@@ -157,7 +152,9 @@ impl Circuit {
     }
 }
 
-pub struct PhaserN {
+pub type PhaserN = Multiband<PhaserNEngine>;
+
+pub struct PhaserNEngine {
     sample_rate: f64,
     limits: Limits,
     glide: f64,
@@ -170,11 +167,10 @@ pub struct PhaserN {
     tickle: f64,
     restarting: bool,
     joining: bool,
-    silence: Silence,
 }
 
-impl PhaserN {
-    fn run(&mut self, l: &mut [f32], r: &mut [f32], p: &params::PhaserN, wet: f32, clock: &Clock) {
+impl PhaserNEngine {
+    fn run(&mut self, l: &mut [f32], r: &mut [f32], p: &PhaserNStage, wet: f32, clock: &Clock) {
         if wet <= 0.0 && self.mix.z <= 0.0 {
             self.restarting = true;
             self.joining = false;
@@ -219,19 +215,19 @@ impl PhaserN {
                 self.fade_left -= 1;
             }
             let mix = f64::from(self.mix.tick(wet));
-            *l = self.limits.capped(dry[0] + mix * (phased[0] - dry[0]));
-            *r = self.limits.capped(dry[1] + mix * (phased[1] - dry[1]));
+            *l = dsp::finite(((1.0 - mix) * dry[0] + mix * phased[0]) as f32);
+            *r = dsp::finite(((1.0 - mix) * dry[1] + mix * phased[1]) as f32);
         }
         self.knobs = Some(knobs);
     }
 }
 
-impl Unit for PhaserN {
-    type Params = params::PhaserN;
+impl Engine for PhaserNEngine {
+    type Stage = PhaserNStage;
 
-    fn new(sample_rate: f64, _: usize) -> PhaserN {
-        let circuit = Circuit::new(params::PhaserN::DEFAULT.stage_count());
-        PhaserN {
+    fn new(sample_rate: f64, _: usize) -> PhaserNEngine {
+        let circuit = Circuit::new(PhaserNStage::DEFAULT.stage_count());
+        PhaserNEngine {
             sample_rate,
             limits: Limits::at(sample_rate),
             glide: dsp::smoothing(GLIDE_SECONDS, sample_rate),
@@ -244,24 +240,27 @@ impl Unit for PhaserN {
             tickle: TICKLE,
             restarting: true,
             joining: false,
-            silence: Silence::default(),
         }
+    }
+
+    fn clear(&mut self) {
+        *self = PhaserNEngine::new(self.sample_rate, 0);
     }
 
     fn restart(&mut self) {
-        if self.silence.lasting(self.sample_rate) {
-            *self = PhaserN::new(self.sample_rate, 0);
-        } else {
-            self.restarting = true;
-            self.joining = true;
-        }
+        self.restarting = true;
+        self.joining = true;
     }
 
-    fn process(&mut self, l: &mut [f32], r: &mut [f32], p: &params::PhaserN, wet: f32, clock: &Clock) {
+    fn process(&mut self, l: &mut [f32], r: &mut [f32], stage: &PhaserNStage, wet: f32, clock: &Clock) {
         dsp::sanitize(l, r);
         let n = l.len().min(r.len());
-        let quiet = Silence::trailing(l, r);
-        self.run(&mut l[..n], &mut r[..n], p, wet.clamp(0.0, 1.0), clock);
-        self.silence.passed(quiet.min(Silence::trailing(l, r)), n);
+        self.run(&mut l[..n], &mut r[..n], stage, wet.clamp(0.0, 1.0), clock);
+    }
+
+    fn bounded(out: [f32; 2], _: [f32; 2], _: &mut Guard) -> [f32; 2] {
+        let knee = dsp::db_to_gain(CAP_KNEE_DB);
+        let room = dsp::db_to_gain(CAP_TOP_DB) - knee;
+        out.map(|x| capped(f64::from(x), knee, room))
     }
 }

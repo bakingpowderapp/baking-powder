@@ -209,6 +209,21 @@ pub const fn three_by_two<P>(mut cells: [Cell<P>; 6]) -> [Cell<P>; 6] {
     cells
 }
 
+pub const fn four_by_two<P>(mut cells: [Cell<P>; 8]) -> [Cell<P>; 8] {
+    let height = (ROWS - READOUT_ROWS) / 2;
+    let span = COLUMNS / 4;
+    let left = (COLUMNS - 4 * span) / 2;
+    let mut i = 0;
+    while i < 8 {
+        cells[i].row = (i as i32 / 4) * height;
+        cells[i].column = left + (i as i32 % 4) * span;
+        cells[i].span = span;
+        cells[i].height = height;
+        i += 1;
+    }
+    cells
+}
+
 pub(super) fn covers<P>(cell: &Cell<P>, row: i32, column: i32) -> bool {
     row >= cell.row && row < cell.row + cell.height && column >= cell.column && column < cell.column + cell.span
 }

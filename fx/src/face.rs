@@ -56,6 +56,7 @@ pub(crate) mod compressor;
 pub(crate) mod delay;
 pub(crate) mod eq;
 pub(crate) mod flanger;
+pub(crate) mod flanger_n;
 pub(crate) mod freak;
 pub(crate) mod gate;
 pub(crate) mod parallel;
@@ -84,6 +85,7 @@ macro_rules! each {
             Params::Delay($p) => { let $cells: &[Cell<Delay>] = &delay::CELLS; $body }
             Params::Eq($p) => { let $cells: &[Cell<Eq>] = &eq::CELLS; $body }
             Params::Flanger($p) => { let $cells: &[Cell<Flanger>] = &flanger::CELLS; $body }
+            Params::FlangerN($p) => { let $cells: &[Cell<params::FlangerN>] = &flanger_n::CELLS; $body }
             Params::Freak($p) => { let $cells: &[Cell<Freak>] = &freak::CELLS; $body }
             Params::Gate($p) => { let $cells: &[Cell<Gate>] = &gate::CELLS; $body }
             Params::Parallel($p) => { let $cells: &[Cell<Parallel>] = &parallel::CELLS; $body }

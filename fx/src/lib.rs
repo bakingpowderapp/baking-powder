@@ -8,6 +8,7 @@ mod delay;
 mod eq;
 mod face;
 mod flanger;
+mod flanger_n;
 mod freak;
 mod gate;
 mod keyed;
@@ -382,6 +383,7 @@ effects! {
     Delay: delay, "Delay", "delay";
     Eq: eq, "EQ", "eq";
     Flanger: flanger, "Flanger", "flanger";
+    FlangerN: flanger_n, "Flanger N", "flanger-n";
     Freak: freak, "Freak", "freak";
     Gate: gate, "Gate", "gate";
     VolumeLfo: volume_lfo, "LFO", "volume-lfo";

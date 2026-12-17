@@ -35,6 +35,7 @@ pub mod compressor;
 pub mod delay;
 pub mod eq;
 pub mod flanger;
+pub mod flanger_n;
 pub mod freak;
 pub mod gate;
 pub mod parallel;
@@ -55,6 +56,7 @@ pub use compressor::Compressor;
 pub use delay::{Delay, DelayMode};
 pub use eq::{BandPass, Channel, Eq, EqBand, PassBand, Shape};
 pub use flanger::{Flanger, FlangerMode, FlangerShape, FlangerStage};
+pub use flanger_n::FlangerN;
 pub use freak::{BandStereo, Curve, DetectMode, DetectSlope, DetectStereo, FLIP_LABELS, Freak, FreakSlope, RippleShape};
 pub use gate::Gate;
 pub use parallel::{Chain, Parallel};
@@ -145,6 +147,7 @@ impl Params {
             Params::Chorus(p) => input(!steady || p.reacts()),
             Params::ChorusN(_) => Reacts::NEVER,
             Params::Flanger(p) => input(!steady || p.reacts()),
+            Params::FlangerN(p) => input(!steady || p.reacts()),
             Params::Phaser(p) => input(!steady || p.reacts()),
             Params::Utility(p) => input(p.limit),
             Params::Gate(p) => Reacts { input: !p.signalled(), signal: p.signalled() },

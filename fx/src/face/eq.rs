@@ -39,7 +39,7 @@ pub(crate) fn draw_held(face: &Face, list: &mut DrawList, rows: i32, eq: &Eq, pi
     }
     let cell = face::cell_rect(sol, rows);
     let left = cell.x + cell.w + HELD_PAD;
-    let right = CELLS.iter().filter(|other| face::seen(other, view) && other.row == sol.row && other.column > sol.column).map(|other| face::cell_rect(other, rows).x).min().unwrap_or(face::W - face::FRAME) - HELD_PAD;
+    let right = CELLS.iter().filter(|other| face::seen(other, view) && other.row < sol.row + sol.height && sol.row < other.row + other.height && other.column > sol.column).map(|other| face::cell_rect(other, rows).x).min().unwrap_or(face::W - face::FRAME) - HELD_PAD;
     let Some(text) = fitted(&parts, font::glyphs_in(right - left, LABEL_SCALE)) else {
         return;
     };

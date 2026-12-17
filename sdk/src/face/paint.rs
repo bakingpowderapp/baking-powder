@@ -9,6 +9,7 @@ const BRACKET: i32 = 5;
 const BRACKET_INSET: i32 = 2;
 const TITLE_INSET: i32 = 3;
 const TITLE_RISE: i32 = 4;
+const LABEL_GLYPHS: i32 = 8;
 
 pub fn draw_dot(list: &mut DrawList, x: i32, y: i32) {
     list.fill(Rect::new(x - 1, y - 1, DOT + 2, DOT + 2), Tone::Ground);
@@ -16,11 +17,17 @@ pub fn draw_dot(list: &mut DrawList, x: i32, y: i32) {
 }
 
 pub fn cell_rect<P>(cell: &Cell<P>, rows: i32) -> Rect {
-    Rect::new(cell.column * PITCH, (rows + cell.row) * PITCH, cell.span * PITCH + FRAME, CELL)
+    Rect::new(cell.column * PITCH, (rows + cell.row) * PITCH, cell.span * PITCH + FRAME, cell.height * PITCH + FRAME)
 }
 
-pub(super) fn slot_of<P>(cell: &Cell<P>) -> (i32, i32, i32) {
-    (cell.row, cell.column, cell.span)
+pub(super) fn slot_of<P>(cell: &Cell<P>) -> (i32, i32, i32, i32) {
+    (cell.row, cell.column, cell.span, cell.height)
+}
+
+pub(super) fn label_scale(rect: Rect) -> i32 {
+    let rows = (rect.h - FRAME) / PITCH;
+    let across = interior(rect).w / (LABEL_GLYPHS * font::ADVANCE);
+    (rows * LABEL_SCALE).min(across).max(LABEL_SCALE)
 }
 
 pub fn readout_rect(rows: i32) -> Rect {
@@ -117,7 +124,7 @@ pub fn panel_rect(anchor: Rect, options: &[&str], icon_w: i32, bounds: Rect) -> 
     let widest = options.iter().map(|option| font::width(option, LABEL_SCALE)).max().unwrap_or(0);
     let w = anchor.w.max(PANEL_MIN_W).max(widest + icon_w + 2 * OPTION_PAD + 2 * FRAME);
     let h = options.len() as i32 * OPTION_H + 2 * FRAME;
-    Rect::new(anchor.x.min(bounds.x + bounds.w - w), (anchor.y + CELL - FRAME).min(bounds.y + bounds.h - h), w, h)
+    Rect::new(anchor.x.min(bounds.x + bounds.w - w), (anchor.y + anchor.h - FRAME).min(bounds.y + bounds.h - h), w, h)
 }
 
 pub fn option_rect(panel: Rect, index: usize) -> Rect {
@@ -168,46 +175,50 @@ pub fn draw_entry_cell(list: &mut DrawList, rect: Rect, text: &str, hint: &str) 
     }
 }
 
-fn fill_rise(travel: f64) -> Option<(i32, i32, i32)> {
+fn fill_rise(travel: f64, height: i32) -> Option<(i32, i32, i32)> {
     if travel < EPSILON {
         return None;
     }
-    let h = ((travel * f64::from(INTERIOR)).round() as i32).clamp(1, INTERIOR);
-    Some((INTERIOR - h, INTERIOR - 1, INTERIOR - h))
+    let h = ((travel * f64::from(height)).round() as i32).clamp(1, height);
+    Some((height - h, height - 1, height - h))
 }
 
-fn fill_centre(travel: f64) -> Option<(i32, i32, i32)> {
+fn fill_centre(travel: f64, height: i32) -> Option<(i32, i32, i32)> {
+    let centre = height / 2;
     let offset = travel - 0.5;
     if offset.abs() < EPSILON {
         return None;
     }
-    let h = ((offset.abs() * f64::from(2 * CENTRE)).round() as i32).clamp(1, CENTRE);
-    Some(if offset > 0.0 { (CENTRE - h, CENTRE, CENTRE - h) } else { (CENTRE, CENTRE + h, CENTRE + h) })
+    let h = ((offset.abs() * f64::from(2 * centre)).round() as i32).clamp(1, centre);
+    Some(if offset > 0.0 { (centre - h, centre, centre - h) } else { (centre, centre + h, centre + h) })
 }
 
-pub(super) fn fill_rows(centre: bool, travel: f64) -> Option<(i32, i32, i32)> {
-    if centre { fill_centre(travel) } else { fill_rise(travel) }
+pub(super) fn fill_rows(centre: bool, travel: f64, height: i32) -> Option<(i32, i32, i32)> {
+    if centre { fill_centre(travel, height) } else { fill_rise(travel, height) }
 }
 
-pub(super) fn draw_arrow(list: &mut DrawList, inner: Rect, fill: Option<(i32, i32, i32)>, ink: Tone) {
+pub(super) fn draw_arrow(list: &mut DrawList, inner: Rect, fill: Option<(i32, i32, i32)>, ink: Tone, scale: i32) {
     for row in 0..=ARROW_W / 2 {
-        let w = ARROW_W - 2 * row;
-        let y = inner.h - ARROW_RISE + row;
-        let filled = fill.is_some_and(|(lo, hi, _)| (lo..=hi).contains(&y));
-        list.fill(Rect::new(inner.x + (inner.w - w) / 2, inner.y + y, w, 1), if filled { Tone::Ground } else { ink });
+        let w = (ARROW_W - 2 * row) * scale;
+        for line in 0..scale {
+            let y = inner.h - (ARROW_RISE - row) * scale + line;
+            let filled = fill.is_some_and(|(lo, hi, _)| (lo..=hi).contains(&y));
+            list.fill(Rect::new(inner.x + (inner.w - w) / 2, inner.y + y, w, 1), if filled { Tone::Ground } else { ink });
+        }
     }
 }
 
-pub(super) fn draw_brackets(list: &mut DrawList, inner: Rect, ink: Tone) {
-    let (left, top) = (inner.x + BRACKET_INSET, inner.y + BRACKET_INSET);
-    let (right, bottom) = (inner.x + inner.w - BRACKET_INSET, inner.y + inner.h - BRACKET_INSET);
-    for x in [left, right - BRACKET] {
-        list.fill(Rect::new(x, top, BRACKET, 1), ink);
-        list.fill(Rect::new(x, bottom - 1, BRACKET, 1), ink);
+pub(super) fn draw_brackets(list: &mut DrawList, inner: Rect, ink: Tone, scale: i32) {
+    let (inset, reach) = (BRACKET_INSET * scale, BRACKET * scale);
+    let (left, top) = (inner.x + inset, inner.y + inset);
+    let (right, bottom) = (inner.x + inner.w - inset, inner.y + inner.h - inset);
+    for x in [left, right - reach] {
+        list.fill(Rect::new(x, top, reach, scale), ink);
+        list.fill(Rect::new(x, bottom - scale, reach, scale), ink);
     }
-    for y in [top, bottom - BRACKET] {
-        list.fill(Rect::new(left, y, 1, BRACKET), ink);
-        list.fill(Rect::new(right - 1, y, 1, BRACKET), ink);
+    for y in [top, bottom - reach] {
+        list.fill(Rect::new(left, y, scale, reach), ink);
+        list.fill(Rect::new(right - scale, y, scale, reach), ink);
     }
 }
 
@@ -225,66 +236,74 @@ fn fill_pan(travel: f64, width: i32) -> Option<(i32, i32, i32)> {
     Some(if offset > 0.0 { (near, far + w, far + w) } else { (near - w, far, near - w) })
 }
 
-pub(super) fn draw_pan_cell(list: &mut DrawList, rect: Rect, travel: f64, label: &str, hovered: bool) {
+pub(super) fn draw_pan_cell(list: &mut DrawList, rect: Rect, travel: f64, label: &str, hovered: bool, scale: i32) {
     let inner = interior(rect);
-    let label = &fit(label, inner.w);
+    let label = &fit_scaled(label, inner.w, scale);
     list.frame(rect, FRAME, Tone::Ink100);
     if hovered {
         list.fill(inner, Tone::Ink25);
     }
     let (near, far) = pan_centre(inner.w);
     list.fill(Rect::new(inner.x + near, inner.y, far - near + 1, inner.h), Tone::Ink25);
-    let x = inner.x + (inner.w - font::width(label, LABEL_SCALE)) / 2;
-    let y = inner.y + (inner.h - font::GLYPH_H * LABEL_SCALE) / 2;
+    let x = inner.x + (inner.w - font::width(label, scale)) / 2;
+    let y = inner.y + (inner.h - font::GLYPH_H * scale) / 2;
     match fill_pan(travel, inner.w) {
         Some((lo, hi, cap)) => {
             list.fill(Rect::new(inner.x + lo, inner.y, hi - lo + 1, inner.h), Tone::Ink75);
             list.fill(Rect::new(inner.x + cap, inner.y, 1, inner.h), Tone::Ink100);
-            list.text_between(x, y, label, inner.x + lo, inner.x + hi + 1, Tone::Ground, Tone::Ink100, LABEL_SCALE);
+            list.text_between(x, y, label, inner.x + lo, inner.x + hi + 1, Tone::Ground, Tone::Ink100, scale);
         }
-        None => list.text(x, y, label, Tone::Ink100, LABEL_SCALE),
+        None => list.text(x, y, label, Tone::Ink100, scale),
     }
 }
 
 pub fn fit(label: &str, width: i32) -> String {
-    if font::width(label, LABEL_SCALE) <= width {
+    fit_scaled(label, width, LABEL_SCALE)
+}
+
+fn fit_scaled(label: &str, width: i32, scale: i32) -> String {
+    if font::width(label, scale) <= width {
         return String::from(label);
     }
-    font::shortened(label.split(' ').next().unwrap_or(label), font::glyphs_in(width, LABEL_SCALE))
+    font::shortened(label.split(' ').next().unwrap_or(label), font::glyphs_in(width, scale))
 }
 
 pub fn draw_value_cell(list: &mut DrawList, rect: Rect, centre: bool, travel: f64, label: &str, hovered: bool) {
+    scaled_value_cell(list, rect, centre, travel, label, hovered, LABEL_SCALE);
+}
+
+pub(super) fn scaled_value_cell(list: &mut DrawList, rect: Rect, centre: bool, travel: f64, label: &str, hovered: bool, scale: i32) {
     let inner = interior(rect);
-    let label = &fit(label, inner.w);
+    let label = &fit_scaled(label, inner.w, scale);
     list.frame(rect, FRAME, Tone::Ink100);
     if hovered {
         list.fill(inner, Tone::Ink25);
     }
     if centre {
-        list.fill(Rect::new(inner.x, inner.y + CENTRE, inner.w, 1), Tone::Ink25);
+        list.fill(Rect::new(inner.x, inner.y + inner.h / 2, inner.w, 1), Tone::Ink25);
     }
-    let fill = fill_rows(centre, travel);
-    let x = inner.x + (inner.w - font::width(label, LABEL_SCALE)) / 2;
-    let y = inner.y + (inner.h - font::GLYPH_H * LABEL_SCALE) / 2;
+    let fill = fill_rows(centre, travel, inner.h);
+    let x = inner.x + (inner.w - font::width(label, scale)) / 2;
+    let y = inner.y + (inner.h - font::GLYPH_H * scale) / 2;
     match fill {
         Some((lo, hi, cap)) => {
             list.fill(Rect::new(inner.x, inner.y + lo, inner.w, hi - lo + 1), Tone::Ink75);
             list.fill(Rect::new(inner.x, inner.y + cap, inner.w, 1), Tone::Ink100);
-            list.text_band(x, y, label, inner.y + lo, inner.y + hi + 1, Tone::Ground, Tone::Ink100, LABEL_SCALE);
+            list.text_band(x, y, label, inner.y + lo, inner.y + hi + 1, Tone::Ground, Tone::Ink100, scale);
         }
-        None => list.text(x, y, label, Tone::Ink100, LABEL_SCALE),
+        None => list.text(x, y, label, Tone::Ink100, scale),
     }
 }
 
-fn draw_chevron(list: &mut DrawList, x: i32, y: i32, direction: i32, ink: Tone) {
+fn draw_chevron(list: &mut DrawList, x: i32, y: i32, direction: i32, ink: Tone, scale: i32) {
     for row in 0..CHEVRON_H {
         let reach = (row - CHEVRON_H / 2).abs();
         let column = if direction < 0 { reach } else { CHEVRON_W - 1 - reach };
-        list.fill(Rect::new(x + column, y + row, 1, 1), ink);
+        list.fill(Rect::new(x + column * scale, y + row * scale, scale, scale), ink);
     }
 }
 
-pub(super) fn draw_pick_cell(list: &mut DrawList, rect: Rect, label: &str, zone: i32) {
+pub(super) fn draw_pick_cell(list: &mut DrawList, rect: Rect, label: &str, zone: i32, scale: i32) {
     let inner = interior(rect);
     list.frame(rect, FRAME, Tone::Ink100);
     let third = inner.w / 3;
@@ -294,9 +313,10 @@ pub(super) fn draw_pick_cell(list: &mut DrawList, rect: Rect, label: &str, zone:
         _ => (inner.x + third, inner.w - 2 * third),
     };
     list.fill(Rect::new(x, inner.y, w, inner.h), Tone::Ink25);
-    list.text_centered(inner, &fit(label, inner.w), Tone::Ink100, LABEL_SCALE);
-    draw_chevron(list, inner.x + CHEVRON_INSET, inner.y + CHEVRON_INSET, -1, Tone::Ink100);
-    draw_chevron(list, inner.x + inner.w - CHEVRON_INSET - CHEVRON_W, inner.y + CHEVRON_INSET, 1, Tone::Ink100);
+    list.text_centered(inner, &fit_scaled(label, inner.w, scale), Tone::Ink100, scale);
+    let inset = CHEVRON_INSET * scale;
+    draw_chevron(list, inner.x + inset, inner.y + inset, -1, Tone::Ink100, scale);
+    draw_chevron(list, inner.x + inner.w - inset - CHEVRON_W * scale, inner.y + inset, 1, Tone::Ink100, scale);
 }
 
 pub fn lit(list: &mut DrawList, rect: Rect, on: bool, hovered: bool) -> (Rect, Tone) {
@@ -319,12 +339,16 @@ pub fn draw_grip(list: &mut DrawList, inner: Rect, ink: Tone) {
     }
 }
 
-pub(super) fn draw_title(list: &mut DrawList, rect: Rect, label: &str) {
-    list.text(rect.x + FRAME + TITLE_INSET, rect.y + PITCH - TITLE_RISE - font::GLYPH_H * LABEL_SCALE, label, Tone::Ink50, LABEL_SCALE);
+pub(super) fn draw_title(list: &mut DrawList, rect: Rect, label: &str, scale: i32) {
+    list.text(rect.x + FRAME + TITLE_INSET * scale, rect.y + rect.h - FRAME - (TITLE_RISE + font::GLYPH_H) * scale, label, Tone::Ink50, scale);
 }
 
 pub fn draw_word_cell(list: &mut DrawList, rect: Rect, label: &str, on: bool, hovered: bool) {
+    scaled_word_cell(list, rect, label, on, hovered, LABEL_SCALE);
+}
+
+pub(super) fn scaled_word_cell(list: &mut DrawList, rect: Rect, label: &str, on: bool, hovered: bool, scale: i32) {
     let (inner, ink) = lit(list, rect, on, hovered);
-    list.text_centered(inner, &fit(label, inner.w), ink, LABEL_SCALE);
+    list.text_centered(inner, &fit_scaled(label, inner.w, scale), ink, scale);
 }
 

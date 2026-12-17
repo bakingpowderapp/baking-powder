@@ -29,7 +29,6 @@ pub const READOUT_ROWS: i32 = 7;
 pub const NO_READOUT: i32 = 0;
 pub const INTERIOR: i32 = CELL - 2 * FRAME;
 pub const LABEL_SCALE: i32 = 1;
-const CENTRE: i32 = INTERIOR / 2;
 pub const THROW: f64 = 150.0;
 const EPSILON: f64 = 1e-4;
 const READOUT_PAD: i32 = 10;
@@ -864,8 +863,8 @@ impl Face {
         list.frame(grid_rect(rows), FRAME, Tone::Ink100);
         for row in 0..ROWS - rows {
             for column in 0..COLUMNS {
-                let filling = cells.iter().position(|cell| self.shows(cell) && cell.row == row && column >= cell.column && column < cell.column + cell.span);
-                if let Some(index) = filling.filter(|&index| cells[index].column == column) {
+                let filling = cells.iter().position(|cell| self.shows(cell) && covers(cell, row, column));
+                if let Some(index) = filling.filter(|&index| (cells[index].row, cells[index].column) == (row, column)) {
                     self.draw_cell(list, rows, cells, self.live(cells, patch, index).unwrap_or(index), patch);
                 }
             }
@@ -950,34 +949,35 @@ impl Face {
         let value = (cell.param.get)(patch);
         let open = self.panel.is_some_and(|panel| panel.cell == index);
         let label = cell.label_of(patch);
+        let scale = label_scale(rect);
         match cell.kind {
-            Toggle => draw_word_cell(list, rect, label, value >= 0.5, hovered),
-            Switch => draw_word_cell(list, rect, word(cell, value), false, hovered),
+            Toggle => scaled_word_cell(list, rect, label, value >= 0.5, hovered, scale),
+            Switch => scaled_word_cell(list, rect, word(cell, value), false, hovered, scale),
             Pick => {
                 let options = self.options(cell);
                 let option = options.get(value.round() as usize).copied().unwrap_or("");
                 match zone.filter(|_| hovered && !open && cell.span >= 2) {
-                    Some(zone) => draw_pick_cell(list, rect, option, zone),
-                    None => draw_word_cell(list, rect, option, open, hovered),
+                    Some(zone) => draw_pick_cell(list, rect, option, zone, scale),
+                    None => scaled_word_cell(list, rect, option, open, hovered, scale),
                 }
             }
-            Rise | Centre => draw_value_cell(list, rect, cell.kind == Centre, cell.scale_of(patch).travel(value), label, hovered),
-            Pan => draw_pan_cell(list, rect, cell.scale_of(patch).travel(value), label, hovered),
-            Button(_) => draw_word_cell(list, rect, label, false, hovered),
-            Page(index) => draw_word_cell(list, rect, label, self.page == index, hovered),
-            Open(first, count) => draw_word_cell(list, rect, label, self.opened(first, count), hovered),
-            Title => draw_title(list, rect, label),
+            Rise | Centre => scaled_value_cell(list, rect, cell.kind == Centre, cell.scale_of(patch).travel(value), label, hovered, scale),
+            Pan => draw_pan_cell(list, rect, cell.scale_of(patch).travel(value), label, hovered, scale),
+            Button(_) => scaled_word_cell(list, rect, label, false, hovered, scale),
+            Page(index) => scaled_word_cell(list, rect, label, self.page == index, hovered, scale),
+            Open(first, count) => scaled_word_cell(list, rect, label, self.opened(first, count), hovered, scale),
+            Title => draw_title(list, rect, label, scale),
         }
         if cell.kind == Toggle {
-            draw_brackets(list, interior(rect), if value >= 0.5 { Tone::Ground } else { Tone::Ink100 });
+            draw_brackets(list, interior(rect), if value >= 0.5 { Tone::Ground } else { Tone::Ink100 }, scale);
         }
         if cell.kind == Pick || cell.menu.is_some() {
             let fill = match cell.kind {
-                Rise | Centre => fill_rows(cell.kind == Centre, cell.scale_of(patch).travel(value)),
+                Rise | Centre => fill_rows(cell.kind == Centre, cell.scale_of(patch).travel(value), interior(rect).h),
                 _ => None,
             };
             let lit = open && cell.kind == Pick;
-            draw_arrow(list, interior(rect), fill, if lit { Tone::Ground } else { Tone::Ink100 });
+            draw_arrow(list, interior(rect), fill, if lit { Tone::Ground } else { Tone::Ink100 }, scale);
         }
         if picked {
             let inked = (matches!(cell.kind, Toggle) && value >= 0.5) || open;

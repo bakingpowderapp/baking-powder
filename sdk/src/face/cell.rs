@@ -51,6 +51,7 @@ pub struct Cell<P: 'static> {
     pub row: i32,
     pub column: i32,
     pub span: i32,
+    pub height: i32,
     pub kind: Kind,
     pub label: &'static str,
     pub named: Option<fn(&P) -> &'static str>,
@@ -101,15 +102,15 @@ pub fn never<P>(_: &P) -> bool {
 }
 
 pub const fn value<P>(kind: Kind, row: i32, column: i32, label: &'static str, param: Param<P>, format: Format) -> Cell<P> {
-    Cell { row, column, span: 1, kind, label, named: None, menu: None, param, scaled: None, format, options: &[], inert: never, refuses: never, icon: None, tempo: None, desc: "", page: None, pages: 1, held: false, tray: None }
+    Cell { row, column, span: 1, height: 1, kind, label, named: None, menu: None, param, scaled: None, format, options: &[], inert: never, refuses: never, icon: None, tempo: None, desc: "", page: None, pages: 1, held: false, tray: None }
 }
 
 pub const fn toggle<P>(row: i32, column: i32, label: &'static str, band: &'static str, param: &'static str, field: Field<P>) -> Cell<P> {
-    Cell { row, column, span: 1, kind: Kind::Toggle, label, named: None, menu: None, param: Param::new(band, param, field, Scale::Steps(&OFF_ON)), scaled: None, format: Format::Percent, options: &[], inert: never, refuses: never, icon: None, tempo: None, desc: "", page: None, pages: 1, held: false, tray: None }
+    Cell { row, column, span: 1, height: 1, kind: Kind::Toggle, label, named: None, menu: None, param: Param::new(band, param, field, Scale::Steps(&OFF_ON)), scaled: None, format: Format::Percent, options: &[], inert: never, refuses: never, icon: None, tempo: None, desc: "", page: None, pages: 1, held: false, tray: None }
 }
 
 pub const fn switch<P>(row: i32, column: i32, words: &'static [&'static str], band: &'static str, param: &'static str, field: Field<P>) -> Cell<P> {
-    Cell { row, column, span: 1, kind: Kind::Switch, label: "", named: None, menu: None, param: Param::new(band, param, field, Scale::Steps(worded(words))), scaled: None, format: Format::Percent, options: words, inert: never, refuses: never, icon: None, tempo: None, desc: "", page: None, pages: 1, held: false, tray: None }
+    Cell { row, column, span: 1, height: 1, kind: Kind::Switch, label: "", named: None, menu: None, param: Param::new(band, param, field, Scale::Steps(worded(words))), scaled: None, format: Format::Percent, options: words, inert: never, refuses: never, icon: None, tempo: None, desc: "", page: None, pages: 1, held: false, tray: None }
 }
 
 const fn worded(words: &'static [&'static str]) -> &'static [&'static str] {
@@ -121,15 +122,15 @@ const fn chosen(options: &'static [&'static str]) -> Scale {
 }
 
 pub const fn pick<P>(row: i32, column: i32, span: i32, band: &'static str, param: &'static str, field: Field<P>, options: &'static [&'static str]) -> Cell<P> {
-    Cell { row, column, span, kind: Kind::Pick, label: "", named: None, menu: None, param: Param::new(band, param, field, chosen(options)), scaled: None, format: Format::Integer, options, inert: never, refuses: never, icon: None, tempo: None, desc: "", page: None, pages: 1, held: false, tray: None }
+    Cell { row, column, span, height: 1, kind: Kind::Pick, label: "", named: None, menu: None, param: Param::new(band, param, field, chosen(options)), scaled: None, format: Format::Integer, options, inert: never, refuses: never, icon: None, tempo: None, desc: "", page: None, pages: 1, held: false, tray: None }
 }
 
 pub const fn button<P>(row: i32, column: i32, label: &'static str, band: &'static str, param: &'static str, act: Act) -> Cell<P> {
-    Cell { row, column, span: 1, kind: Kind::Button(act), label, named: None, menu: None, param: Param::new(band, param, field!(zero, ignore), UNIT), scaled: None, format: Format::Percent, options: &[], inert: never, refuses: never, icon: None, tempo: None, desc: "", page: None, pages: 1, held: false, tray: None }
+    Cell { row, column, span: 1, height: 1, kind: Kind::Button(act), label, named: None, menu: None, param: Param::new(band, param, field!(zero, ignore), UNIT), scaled: None, format: Format::Percent, options: &[], inert: never, refuses: never, icon: None, tempo: None, desc: "", page: None, pages: 1, held: false, tray: None }
 }
 
 pub const fn page<P>(row: i32, column: i32, label: &'static str, band: &'static str, param: &'static str, index: usize) -> Cell<P> {
-    Cell { row, column, span: 1, kind: Kind::Page(index), label, named: None, menu: None, param: Param::new(band, param, field!(zero, ignore), UNIT), scaled: None, format: Format::Percent, options: &[], inert: never, refuses: never, icon: None, tempo: None, desc: "", page: None, pages: 1, held: false, tray: None }
+    Cell { row, column, span: 1, height: 1, kind: Kind::Page(index), label, named: None, menu: None, param: Param::new(band, param, field!(zero, ignore), UNIT), scaled: None, format: Format::Percent, options: &[], inert: never, refuses: never, icon: None, tempo: None, desc: "", page: None, pages: 1, held: false, tray: None }
 }
 
 pub const fn open<P>(row: i32, column: i32, label: &'static str, band: &'static str, param: &'static str, first: usize, count: usize) -> Cell<P> {
@@ -186,6 +187,30 @@ pub const fn paged<P>(cell: Cell<P>, page: usize) -> Cell<P> {
 
 pub const fn wide<P>(cell: Cell<P>, span: i32) -> Cell<P> {
     Cell { span, ..cell }
+}
+
+pub const fn tall<P>(cell: Cell<P>, rows: i32) -> Cell<P> {
+    Cell { height: rows, ..cell }
+}
+
+pub const fn three_by_two<P>(mut cells: [Cell<P>; 6]) -> [Cell<P>; 6] {
+    let height = (ROWS - READOUT_ROWS) / 2;
+    let most = COLUMNS / 3;
+    let span = most - (COLUMNS - most) % 2;
+    let left = (COLUMNS - 3 * span) / 2;
+    let mut i = 0;
+    while i < 6 {
+        cells[i].row = (i as i32 / 3) * height;
+        cells[i].column = left + (i as i32 % 3) * span;
+        cells[i].span = span;
+        cells[i].height = height;
+        i += 1;
+    }
+    cells
+}
+
+pub(super) fn covers<P>(cell: &Cell<P>, row: i32, column: i32) -> bool {
+    row >= cell.row && row < cell.row + cell.height && column >= cell.column && column < cell.column + cell.span
 }
 
 pub const fn held<P>(cell: Cell<P>) -> Cell<P> {

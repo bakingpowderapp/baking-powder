@@ -303,7 +303,7 @@ fn draw_chevron(list: &mut DrawList, x: i32, y: i32, direction: i32, ink: Tone, 
     }
 }
 
-pub(super) fn draw_pick_cell(list: &mut DrawList, rect: Rect, label: &str, zone: i32, scale: i32) {
+pub(super) fn draw_pick_cell(list: &mut DrawList, rect: Rect, heading: Option<&str>, label: &str, zone: i32, scale: i32) {
     let inner = interior(rect);
     list.frame(rect, FRAME, Tone::Ink100);
     let third = inner.w / 3;
@@ -313,7 +313,7 @@ pub(super) fn draw_pick_cell(list: &mut DrawList, rect: Rect, label: &str, zone:
         _ => (inner.x + third, inner.w - 2 * third),
     };
     list.fill(Rect::new(x, inner.y, w, inner.h), Tone::Ink25);
-    list.text_centered(inner, &fit_scaled(label, inner.w, scale), Tone::Ink100, scale);
+    draw_words(list, inner, heading, label, Tone::Ink100, scale);
     let inset = CHEVRON_INSET * scale;
     draw_chevron(list, inner.x + inset, inner.y + inset, -1, Tone::Ink100, scale);
     draw_chevron(list, inner.x + inner.w - inset - CHEVRON_W * scale, inner.y + inset, 1, Tone::Ink100, scale);
@@ -344,11 +344,21 @@ pub(super) fn draw_title(list: &mut DrawList, rect: Rect, label: &str, scale: i3
 }
 
 pub fn draw_word_cell(list: &mut DrawList, rect: Rect, label: &str, on: bool, hovered: bool) {
-    scaled_word_cell(list, rect, label, on, hovered, LABEL_SCALE);
+    scaled_word_cell(list, rect, None, label, on, hovered, LABEL_SCALE);
 }
 
-pub(super) fn scaled_word_cell(list: &mut DrawList, rect: Rect, label: &str, on: bool, hovered: bool, scale: i32) {
+pub(super) fn scaled_word_cell(list: &mut DrawList, rect: Rect, heading: Option<&str>, label: &str, on: bool, hovered: bool, scale: i32) {
     let (inner, ink) = lit(list, rect, on, hovered);
-    list.text_centered(inner, &fit_scaled(label, inner.w, scale), ink, scale);
+    draw_words(list, inner, heading, label, ink, scale);
+}
+
+fn draw_words(list: &mut DrawList, inner: Rect, heading: Option<&str>, label: &str, ink: Tone, scale: i32) {
+    let Some(heading) = heading else {
+        list.text_centered(inner, &fit_scaled(label, inner.w, scale), ink, scale);
+        return;
+    };
+    let half = inner.h / 2;
+    list.text_centered(Rect::new(inner.x, inner.y, inner.w, half), &fit_scaled(heading, inner.w, scale), ink, scale);
+    list.text_centered(Rect::new(inner.x, inner.y + half, inner.w, inner.h - half), &fit_scaled(label, inner.w, scale), ink, scale);
 }
 

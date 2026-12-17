@@ -92,6 +92,13 @@ impl<P> Cell<P> {
         self.named.map_or(self.param.name, |named| named(patch))
     }
 
+    pub(super) fn called(&self, patch: &P) -> &'static str {
+        match self.label_of(patch) {
+            "" => self.param.name,
+            label => label,
+        }
+    }
+
     pub(super) fn scale_of(&self, patch: &P) -> Scale {
         self.scaled.map_or(self.param.scale, |scaled| scaled(patch))
     }

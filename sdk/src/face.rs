@@ -948,24 +948,26 @@ impl Face {
         }
         let value = (cell.param.get)(patch);
         let open = self.panel.is_some_and(|panel| panel.cell == index);
-        let label = cell.label_of(patch);
+        let tall = cell.height > 1;
+        let label = if tall { cell.called(patch) } else { cell.label_of(patch) };
+        let heading = tall.then_some(label);
         let scale = label_scale(rect);
         match cell.kind {
-            Toggle => scaled_word_cell(list, rect, label, value >= 0.5, hovered, scale),
-            Switch => scaled_word_cell(list, rect, word(cell, value), false, hovered, scale),
+            Toggle => scaled_word_cell(list, rect, None, label, value >= 0.5, hovered, scale),
+            Switch => scaled_word_cell(list, rect, heading, word(cell, value), false, hovered, scale),
             Pick => {
                 let options = self.options(cell);
                 let option = options.get(value.round() as usize).copied().unwrap_or("");
                 match zone.filter(|_| hovered && !open && cell.span >= 2) {
-                    Some(zone) => draw_pick_cell(list, rect, option, zone, scale),
-                    None => scaled_word_cell(list, rect, option, open, hovered, scale),
+                    Some(zone) => draw_pick_cell(list, rect, heading, option, zone, scale),
+                    None => scaled_word_cell(list, rect, heading, option, open, hovered, scale),
                 }
             }
             Rise | Centre => scaled_value_cell(list, rect, cell.kind == Centre, cell.scale_of(patch).travel(value), label, hovered, scale),
             Pan => draw_pan_cell(list, rect, cell.scale_of(patch).travel(value), label, hovered, scale),
-            Button(_) => scaled_word_cell(list, rect, label, false, hovered, scale),
-            Page(index) => scaled_word_cell(list, rect, label, self.page == index, hovered, scale),
-            Open(first, count) => scaled_word_cell(list, rect, label, self.opened(first, count), hovered, scale),
+            Button(_) => scaled_word_cell(list, rect, None, label, false, hovered, scale),
+            Page(index) => scaled_word_cell(list, rect, None, label, self.page == index, hovered, scale),
+            Open(first, count) => scaled_word_cell(list, rect, None, label, self.opened(first, count), hovered, scale),
             Title => draw_title(list, rect, label, scale),
         }
         if cell.kind == Toggle {

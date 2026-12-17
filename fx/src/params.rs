@@ -40,6 +40,7 @@ pub mod freak;
 pub mod gate;
 pub mod parallel;
 pub mod phaser;
+pub mod phaser_n;
 pub mod repeat;
 pub mod reverb;
 pub mod sidechain;
@@ -61,6 +62,7 @@ pub use freak::{BandStereo, Curve, DetectMode, DetectSlope, DetectStereo, FLIP_L
 pub use gate::Gate;
 pub use parallel::{Chain, Parallel};
 pub use phaser::{Phaser, PhaserShape, PhaserStage, Routing, STAGES, STAGE_LABELS};
+pub use phaser_n::PhaserN;
 pub use repeat::{Repeat, RepeatStyle};
 pub use reverb::{Reverb, Tank};
 pub use sidechain::Sidechain;
@@ -149,6 +151,7 @@ impl Params {
             Params::Flanger(p) => input(!steady || p.reacts()),
             Params::FlangerN(p) => input(!steady || p.reacts()),
             Params::Phaser(p) => input(!steady || p.reacts()),
+            Params::PhaserN(p) => input(!steady || p.reacts()),
             Params::Utility(p) => input(p.limit),
             Params::Gate(p) => Reacts { input: !p.signalled(), signal: p.signalled() },
             Params::Sidechain(p) => Reacts { input: false, signal: p.signal.track().is_some() },

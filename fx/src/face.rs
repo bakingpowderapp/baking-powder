@@ -61,6 +61,7 @@ pub(crate) mod freak;
 pub(crate) mod gate;
 pub(crate) mod parallel;
 pub(crate) mod phaser;
+pub(crate) mod phaser_n;
 pub(crate) mod repeat;
 pub(crate) mod reverb;
 pub(crate) mod sidechain;
@@ -90,6 +91,7 @@ macro_rules! each {
             Params::Gate($p) => { let $cells: &[Cell<Gate>] = &gate::CELLS; $body }
             Params::Parallel($p) => { let $cells: &[Cell<Parallel>] = &parallel::CELLS; $body }
             Params::Phaser($p) => { let $cells: &[Cell<Phaser>] = &phaser::CELLS; $body }
+            Params::PhaserN($p) => { let $cells: &[Cell<params::PhaserN>] = &phaser_n::CELLS; $body }
             Params::Repeat($p) => { let $cells: &[Cell<Repeat>] = &repeat::CELLS; $body }
             Params::Reverb($p) => { let $cells: &[Cell<Reverb>] = &reverb::CELLS; $body }
             Params::Sidechain($p) => { let $cells: &[Cell<Sidechain>] = &sidechain::CELLS; $body }

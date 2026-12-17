@@ -33,6 +33,8 @@ pub(crate) fn description(kind: Kind, key: &str) -> Option<&'static str> {
         (Kind::FlangerN, "depth") => "sweep as a share of centerMs; 1 swings the delay from about 0 to twice centerMs",
         (Kind::FlangerN, "spread") => "right LFO phase ahead of the left; 1 is half a cycle, 180°, and 0 sweeps both alike",
         (Kind::FlangerN, "highCutHz") => "low-pass on the delay line's input, darkening the delayed sound and every pass of the feedback",
+        (Kind::PhaserN, "depthOctaves") => "the whole sweep's span in octaves, half below centerHz and half above",
+        (Kind::PhaserN, "spread") => "right LFO phase ahead of the left; 1 is half a cycle, 180°, and 0 sweeps both alike",
         (Kind::Gate, "flip") => "invert gate: open below thresholdDb",
         (Kind::Gate, "returnDb") => "closing threshold offset below thresholdDb",
         (Kind::Gate, "releaseMs") => "closing time after holdMs",

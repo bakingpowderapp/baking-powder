@@ -17,6 +17,7 @@ mod net;
 mod parallel;
 pub mod params;
 mod phaser;
+mod phaser_n;
 mod picture;
 mod repeat;
 mod reverb;
@@ -389,6 +390,7 @@ effects! {
     VolumeLfo: volume_lfo, "LFO", "volume-lfo";
     Parallel: parallel, "Parallel", "parallel";
     Phaser: phaser, "Phaser", "phaser";
+    PhaserN: phaser_n, "Phaser N", "phaser-n";
     Repeat: repeat, "Repeat", "repeat";
     Reverb: reverb, "Reverb", "reverb";
     Sidechain: sidechain, "Sidechain", "sidechain";

@@ -57,6 +57,7 @@ pub(crate) mod delay;
 pub(crate) mod eq;
 pub(crate) mod flanger;
 pub(crate) mod flanger_n;
+pub(crate) mod florus;
 pub(crate) mod freak;
 pub(crate) mod gate;
 pub(crate) mod parallel;
@@ -87,6 +88,7 @@ macro_rules! each {
             Params::Eq($p) => { let $cells: &[Cell<Eq>] = &eq::CELLS; $body }
             Params::Flanger($p) => { let $cells: &[Cell<Flanger>] = &flanger::CELLS; $body }
             Params::FlangerN($p) => { let $cells: &[Cell<params::FlangerN>] = &flanger_n::CELLS; $body }
+            Params::Florus($p) => { let $cells: &[Cell<params::Florus>] = &florus::CELLS; $body }
             Params::Freak($p) => { let $cells: &[Cell<Freak>] = &freak::CELLS; $body }
             Params::Gate($p) => { let $cells: &[Cell<Gate>] = &gate::CELLS; $body }
             Params::Parallel($p) => { let $cells: &[Cell<Parallel>] = &parallel::CELLS; $body }
@@ -239,6 +241,7 @@ impl Slot {
             Params::Freak(_) => freak::CELLS.get(cell).and_then(|cell| cell.page).map(|page| page / self.views()),
             Params::Chorus(_) => chorus::CELLS.get(cell).and_then(|cell| cell.page),
             Params::Flanger(_) => flanger::CELLS.get(cell).and_then(|cell| cell.page),
+            Params::Florus(_) => florus::CELLS.get(cell).and_then(|cell| cell.page),
             Params::Phaser(_) => phaser::CELLS.get(cell).and_then(|cell| cell.page),
             Params::Parallel(_) => parallel::CELLS.get(cell).and_then(|cell| cell.page),
             Params::Suppressor(_) => suppressor::CELLS.get(cell).and_then(|cell| cell.page),
@@ -252,6 +255,7 @@ impl Slot {
             Params::Freak(p) => picture.band.unwrap_or(0).min(p.count() - 1) * views + page % views,
             Params::Chorus(p) => picture.band.unwrap_or(0).min(p.count() - 1),
             Params::Flanger(p) => picture.band.unwrap_or(0).min(p.count() - 1),
+            Params::Florus(p) => picture.band.unwrap_or(0).min(p.count() - 1),
             Params::Phaser(p) => picture.band.unwrap_or(0).min(p.count() - 1),
             Params::Parallel(p) => picture.band.unwrap_or(0).min(p.count() - 1),
             Params::Suppressor(p) => picture.band.unwrap_or(0).min(p.count() - 1),
@@ -350,6 +354,7 @@ impl Slot {
             Params::Freak(p) => face.draw(list, rows, &freak::CELLS, p, |list, inner| draw_banded(list, inner, p, strips, spectrum, picture.marks(p), |_, _| {})),
             Params::Chorus(p) => face.draw(list, rows, &chorus::CELLS, p, |list, inner| draw_banded(list, inner, p, strips, spectrum, picture.marks(p), |_, _| {})),
             Params::Flanger(p) => face.draw(list, rows, &flanger::CELLS, p, |list, inner| draw_banded(list, inner, p, strips, spectrum, picture.marks(p), |_, _| {})),
+            Params::Florus(p) => face.draw(list, rows, &florus::CELLS, p, |list, inner| draw_banded(list, inner, p, strips, spectrum, picture.marks(p), |_, _| {})),
             Params::Phaser(p) => face.draw(list, rows, &phaser::CELLS, p, |list, inner| draw_banded(list, inner, p, strips, spectrum, picture.marks(p), |_, _| {})),
             Params::Sidechain(p) => {
                 let shown = face.shown_value(&sidechain::CELLS, p);

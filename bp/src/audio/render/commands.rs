@@ -652,6 +652,7 @@ impl Renderer {
         self.playing = true;
         self.closed_at = None;
         self.meters.ended.store(UNENDED, Ordering::Relaxed);
+        self.arm();
         self.seek(from);
         if settle {
             self.settle_mix();

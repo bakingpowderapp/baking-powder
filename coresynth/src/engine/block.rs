@@ -20,7 +20,7 @@ impl Core {
         let pure: [bool; OSCS] = std::array::from_fn(|k| oscs[k].pure());
         let fm_on: [bool; OSCS] = std::array::from_fn(|k| oscs[k].fm > 0.0 || p.motion.moves(Target::fm_of(k)) || self.ramps.fm_leaving(k));
         let noise = p.noise;
-        if noise.on && !self.last_noise_on {
+        if noise.on && !self.last_noise_on && !self.ramps.noise_lingers() {
             self.noise_smooth = NoiseSmooth { level: noise.level, tone: noise.tone, width: noise.width, high_pass_hz: noise.high_pass_hz, low_pass_hz: noise.low_pass_hz };
         }
         self.last_noise_on = noise.on;
@@ -33,7 +33,8 @@ impl Core {
             s.high_pass_hz += a * (noise.high_pass_hz - s.high_pass_hz);
             s.low_pass_hz += a * (noise.low_pass_hz - s.low_pass_hz);
         }
-        let noise_audible = noise.on && (noise.level > 0.0 || self.noise_smooth.level > 1e-4 || p.motion.moves(Target::Noise));
+        let hissing = noise.on || self.ramps.noise_fading();
+        let noise_audible = hissing && (noise.level > 0.0 || self.noise_smooth.level > 1e-4 || p.motion.moves(Target::Noise));
         self.drift_depth.follow(&p.analog, &self.tempo, self.sample_clock);
         let drift = DriftPlan::of(&p.analog, &self.drift_depth);
         self.respread();
@@ -93,20 +94,20 @@ impl Core {
                 }
             }
             self.set_envelope_times(vi);
-            if noise.on {
+            if hissing {
                 let nv = &mut self.voices[vi].noise.noise;
                 nv.set_sample_rate(sample_rate);
-                nv.set_color(noise.color);
+                nv.set_color(self.ramps.noise_color());
                 nv.set_tone_norm(noise_smooth.tone);
                 nv.set_width(noise_smooth.width);
                 nv.flush_denormals();
             }
         }
         let noise = NoiseBlock {
-            on: noise.on,
-            level: if noise.on { noise_smooth.level } else { 0.0 },
-            high_g: (noise.on && noise.high_pass_hz > Filter::MIN_HZ).then(|| corner(noise_smooth.high_pass_hz, nyquist_guard, sample_rate)),
-            low_g: (noise.on && noise.low_pass_hz < Filter::MAX_HZ).then(|| corner(noise_smooth.low_pass_hz, nyquist_guard, sample_rate)),
+            on: hissing,
+            level: if hissing { noise_smooth.level } else { 0.0 },
+            high_g: (hissing && noise.high_pass_hz > Filter::MIN_HZ).then(|| corner(noise_smooth.high_pass_hz, nyquist_guard, sample_rate)),
+            low_g: (hissing && noise.low_pass_hz < Filter::MAX_HZ).then(|| corner(noise_smooth.low_pass_hz, nyquist_guard, sample_rate)),
         };
         let mut fed_back = Memo::default();
         for i in 0..n {

@@ -2,6 +2,7 @@ use super::{OSCS, Sound, fm_turns, mix_compensation, mod_levels, sign};
 use crate::osc::Stepped;
 use crate::params::{Osc, Params, WAVES, Wave};
 use sdk::dsp::envelope::{GLIDE_SECONDS, frames};
+use sdk::dsp::noise::NoiseColor;
 
 pub(super) trait Lerp: Copy + PartialEq {
     fn toward(self, to: Self, share: f64) -> Self;
@@ -59,6 +60,17 @@ impl<T: Copy + PartialEq> Ramp<T> {
     fn pass(&mut self, n: usize) {
         self.done = (self.done + n).min(self.span);
     }
+
+    fn follow(&mut self, to: T) {
+        if to == self.to {
+            return;
+        }
+        if !self.moving() {
+            (self.from, self.to, self.done) = (self.to, to, 0);
+        } else if to == self.from {
+            (self.from, self.to, self.done) = (self.to, self.from, self.span - self.done);
+        }
+    }
 }
 
 impl<T: Lerp> Ramp<T> {
@@ -106,6 +118,12 @@ pub(super) struct Ramps {
     mixes: [Ramp<Mixed>; OSCS],
     signs: [Ramp<f64>; OSCS],
     fm: [Ramp<f64>; OSCS],
+    noise: Ramp<f64>,
+    color: Ramp<NoiseColor>,
+}
+
+fn noise_gate(on: bool) -> f64 {
+    if on { 1.0 } else { 0.0 }
 }
 
 fn mixes_of(params: &Params) -> [Mixed; OSCS] {
@@ -117,7 +135,13 @@ fn mixes_of(params: &Params) -> [Mixed; OSCS] {
 impl Ramps {
     pub(super) fn new(params: &Params, sample_rate: f64) -> Ramps {
         let span = frames(GLIDE_SECONDS, sample_rate as f32).max(1) as usize;
-        Ramps { mixes: mixes_of(params).map(|mixed| Ramp::new(mixed, span)), signs: params.oscs().map(|osc| Ramp::new(sign(&osc), span)), fm: params.oscs().map(|osc| Ramp::new(osc.fm, span)) }
+        Ramps {
+            mixes: mixes_of(params).map(|mixed| Ramp::new(mixed, span)),
+            signs: params.oscs().map(|osc| Ramp::new(sign(&osc), span)),
+            fm: params.oscs().map(|osc| Ramp::new(osc.fm, span)),
+            noise: Ramp::new(noise_gate(params.noise.on), span),
+            color: Ramp::new(params.noise.color, span),
+        }
     }
 
     pub(super) fn aim(&mut self, params: &Params, heard: bool) {
@@ -128,15 +152,23 @@ impl Ramps {
             sign_ramp.set(sign(&osc), heard);
             fm_ramp.set(osc.fm, heard);
         }
+        let hissing = self.noise.to > 0.0 || self.noise.moving();
+        self.noise.set(noise_gate(params.noise.on), heard);
+        if heard && hissing {
+            self.color.follow(params.noise.color);
+        } else {
+            self.color.snap(params.noise.color);
+        }
     }
 
     pub(super) fn pass(&mut self, n: usize) {
         for ramp in &mut self.mixes {
             ramp.pass(n);
         }
-        for ramp in self.signs.iter_mut().chain(&mut self.fm) {
+        for ramp in self.signs.iter_mut().chain(&mut self.fm).chain([&mut self.noise]) {
             ramp.pass(n);
         }
+        self.color.pass(n);
     }
 
     pub(super) fn moving(&self, osc: usize) -> bool {
@@ -146,6 +178,26 @@ impl Ramps {
     pub(super) fn fm_leaving(&self, osc: usize) -> bool {
         let fm = &self.fm[osc];
         fm.moving() && fm.from != 0.0
+    }
+
+    pub(super) fn noise_fading(&self) -> bool {
+        self.noise.moving()
+    }
+
+    pub(super) fn noise_lingers(&self) -> bool {
+        self.noise.moving() && self.noise.from > 0.0
+    }
+
+    pub(super) fn noise_gate(&self, i: usize) -> f64 {
+        self.noise.at(i).unwrap_or(self.noise.to)
+    }
+
+    pub(super) fn noise_color(&self) -> NoiseColor {
+        self.color.to
+    }
+
+    pub(super) fn noise_from(&self, i: usize) -> Option<(NoiseColor, f64)> {
+        self.color.share(i).map(|share| (self.color.from, share))
     }
 
     pub(super) fn leaving(&self, osc: usize) -> bool {

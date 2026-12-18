@@ -824,8 +824,8 @@ impl Core {
                 x_r += b * scales[osc];
             }
             if c.noise.on {
-                let gain = (c.noise.level + m.noise).max(0.0);
-                let noise = v.noise.noise.tick();
+                let gain = (c.noise.level + m.noise).max(0.0) * ramps.noise_gate(i);
+                let noise = v.noise.noise.tick_from(ramps.noise_from(i));
                 let (mut l, mut r) = (noise.l, noise.r);
                 if let Some(g) = c.noise.high_g {
                     l = v.noise.high[0].tick(l, g, BUTTERWORTH).hp;

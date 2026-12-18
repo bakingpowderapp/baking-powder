@@ -5,7 +5,6 @@ use super::region::Covered;
 use super::serve::{armed_landed, landings, same_row};
 use super::settings::Settings;
 use super::sorry::Sorry;
-use crate::project::RowId;
 
 pub(super) fn pick_key(json: &Json) -> Option<(usize, i32)> {
     let pair = json.as_array()?;
@@ -16,7 +15,7 @@ fn origins(old: &Project, new: &Project) -> Vec<Option<usize>> {
     new.tracks.iter().map(|track| old.track_by_id(&track.id)).collect()
 }
 
-type ShownFace = (RowId, &'static str, usize, Option<usize>, Option<face::Kept>);
+type ShownFace = ((Host, usize), Row, usize, Option<usize>, Option<face::Kept>);
 
 fn landed(origins: &[Option<usize>], track: usize) -> Option<usize> {
     origins.iter().position(|&from| from == Some(track))
@@ -362,15 +361,16 @@ impl App {
         self.drop_lost_picks();
         self.settle_armed();
         self.show(self.open);
-        if let Some((id, kind, page, band, kept)) = shown
-            && self.shown_face().is_some_and(|(now, kind_now, ..)| same_row(id, now) && kind == kind_now)
+        if let Some((at, was, page, band, kept)) = shown
+            && let Some((here, now)) = self.shown().map(|here @ (host, row)| (here, self.project.rack(host)[row]))
+            && same_row(was.id(), now.id())
+            && was.label() == now.label()
         {
             self.face.turn(page);
             self.picture.band = band;
-            if let Some(kept) = kept
-                && let Some((host, row)) = self.shown()
-            {
-                self.project.rack(host)[row].faced().keep(&mut self.face, kept);
+            if let Some(kept) = kept {
+                let kept = if here == at && now == was { kept } else { kept.without_list() };
+                now.faced().keep(&mut self.face, kept);
             }
         }
         self.regain_strip(held);
@@ -382,7 +382,7 @@ impl App {
     }
 
     fn shown_face(&self) -> Option<ShownFace> {
-        self.shown().map(|(host, row)| self.project.rack(host)[row]).map(|row| (row.id(), row.label(), self.face.page(), self.picture.band, self.face.kept()))
+        self.shown().map(|at @ (host, row)| (at, self.project.rack(host)[row], self.face.page(), self.picture.band, self.face.kept()))
     }
 
     pub(super) fn drop_lost_picks(&mut self) {

@@ -359,9 +359,16 @@ struct Entry {
 }
 
 pub struct Kept {
-    cell: usize,
+    cell: Option<usize>,
     tray: Option<usize>,
     entry: Option<Entry>,
+    panel: Option<Panel>,
+}
+
+impl Kept {
+    pub fn without_list(self) -> Kept {
+        Kept { panel: None, ..self }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -556,13 +563,17 @@ impl Face {
     }
 
     pub fn kept(&self) -> Option<Kept> {
-        self.picked.map(|cell| Kept { cell, tray: self.tray, entry: self.entry.clone() })
+        (self.picked.is_some() || self.panel.is_some()).then(|| Kept { cell: self.picked, tray: self.tray, entry: self.entry.clone(), panel: self.panel })
     }
 
     pub fn keep<P>(&mut self, cells: &[Cell<P>], patch: &P, kept: Kept) {
         let view = View { page: self.page, tray: kept.tray };
-        if can_pick(cells, patch, view, kept.cell) {
-            (self.picked, self.tray, self.entry) = (Some(kept.cell), kept.tray, kept.entry);
+        if let Some(cell) = kept.cell.filter(|&cell| can_pick(cells, patch, view, cell)) {
+            (self.picked, self.tray, self.entry) = (Some(cell), kept.tray, kept.entry);
+        }
+        self.panel = kept.panel;
+        if self.panel_refused(cells, patch) {
+            self.panel = None;
         }
     }
 

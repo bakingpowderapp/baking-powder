@@ -7,6 +7,7 @@ mod compressor;
 mod delay;
 mod eq;
 mod face;
+mod filter;
 mod flanger;
 mod flanger_n;
 mod freak;
@@ -371,6 +372,7 @@ effects! {
     Compressor: compressor, "Compressor", "compressor";
     Delay: delay, "Delay", "delay";
     Eq: eq, "EQ", "eq";
+    Filter: filter, "Filter", "filter";
     Flanger: flanger, "Flanger", "flanger";
     FlangerN: flanger_n, "Flanger N", "flanger-n";
     Freak: freak, "Freak", "freak";

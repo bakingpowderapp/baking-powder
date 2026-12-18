@@ -1,4 +1,5 @@
 use super::*;
+use sdk::dsp::filter::Filter;
 
 choice!(pub Curve { Soft = "Soft" / "soft", Tube = "Tube" / "tube", Tape = "Tape" / "tape", Diode = "Diode" / "diode", OpAmp = "Op-Amp" / "op-amp", Fold = "Fold" / "fold", Crush = "Crush" / "crush", HardClip = "Hard Clip" / "hard-clip", HalfRect = "Half Rect" / "half-rect", FullRect = "Full Rect" / "full-rect", Decimate = "Decimate" / "decimate", Limit = "Limit" / "limit", Phase = "Phase" / "phase" });
 

@@ -5,24 +5,24 @@ use crate::{Kind, Params};
 use sdk::json::{Json, tidy};
 use sdk::param::{BIPOLAR, LIMITER_RELEASE_MS, Param, Scale, UNIT, bank, field, flat, floored, int, linear, log, release_ms, skewed, table};
 pub use crate::lfo_shape::VolumeLfo;
-pub use sdk::dsp::filter::{Filter, Pass, Slope};
+pub use sdk::dsp::filter::{Pass, Slope};
 
 bank!(pub FilterKnobs<P> { freq, q });
 
 macro_rules! filter_params {
     ($band:literal, $($unit:tt)+) => {
-        FilterKnobs { freq: Param::new($band, "FREQ", field!($($unit)+.hz), log(Filter::MIN_HZ, Filter::MAX_HZ)), q: Param::new($band, "Q", field!($($unit)+.q), log(Filter::MIN_Q, Filter::MAX_Q)) }
+        FilterKnobs { freq: Param::new($band, "FREQ", field!($($unit)+.hz), log(sdk::dsp::filter::Filter::MIN_HZ, sdk::dsp::filter::Filter::MAX_HZ)), q: Param::new($band, "Q", field!($($unit)+.q), log(sdk::dsp::filter::Filter::MIN_Q, sdk::dsp::filter::Filter::MAX_Q)) }
     };
 }
 
 pub trait Filtered {
     fn sites(&self) -> &'static [&'static [usize]];
 
-    fn filter(&self, unit: usize) -> Filter;
+    fn filter(&self, unit: usize) -> sdk::dsp::filter::Filter;
 
-    fn set_filter(&mut self, unit: usize, filter: Filter);
+    fn set_filter(&mut self, unit: usize, filter: sdk::dsp::filter::Filter);
 
-    fn site(&self, unit: usize) -> Vec<(usize, Filter)> {
+    fn site(&self, unit: usize) -> Vec<(usize, sdk::dsp::filter::Filter)> {
         let units = self.sites().iter().find(|site| site.contains(&unit)).copied().unwrap_or(&[]);
         units.iter().map(|&unit| (unit, self.filter(unit))).collect()
     }
@@ -34,6 +34,7 @@ pub mod chorus_n;
 pub mod compressor;
 pub mod delay;
 pub mod eq;
+pub mod filter;
 pub mod flanger;
 pub mod flanger_n;
 pub mod freak;
@@ -56,6 +57,7 @@ pub use chorus_n::{ChorusN, ChorusNShape};
 pub use compressor::Compressor;
 pub use delay::{Delay, DelayMode};
 pub use eq::{BandPass, Channel, Eq, EqBand, PassBand, Shape};
+pub use filter::Filter;
 pub use flanger::{Flanger, FlangerMode, FlangerShape, FlangerStage};
 pub use flanger_n::FlangerN;
 pub use freak::{BandStereo, Curve, DetectMode, DetectSlope, DetectStereo, FLIP_LABELS, Freak, FreakSlope, RippleShape};
@@ -147,7 +149,7 @@ impl Params {
             Params::Compressor(_) | Params::Delay(_) | Params::Freak(_) | Params::Transient(_) => input(true),
             Params::Reverb(p) => input(!steady || p.shimmer > 0.0),
             Params::Chorus(p) => input(!steady || p.reacts()),
-            Params::ChorusN(_) | Params::FlangerN(_) | Params::PhaserN(_) => Reacts::NEVER,
+            Params::ChorusN(_) | Params::Filter(_) | Params::FlangerN(_) | Params::PhaserN(_) => Reacts::NEVER,
             Params::Flanger(p) => input(!steady || p.reacts()),
             Params::Phaser(p) => input(!steady || p.reacts()),
             Params::Utility(p) => input(p.limit),
@@ -227,7 +229,7 @@ impl Kind {
             Kind::Freak => split + HALFBAND_LATENCY * Freak::MAX_TIMES,
             Kind::Chorus | Kind::Flanger | Kind::Phaser | Kind::PhaserN => split,
             Kind::Parallel => split + Parallel::longest(sample_rate),
-            Kind::ChorusN | Kind::Delay | Kind::Eq | Kind::FlangerN | Kind::VolumeLfo | Kind::Repeat | Kind::Reverb | Kind::Transient => 0,
+            Kind::ChorusN | Kind::Delay | Kind::Eq | Kind::Filter | Kind::FlangerN | Kind::VolumeLfo | Kind::Repeat | Kind::Reverb | Kind::Transient => 0,
         }
     }
 }

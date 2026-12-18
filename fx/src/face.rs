@@ -59,6 +59,7 @@ pub(crate) mod chorus_n;
 pub(crate) mod compressor;
 pub(crate) mod delay;
 pub(crate) mod eq;
+pub(crate) mod filter;
 pub(crate) mod flanger;
 pub(crate) mod flanger_n;
 pub(crate) mod freak;
@@ -89,6 +90,7 @@ macro_rules! each {
             Params::Compressor($p) => { let $cells: &[Cell<Compressor>] = &compressor::CELLS; $body }
             Params::Delay($p) => { let $cells: &[Cell<Delay>] = &delay::CELLS; $body }
             Params::Eq($p) => { let $cells: &[Cell<Eq>] = &eq::CELLS; $body }
+            Params::Filter($p) => { let $cells: &[Cell<params::Filter>] = &filter::CELLS; $body }
             Params::Flanger($p) => { let $cells: &[Cell<Flanger>] = &flanger::CELLS; $body }
             Params::FlangerN($p) => { let $cells: &[Cell<params::FlangerN>] = &flanger_n::CELLS; $body }
             Params::Freak($p) => { let $cells: &[Cell<Freak>] = &freak::CELLS; $body }

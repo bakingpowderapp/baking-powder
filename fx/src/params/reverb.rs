@@ -1,4 +1,5 @@
 use super::*;
+use sdk::dsp::filter::Filter;
 
 choice!(pub Tank { Plate = "Plate" / "plate", Hall = "Hall" / "hall" });
 

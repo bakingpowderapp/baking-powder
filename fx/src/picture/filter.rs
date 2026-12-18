@@ -1,7 +1,8 @@
 use sdk::draw::{DrawList, Rect, Tone};
 use sdk::face::{Cell, LABEL_SCALE, PITCH};
 use sdk::font;
-use crate::params::{Filter, Filtered};
+use crate::params::Filtered;
+use sdk::dsp::filter::Filter;
 use super::eq::{CURVE_FS, GRID_HZ, HANDLE, db_of_y, handle_at, hz_of_x, x_of_hz, y_of_db};
 use super::{Drag, GRAB, LABEL_PAD, Picture, captioned, plot_over_caption};
 

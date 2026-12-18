@@ -1,4 +1,5 @@
 use super::*;
+use sdk::dsp::filter::Filter;
 
 choice!(pub DelayMode { Clean = "Clean" / "clean", Tape = "Tape" / "tape", Bbd = "BBD" / "bbd" });
 

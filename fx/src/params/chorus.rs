@@ -1,4 +1,5 @@
 use super::*;
+use sdk::dsp::filter::Filter;
 use super::bands::{BandLevels, Bands, stage};
 
 choice!(pub ChorusMode { Standard = "Standard" / "standard", Ensemble = "Ensemble" / "ensemble", Classic = "Classic" / "classic", Vintage = "Vintage" / "vintage", Spatial = "Spatial" / "spatial" });

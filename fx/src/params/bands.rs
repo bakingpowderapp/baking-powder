@@ -188,7 +188,7 @@ impl<S: Stage> Bands<S> {
 
     pub fn manual(default: &Bands<S>, prefix: &str, describe: &dyn Fn(&str) -> String, fields: &mut Fields) {
         let about = |key: &str| describe(&format!("{prefix}{key}"));
-        fields.manual("bandCount", Json::from(format!("whole number 1 to {SPLIT_BANDS}, default {}: bands in use, from the lowest; takes no lane", default.band_count)), &about("bandCount"));
+        fields.manual("bandCount", Json::from(format!("whole number 1 to {SPLIT_BANDS}, default {}: bands in use, from the lowest", default.band_count)), &about("bandCount"));
         fields.manual("crossoversHz", Json::from("3 numbers in Hz, 30 to 20000, each at least 1.2 times the one below; default 120, 800, 5000"), &about("crossoversHz"));
         fields.manual("crossoverSlope", one_of(FreakSlope::KEYS, default.slope.name()), &about("crossoverSlope"));
         fields.manual("bands", bands_manual::<S>(), &about("bands"));

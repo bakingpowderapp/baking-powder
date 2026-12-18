@@ -1,5 +1,5 @@
 use crate::dsp::svf::{Biquad, BiquadCoeffs, band_pass, high_pass, low_pass};
-use crate::dsp::{Fade, OnePoleHp, blend, lp_coeff, one_pole_lp, settle};
+use crate::dsp::{OnePoleHp, lp_coeff, one_pole_lp, settle};
 use crate::param::Slope;
 use std::f64::consts::{FRAC_1_SQRT_2, TAU};
 
@@ -7,7 +7,6 @@ const NYQUIST_GUARD: f64 = 0.45;
 const POLES: usize = 4;
 const TWOS: usize = 2;
 const FLOOR: f64 = 1e-24;
-const FADE_SECONDS: f64 = 0.020;
 
 crate::choice!(pub Pass { Low = "LP" / "low-pass", High = "HP" / "high-pass", Band = "BP" / "band-pass" });
 
@@ -73,7 +72,6 @@ impl Filter {
 pub struct Coeffs {
     pole: f32,
     two: BiquadCoeffs,
-    fade: Fade,
 }
 
 impl Coeffs {
@@ -84,13 +82,12 @@ impl Coeffs {
             Pass::High => high_pass(hz, filter.q, sample_rate),
             Pass::Band => band_pass(hz, filter.q, sample_rate),
         };
-        Coeffs { pole: lp_coeff(filter.hz, sample_rate), two, fade: Fade::new(FADE_SECONDS, sample_rate) }
+        Coeffs { pole: lp_coeff(filter.hz, sample_rate), two }
     }
 
     pub fn approach(&mut self, target: &Coeffs, a: f32) {
         self.pole = settle(self.pole, target.pole, a);
         self.two.toward(target.two, f64::from(a));
-        self.fade = target.fade;
     }
 }
 
@@ -120,66 +117,9 @@ impl Tuned {
     }
 }
 
-fn after<T: Copy>(taps: &[T], count: usize, x: T) -> T {
-    count.checked_sub(1).and_then(|k| taps.get(k)).copied().unwrap_or(x)
-}
-
-fn mended<T: Copy + Default, S: Default>(taps: &mut [T], stages: &mut [S], finite: impl Fn(T) -> bool) {
-    if let Some(k) = taps.iter().position(|y| !finite(*y)) {
-        stages[k..].iter_mut().for_each(|stage| *stage = S::default());
-        taps[k..].fill(T::default());
-    }
-}
-
-struct Taps {
-    high: [f32; POLES],
-    low: [f32; POLES],
-    two: [f64; TWOS],
-}
-
-impl Taps {
-    fn at(&self, path: Path, x: f32) -> f32 {
-        match path {
-            Path::Off => x,
-            Path::Poles(Pass::High, count) => after(&self.high, count, x),
-            Path::Poles(_, count) => after(&self.low, count, x),
-            Path::Twos(count) => after(&self.two, count, f64::from(x)) as f32,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug)]
-struct Route {
-    paths: [Path; 2],
-    toward: bool,
-    fade: Fade,
-}
-
-impl Route {
-    fn heading(&self) -> Path {
-        self.paths[usize::from(self.toward)]
-    }
-
-    fn passes(&self) -> bool {
-        self.heading() == Path::Off && (self.paths == [Path::Off; 2] || self.fade.done(self.toward))
-    }
-
-    fn steer(&mut self, path: Path) {
-        if path == self.heading() {
-            return;
-        }
-        if path == self.paths[usize::from(!self.toward)] {
-            self.toward = !self.toward;
-        } else if self.fade.done(self.toward) {
-            self.paths[usize::from(!self.toward)] = path;
-            self.toward = !self.toward;
-        }
-    }
-}
-
 #[derive(Clone, Copy, Debug)]
 pub struct State {
-    route: Option<Route>,
+    path: Path,
     high: [OnePoleHp; POLES],
     low: [f32; POLES],
     two: [Biquad; TWOS],
@@ -187,53 +127,28 @@ pub struct State {
 
 impl Default for State {
     fn default() -> State {
-        State { route: None, high: [OnePoleHp::default(); POLES], low: [0.0; POLES], two: [Biquad::default(); TWOS] }
+        State { path: Path::Off, high: [OnePoleHp::default(); POLES], low: [0.0; POLES], two: [Biquad::default(); TWOS] }
     }
 }
 
 impl State {
     pub fn tick(&mut self, x: f32, path: Path, coeffs: &Coeffs) -> f32 {
-        let mut route = self.route.unwrap_or(Route { paths: [path; 2], toward: false, fade: coeffs.fade });
-        route.steer(path);
-        let mut taps = self.run(x, coeffs);
-        let share = route.fade.tick(route.toward) as f32;
-        let y = blend(taps.at(route.paths[0], x), taps.at(route.paths[1], x), share);
-        if !y.is_finite() && !route.passes() {
-            let heading = route.heading();
-            *self = State { route: Some(Route { paths: [heading; 2], ..route }), ..State::default() };
-            return 0.0;
+        if path != self.path {
+            *self = State { path, ..State::default() };
         }
-        mended(&mut taps.high, &mut self.high, f32::is_finite);
-        mended(&mut taps.low, &mut self.low, f32::is_finite);
-        mended(&mut taps.two, &mut self.two, f64::is_finite);
-        self.route = Some(route);
-        y
-    }
-
-    pub fn passes(&self) -> bool {
-        self.route.is_some_and(|route| route.passes())
-    }
-
-    fn run(&mut self, x: f32, coeffs: &Coeffs) -> Taps {
-        let mut high = [0.0; POLES];
-        let mut y = x;
-        for (stage, tap) in self.high.iter_mut().zip(&mut high) {
-            y = stage.tick(y, coeffs.pole);
-            *tap = y;
+        let y = match path {
+            Path::Off => return x,
+            Path::Poles(Pass::High, count) => self.high[..count].iter_mut().fold(x, |y, stage| stage.tick(y, coeffs.pole)),
+            Path::Poles(_, count) => self.low[..count].iter_mut().fold(x, |y, held| {
+                *held = one_pole_lp(y, coeffs.pole, *held);
+                *held
+            }),
+            Path::Twos(count) => self.two[..count].iter_mut().fold(f64::from(x), |y, stage| stage.run(coeffs.two, y)) as f32,
+        };
+        if y.is_finite() {
+            return y;
         }
-        let mut low = [0.0; POLES];
-        let mut y = x;
-        for (held, tap) in self.low.iter_mut().zip(&mut low) {
-            *held = one_pole_lp(y, coeffs.pole, *held);
-            y = *held;
-            *tap = y;
-        }
-        let mut two = [0.0; TWOS];
-        let mut y = f64::from(x);
-        for (stage, tap) in self.two.iter_mut().zip(&mut two) {
-            y = stage.run(coeffs.two, y);
-            *tap = y;
-        }
-        Taps { high, low, two }
+        *self = State { path, ..State::default() };
+        0.0
     }
 }

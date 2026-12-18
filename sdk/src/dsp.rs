@@ -38,10 +38,6 @@ impl Ring {
         self.buf.fill(0.0);
     }
 
-    pub fn fill(&mut self, x: f32) {
-        self.buf.fill(x);
-    }
-
     pub fn push(&mut self, x: f32) {
         self.buf[self.w] = x;
         self.w = (self.w + 1) & self.mask;
@@ -110,25 +106,6 @@ pub struct Greatest {
     head: usize,
     len: usize,
     now: u64,
-}
-
-impl Clone for Greatest {
-    fn clone(&self) -> Greatest {
-        Greatest { ring: self.ring.clone(), head: self.head, len: self.len, now: self.now }
-    }
-
-    fn clone_from(&mut self, source: &Greatest) {
-        let room = source.ring.len();
-        if self.ring.len() != room {
-            *self = source.clone();
-            return;
-        }
-        for k in 0..source.len {
-            let at = (source.head + k) % room;
-            self.ring[at] = source.ring[at];
-        }
-        (self.head, self.len, self.now) = (source.head, source.len, source.now);
-    }
 }
 
 impl Greatest {
@@ -207,170 +184,6 @@ impl Mix {
     }
 }
 
-fn span_of(seconds: f64, sample_rate: f64) -> usize {
-    ((seconds * sample_rate).round() as usize).max(1)
-}
-
-#[derive(Clone, Copy, Debug)]
-pub struct Fade {
-    span: usize,
-    at: usize,
-}
-
-impl Fade {
-    pub fn new(seconds: f64, sample_rate: f64) -> Fade {
-        Fade { span: span_of(seconds, sample_rate), at: 0 }
-    }
-
-    fn rest(&self, on: bool) -> usize {
-        if on { self.span } else { 0 }
-    }
-
-    pub fn settle(&mut self, on: bool) {
-        self.at = self.rest(on);
-    }
-
-    pub fn restart(&mut self) {
-        self.at = 0;
-    }
-
-    pub fn done(&self, on: bool) -> bool {
-        self.at == self.rest(on)
-    }
-
-    pub fn sounding(&self) -> bool {
-        self.at > 0
-    }
-
-    pub fn left(&self, on: bool) -> usize {
-        self.rest(on).abs_diff(self.at)
-    }
-
-    pub fn tick(&mut self, on: bool) -> f64 {
-        self.at = if on { (self.at + 1).min(self.span) } else { self.at.saturating_sub(1) };
-        self.share()
-    }
-
-    pub fn share(&self) -> f64 {
-        if self.at == 0 {
-            0.0
-        } else if self.at >= self.span {
-            1.0
-        } else {
-            0.5 - 0.5 * (PI * self.at as f64 / self.span as f64).cos()
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug)]
-pub struct Slide {
-    run: f32,
-    target: f32,
-    step: f32,
-    left: usize,
-    span: usize,
-}
-
-impl Slide {
-    pub fn new(value: f32, seconds: f64, sample_rate: f64) -> Slide {
-        Slide { run: value, target: value, step: 0.0, left: 0, span: span_of(seconds, sample_rate) }
-    }
-
-    pub fn snap(&mut self, value: f32) {
-        (self.run, self.target, self.step, self.left) = (value, value, 0.0, 0);
-    }
-
-    pub fn target(&self) -> f32 {
-        self.target
-    }
-
-    pub fn aim(&mut self, target: f32) {
-        if target == self.target {
-            return;
-        }
-        (self.target, self.left) = (target, self.span);
-        self.step = (target - self.run) / self.span as f32;
-    }
-
-    pub fn tick(&mut self) -> f32 {
-        if self.left > 0 {
-            self.left -= 1;
-            self.run = if self.left == 0 { self.target } else { self.run + self.step };
-        }
-        self.run
-    }
-}
-
-pub fn blend(from: f32, to: f32, weight: f32) -> f32 {
-    if weight <= 0.0 {
-        from
-    } else if weight >= 1.0 {
-        to
-    } else {
-        from + weight * (to - from)
-    }
-}
-
-#[derive(Clone, Copy, Debug)]
-pub struct Shift<T> {
-    from: T,
-    to: T,
-    onward: bool,
-    turn: Fade,
-}
-
-impl<T: Copy + PartialEq> Shift<T> {
-    pub fn new(at: T, seconds: f64, sample_rate: f64) -> Shift<T> {
-        Shift { from: at, to: at, onward: false, turn: Fade::new(seconds, sample_rate) }
-    }
-
-    pub fn ends(&self) -> (T, T) {
-        (self.from, self.to)
-    }
-
-    pub fn aim(&self) -> T {
-        if self.onward { self.to } else { self.from }
-    }
-
-    pub fn settled(&self) -> bool {
-        self.turn.done(self.onward)
-    }
-
-    pub fn still(&self, at: T) -> bool {
-        self.settled() && self.aim() == at
-    }
-
-    pub fn snap(&mut self, at: T) {
-        (self.from, self.to) = (at, at);
-        self.turn.settle(self.onward);
-    }
-
-    pub fn retarget(&mut self, at: T) {
-        if at == self.aim() {
-            return;
-        }
-        let other = if self.onward { self.from } else { self.to };
-        if at == other {
-            self.onward = !self.onward;
-        } else if self.settled() {
-            if self.onward {
-                self.from = at;
-            } else {
-                self.to = at;
-            }
-            self.onward = !self.onward;
-        }
-    }
-
-    pub fn tick(&mut self) -> f32 {
-        self.turn.tick(self.onward) as f32
-    }
-
-    pub fn weight(&self) -> f32 {
-        self.turn.share() as f32
-    }
-}
-
 pub fn one_pole_lp(x: f32, coeff: f32, prev: f32) -> f32 {
     (1.0 - coeff) * x + coeff * prev
 }
@@ -378,11 +191,6 @@ pub fn one_pole_lp(x: f32, coeff: f32, prev: f32) -> f32 {
 pub fn settle(x: f32, target: f32, a: f32) -> f32 {
     let next = x + a * (target - x);
     if next == x { target } else { next }
-}
-
-pub fn settled(now: f64, aim: f64, coeff: f64) -> f64 {
-    let next = now + coeff * (aim - now);
-    if next == now { aim } else { next }
 }
 
 pub fn follow(z: f32, x: f32, rise: f32, fall: f32) -> f32 {

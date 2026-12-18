@@ -1,4 +1,3 @@
-use crate::dsp::settled;
 use crate::dsp::svf::{Svf, Tap};
 use crate::param::{Slope, high_cut_off, low_cut_off};
 use std::f64::consts::{PI, SQRT_2};
@@ -13,6 +12,11 @@ const BUTTERWORTH_TWENTY_FOUR: [f64; 2] = [1.847_759_065_022_573_5, 0.765_366_86
 const SILENT_SVF: Svf = Svf { s1: 0.0, s2: 0.0 };
 const RILEY_TWELVE: Riley = Riley { damping: 2.0, turn: 1.0 };
 const RILEY_TWENTY_FOUR: Riley = Riley { damping: BUTTERWORTH_TWELVE, turn: 0.0 };
+
+fn settled(now: f64, aim: f64, coeff: f64) -> f64 {
+    let next = now + coeff * (aim - now);
+    if next == now { aim } else { next }
+}
 
 fn eased(u: f64) -> f64 {
     let u = u.clamp(0.0, 1.0);

@@ -105,6 +105,9 @@ fn signal_of(row: &Row, track: usize, done: &[Option<TrackTiming>], project: &Pr
     let Row::Effect(slot) = row else {
         return None;
     };
+    if slot.bypass {
+        return None;
+    }
     let (source, pre) = slot.source()?;
     if source == track {
         return None;
@@ -153,7 +156,7 @@ fn walk(rows: &[Row], source: usize, track: usize, done: &[Option<TrackTiming>],
                         });
                         end - start
                     });
-                    timing.latency = latency + parallel.slowest(latencies, rate);
+                    timing.latency = if row.bypassed() { 0 } else { latency + parallel.slowest(latencies, rate) };
                 }
                 sum = timing.upstream + timing.latency;
                 timings.push(timing);
@@ -169,20 +172,12 @@ fn walk(rows: &[Row], source: usize, track: usize, done: &[Option<TrackTiming>],
     RackTiming { latency: sum, rows: timings }
 }
 
-pub fn key_of(slot: &fx::Slot, track: usize, count: usize) -> u64 {
-    slot.source().filter(|&(source, _)| source != track && source < count).map_or(0, |(source, _)| 1 << source)
-}
-
 pub fn source_of(slot: &fx::Slot, track: usize, count: usize) -> u64 {
-    if slot.bypass { 0 } else { key_of(slot, track, count) }
+    slot.source().filter(|&(source, _)| !slot.bypass && source != track && source < count).map_or(0, |(source, _)| 1 << source)
 }
 
 pub(super) fn sources_of(track: &Track, index: usize, count: usize) -> u64 {
     track.rack.iter().filter_map(Row::effect).fold(0, |sources, slot| sources | source_of(slot, index, count))
-}
-
-fn keys_of(track: &Track, index: usize, count: usize) -> u64 {
-    track.rack.iter().filter_map(Row::effect).fold(0, |keys, slot| keys | key_of(slot, index, count))
 }
 
 fn looped(sources: &[u64; TRACKS], members: &[u64; TRACKS], placed: u64, count: usize) -> Option<usize> {
@@ -204,12 +199,12 @@ fn looped(sources: &[u64; TRACKS], members: &[u64; TRACKS], placed: u64, count: 
     }
 }
 
-pub fn placing(keys: &[u64; TRACKS], sources: &[u64; TRACKS], members: &[u64; TRACKS], count: usize) -> [usize; TRACKS] {
+pub fn placing(sources: &[u64; TRACKS], members: &[u64; TRACKS], count: usize) -> [usize; TRACKS] {
     let mut order = [0; TRACKS];
     let mut placed = 0u64;
     for (position, slot) in order.iter_mut().enumerate().take(count) {
-        let ready = |fed: &[u64; TRACKS]| (0..count).find(|&track| placed & (1 << track) == 0 && fed[track] & !placed == 0);
-        let next = ready(keys).or_else(|| ready(sources)).or_else(|| looped(sources, members, placed, count)).unwrap_or(position);
+        let ready = (0..count).find(|&track| placed & (1 << track) == 0 && sources[track] & !placed == 0);
+        let next = ready.or_else(|| looped(sources, members, placed, count)).unwrap_or(position);
         placed |= 1 << next;
         *slot = next;
     }
@@ -218,19 +213,17 @@ pub fn placing(keys: &[u64; TRACKS], sources: &[u64; TRACKS], members: &[u64; TR
 
 pub fn order(project: &Project) -> Vec<usize> {
     let count = project.tracks.len().min(TRACKS);
-    let (mut keys, mut sources, mut members) = ([0u64; TRACKS], [0u64; TRACKS], [0u64; TRACKS]);
+    let (mut sources, mut members) = ([0u64; TRACKS], [0u64; TRACKS]);
     for (index, track) in project.tracks.iter().enumerate().take(count) {
-        keys[index] = keys_of(track, index, count);
         sources[index] = sources_of(track, index, count);
     }
     for index in 0..count {
         if let Some(group) = project.group_of(index).filter(|&group| group < count && group != index) {
             members[group] |= 1 << index;
-            keys[group] |= 1 << index;
             sources[group] |= 1 << index;
         }
     }
-    placing(&keys, &sources, &members, count)[..count].to_vec()
+    placing(&sources, &members, count)[..count].to_vec()
 }
 
 pub fn cap(rate: f64) -> usize {

@@ -7,7 +7,7 @@ use std::cmp::Reverse;
 
 impl Core {
     pub(super) fn frames_to_wander(&self) -> usize {
-        DriftPlan::of(&self.params.analog, &self.drift_depth).frames_left(&self.tempo, self.sample_clock)
+        DriftPlan::of(&self.params.analog).frames_left(&self.tempo, self.sample_clock)
     }
 
     pub fn note_on(&mut self, midi: u8, velocity: u8) {
@@ -54,9 +54,8 @@ impl Core {
         if self.params.voices == 1 {
             self.mono_note_off(midi);
         } else {
-            self.settle_mono();
+            self.end_voices(midi);
         }
-        self.end_voices(midi);
     }
 
     pub fn release_all(&mut self) {
@@ -74,8 +73,6 @@ impl Core {
         for voice in &mut self.voices {
             voice.flush_non_finite();
         }
-        self.heard = false;
-        self.calm();
         self.mono.clear();
         self.held.clear();
         self.last_midi = None;
@@ -88,19 +85,19 @@ impl Core {
     fn end_voices(&mut self, midi: u8) {
         let fresh = self.params.fresh;
         for voice in &mut self.voices {
-            if voice.sounding() && !voice.mono && voice.midi == midi && !(fresh && voice.env.phase == Phase::Release) {
+            if voice.sounding() && voice.midi == midi && !(fresh && voice.env.phase == Phase::Release) {
                 let_go(voice);
             }
         }
     }
 
-    fn voice_index_for(&mut self, midi: u8, taken: &[usize]) -> Option<usize> {
+    fn voice_index_for(&mut self, midi: u8, taken: &[usize]) -> usize {
         let cap = self.params.voices.clamp(1, VOICES);
         let open = self.voices[..cap].iter().enumerate().filter(|(index, _)| !taken.contains(index));
         let same = if self.params.fresh { None } else { open.clone().find(|(_, voice)| voice.sounding() && voice.midi == midi) };
         let free = open.clone().find(|(_, voice)| !voice.active);
         if let Some((found, _)) = same.or(free) {
-            return Some(found);
+            return found;
         }
         let faintest = self.faintest(cap, taken);
         self.steal(faintest, cap)
@@ -120,21 +117,31 @@ impl Core {
         faintest.map_or(0, |(index, _)| index)
     }
 
-    fn steal(&mut self, stolen: usize, cap: usize) -> Option<usize> {
-        let spare = cap + self.voices[cap..].iter().position(|voice| !voice.active)?;
+    fn steal(&mut self, stolen: usize, cap: usize) -> usize {
+        let spare = self.spare(cap);
         self.voices.swap(stolen, spare);
         self.voices[spare].force_fast = true;
         self.set_envelope_times(spare);
         let_go(&mut self.voices[spare]);
-        Some(stolen)
+        stolen
+    }
+
+    fn spare(&mut self, cap: usize) -> usize {
+        let spares = &self.voices[cap..];
+        if let Some(free) = spares.iter().position(|voice| !voice.active) {
+            return cap + free;
+        }
+        let motion = self.motion_now();
+        let quietest = spares.iter().enumerate().min_by(|(_, a), (_, b)| self.loudness(a, &motion).total_cmp(&self.loudness(b, &motion))).map_or(cap, |(index, _)| cap + index);
+        let voice = &mut self.voices[quietest];
+        voice.active = false;
+        voice.idle_at = Some(self.sample_clock);
+        voice.env.rest();
+        quietest
     }
 
     fn motion_now(&self) -> MotionBlock {
-        let mut motion = MotionBlock::of(&self.params.motion, self.sample_clock, self.tempo, self.sample_rate);
-        if let Some((was, frames)) = &self.steered {
-            motion.follow(was, *frames);
-        }
-        motion
+        MotionBlock::of(&self.params.motion, self.sample_clock, self.tempo, self.sample_rate)
     }
 
     fn loudness(&self, voice: &Voice, motion: &MotionBlock) -> f64 {
@@ -205,9 +212,7 @@ impl Core {
         let (stack_cents_of, stack_spread_of) = (self.params.stack_cents, self.params.stack_spread);
         let mut taken = [usize::MAX; Params::MAX_STACK];
         for at in 0..copies {
-            let Some(vi) = self.voice_index_for(midi, &taken[..at]) else {
-                break;
-            };
+            let vi = self.voice_index_for(midi, &taken[..at]);
             taken[at] = vi;
             let voice = &mut self.voices[vi];
             voice.stack_at = at;
@@ -221,7 +226,6 @@ impl Core {
     fn start_one(&mut self, vi: usize, onset: Onset) {
         let Onset { midi, vel_norm, cents, modulation, transpose, from, lagged, glide, frame: seed_frame } = onset;
         let was_active = self.voices[vi].active;
-        let moving = if was_active { self.motion_before(vi) } else { None };
         let continuing_same_pitch = was_active && self.voices[vi].env.phase != Phase::Idle && self.voices[vi].midi == midi;
         let (tunes, quantize) = (self.params.modulation.tunes(), self.params.modulation.quantize);
         let motion = self.params.motion;
@@ -232,7 +236,6 @@ impl Core {
                 voice.filter_env.rescale(restruck(sensed, voice.vel_target, vel_norm));
             }
             voice.active = true;
-            voice.mono = false;
             voice.midi = midi;
             voice.glide_from = glide.map_or(f64::from(midi), |(from, _)| f64::from(from));
             voice.glide_midi = voice.glide_from;
@@ -254,7 +257,6 @@ impl Core {
             }
             if !was_active {
                 voice.cutoff_slew = 0.0;
-                voice.cutoff_swept = 0.0;
                 voice.mod_eased = voice.modulation;
             }
             voice.age = 0;
@@ -278,9 +280,6 @@ impl Core {
         }
         voice.filter_env.trigger();
         voice.motion.trigger();
-        if let Some(before) = moving {
-            self.ease_motion(vi, before);
-        }
     }
 
     fn mono_winner(&self) -> Held {
@@ -288,8 +287,6 @@ impl Core {
     }
 
     fn mono_note_on(&mut self, midi: u8, velocity: u8, struck: Option<Articulation>) {
-        self.end_voices(midi);
-        self.clear_mono_slot();
         let was_gated = self.mono.gated;
         let (cents, modulation, transpose) = self.latched(struck);
         self.mono.stack.retain(|held| held.midi != midi);
@@ -306,15 +303,6 @@ impl Core {
         self.aim_mono(winner.midi, do_glide);
         self.fire_mono_voice(winner, do_retrigger);
         self.mono.has_reference = true;
-    }
-
-    fn clear_mono_slot(&mut self) {
-        if !self.voices[0].active || self.voices[0].mono {
-            return;
-        }
-        if let Some(free) = self.voices[1..].iter().position(|voice| !voice.active) {
-            self.voices.swap(0, free + 1);
-        }
     }
 
     fn aim_mono(&mut self, midi: u8, glide: bool) {
@@ -430,23 +418,14 @@ impl Core {
     }
 
     pub(super) fn settle_mono(&mut self) {
-        if self.mono.stale {
-            self.mono.stale = false;
-            self.follow_mono_stack();
+        if !self.mono.stale {
+            return;
         }
-        if self.params.voices != 1 && (self.mono.gated || self.mono.has_reference || !self.mono.stack.is_empty()) {
-            for voice in &mut self.voices {
-                voice.mono = false;
-            }
-            self.mono.clear();
-        }
-    }
-
-    fn follow_mono_stack(&mut self) {
+        self.mono.stale = false;
         if self.mono.stack.is_empty() {
             self.mono.gated = false;
             for voice in &mut self.voices {
-                if voice.mono && voice.sounding() {
+                if voice.sounding() {
                     let_go(voice);
                 }
             }
@@ -480,7 +459,6 @@ impl Core {
             self.fade_mono_voice();
         }
         let fresh = !self.voices[0].active;
-        let moving = if !fresh && retrigger { self.motion_before(0) } else { None };
         let vel_norm = f64::from(velocity.max(1)) / 127.0;
         let (from, lagged) = self.take_modulation(modulation);
         let (tunes, quantize) = (self.params.modulation.tunes(), self.params.modulation.quantize);
@@ -492,14 +470,12 @@ impl Core {
                 voice.filter_env.rescale(restruck(sensed, voice.vel_target, vel_norm));
             }
             voice.active = true;
-            voice.mono = true;
             voice.midi = midi;
             voice.stack_at = 0;
             voice.stack_of = 1;
             if fresh {
                 voice.vel = vel_norm;
                 voice.cutoff_slew = 0.0;
-                voice.cutoff_swept = 0.0;
             }
             voice.vel_target = vel_norm;
             voice.cents = cents;
@@ -539,9 +515,6 @@ impl Core {
             voice.motion.start(&motion, midi, seed_frame);
             voice.motion.trigger();
         }
-        if let Some(before) = moving {
-            self.ease_motion(0, before);
-        }
     }
 
     fn analog_draw(&mut self, vi: usize, midi: u8, seed_frame: i64) {
@@ -555,7 +528,7 @@ impl Core {
     }
 
     pub(super) fn refresh_drift(&mut self, vi: usize) {
-        let plan = DriftPlan::of(&self.params.analog, &self.drift_depth);
+        let plan = DriftPlan::of(&self.params.analog);
         let unison = self.params.oscs().map(|osc| osc.unison.clamp(1, MAX_UNISON));
         self.voices[vi].drift.refresh(&plan, unison, &self.tempo, self.sample_clock, self.sample_rate);
     }

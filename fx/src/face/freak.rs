@@ -188,7 +188,7 @@ const GRID: [Cell<Freak>; 21] = widened([
     desc(value(Rise, 0, 3, "Sub", params::freak::SUB_CUT, Hertz), "Input sub cut before the split, dry included; 0 is off"),
     desc(inert(switch(0, 4, SubSlope::LABELS, "MASTER", "SUB CUT SLOPE", choose!(SubSlope::ALL, sub_cut_slope)), |p| p.sub_cut_hz <= 0.0), "Sub cut slope in dB/octave"),
     desc(held(unless(switch(0, 5, FreakSlope::LABELS, "BANDS", "SLOPE", choose!(FreakSlope::ALL, slope)), beyond::<1>)), "Crossover slope in dB/octave, or linear phase with about 9 ms latency"),
-    desc(held(toggle(0, 6, "2x", "MASTER", "OVERSAMPLE", flag!(oversample))), "2x oversampling; two samples of latency per pass of the deepest band"),
+    desc(toggle(0, 6, "2x", "MASTER", "OVERSAMPLE", flag!(oversample)), "2x oversampling; two samples of latency per pass of the deepest band"),
     desc(inert(toggle(0, 7, "Flat top", "MASTER", "TOP FLAT", flag!(flat_top)), |p| !p.oversample), "Compensate oversampling high-frequency loss"),
     desc(toggle(2, 0, "Limit", "OUTPUT", "CEILING ON", flag!(ceiling)), "Limit the wet after Out"),
     desc(inert(value(Rise, 2, 1, "Ceiling", params::freak::CEILING, Decibels), |p| !p.ceiling), "Ceiling in dBFS"),

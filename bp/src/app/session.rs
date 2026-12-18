@@ -433,7 +433,6 @@ impl App {
         self.show(None);
         if let Some(audio) = &mut self.audio {
             audio.clear_clip();
-            audio.stop();
         }
         self.install_audio();
         self.halt();

@@ -172,7 +172,7 @@ fn band_description(key: &str) -> String {
         "invert" => "invert band polarity",
         "invertCopy" => "invert the dry copy; with invert, only shaped output inverts",
         "outputDb" => "band output gain after both stages",
-        "times" => "runs the band's chain this many times over; with oversample on, the band with the highest times sets the row's latency, two samples a pass; takes no lane",
+        "times" => "runs the band's chain this many times over",
         "knee" => "Diode curve softness",
         "bassDb" => "119 Hz low shelf on shaped output",
         "midDb" => "600 Hz wide bell on shaped output",
@@ -213,7 +213,7 @@ fn band_description(key: &str) -> String {
 }
 
 params!(Freak {
-    custom band_count: usize = FREAK_BANDS, "bandCount", format!("whole number 1 to {FREAK_BANDS}, default {FREAK_BANDS}: bands in use, from the lowest; takes no lane"), |p, d, f| f.number("bandCount", p.band_count as f64, d.band_count as f64), |json, d| number(json, "bandCount", d.band_count as f64).clamp(1.0, FREAK_BANDS as f64) as usize;
+    custom band_count: usize = FREAK_BANDS, "bandCount", format!("whole number 1 to {FREAK_BANDS}, default {FREAK_BANDS}: bands in use, from the lowest"), |p, d, f| f.number("bandCount", p.band_count as f64, d.band_count as f64), |json, d| number(json, "bandCount", d.band_count as f64).clamp(1.0, FREAK_BANDS as f64) as usize;
     custom crossovers_hz: [f64; FREAK_BANDS - 1] = [120.0, 800.0, 5000.0], "crossoversHz", "3 numbers in Hz, 30 to 20000, each at least 1.2 times the one below; default 120, 800, 5000", |p, d, f| if p.crossovers_hz != d.crossovers_hz { f.push("crossoversHz", Json::Array(p.crossovers_hz.iter().map(|hz| Json::Number(*hz)).collect())) }, |json, d| crossovers(json, d.crossovers_hz, Freak::MIN_CROSSOVER_HZ, Freak::MAX_CROSSOVER_HZ);
     choice slope: FreakSlope = FreakSlope::Linkwitz, "crossoverSlope";
     flag oversample = true, "oversample";

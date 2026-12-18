@@ -99,12 +99,6 @@ impl Shaped {
         self.up.reset();
         self.down.reset();
     }
-
-    pub fn warm(&mut self, svf: Svf, x: f64, y: f64) {
-        self.svf = svf;
-        self.up.settle(x as f32);
-        self.down.settle(y as f32);
-    }
 }
 
 pub fn svf_damping(resonance: f64) -> f64 {

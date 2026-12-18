@@ -226,31 +226,26 @@ impl Noise {
         self.side.flush_denormals();
     }
 
-    pub fn tick_from(&mut self, from: Option<(NoiseColor, f64)>) -> Stereo {
-        let primary = self.colored_and_shaped(false, from);
+    pub fn tick(&mut self) -> Stereo {
+        let primary = self.colored_and_shaped(false);
         if self.width <= 0.0 {
             return Stereo { l: primary, r: primary };
         }
-        let secondary = self.colored_and_shaped(true, from);
+        let secondary = self.colored_and_shaped(true);
         let theta = self.width * (PI / 4.0);
         let (c, s) = (theta.cos(), theta.sin());
         Stereo { l: primary * c - secondary * s, r: primary * c + secondary * s }
     }
 
-    fn colored_and_shaped(&mut self, side: bool, from: Option<(NoiseColor, f64)>) -> f64 {
+    fn colored_and_shaped(&mut self, side: bool) -> f64 {
         let (brown_a, brown_b, brown_r) = (self.brown_a, self.brown_b, self.brown_r);
+        let color = self.color;
         let channel = if side { &mut self.side } else { &mut self.center };
         let w = white(&mut channel.prng);
-        let pink = channel.pink.tick(w) * PINK_TRIM;
-        let brown = channel.brown.tick(w, brown_a, brown_b, brown_r) * BROWN_TRIM;
-        let colored = |color: NoiseColor| match color {
-            NoiseColor::Pink => pink,
-            NoiseColor::Brown => brown,
+        let mut s = match color {
+            NoiseColor::Pink => channel.pink.tick(w) * PINK_TRIM,
+            NoiseColor::Brown => channel.brown.tick(w, brown_a, brown_b, brown_r) * BROWN_TRIM,
             NoiseColor::White => w * WHITE_TRIM,
-        };
-        let mut s = match from {
-            Some((from, share)) => colored(from) + (colored(self.color) - colored(from)) * share,
-            None => colored(self.color),
         };
         if self.tone_active {
             s = self.tone(side, s);

@@ -1,17 +1,14 @@
 use super::*;
+use sdk::dsp::unison::MAX_UNISON;
 use std::f64::consts::PI;
 
-pub(super) fn slew_alpha(ms: f64, sample_rate: f64) -> Option<f64> {
+fn slew_alpha(ms: f64, sample_rate: f64) -> Option<f64> {
     (ms > 0.0).then(|| 1.0 - (-1.0 / (ms / 1000.0 * sample_rate)).exp())
 }
 
 impl Core {
     pub(super) fn prepare(&mut self, n: usize) -> Block {
-        let landing = std::mem::take(&mut self.landed);
-        let gliding = self.heard && !landing;
-        let motion = self.steer(n, landing);
         let p = self.params;
-        self.ramps.aim(&p, gliding);
         let oscs = p.oscs();
         let shapes: [[Wave; WAVES]; OSCS] = std::array::from_fn(|k| oscs[k].shapes);
         let levels: [[f64; WAVES]; OSCS] = std::array::from_fn(|k| oscs[k].levels);
@@ -20,9 +17,9 @@ impl Core {
         let mod_level = mod_levels(&modulation);
         let mod_tune = modulation.tunes();
         let pure: [bool; OSCS] = std::array::from_fn(|k| oscs[k].pure());
-        let fm_on: [bool; OSCS] = std::array::from_fn(|k| oscs[k].fm > 0.0 || p.motion.moves(Target::fm_of(k)) || self.ramps.fm_leaving(k) || motion.holds(Target::fm_of(k)));
+        let fm_on: [bool; OSCS] = std::array::from_fn(|k| oscs[k].fm > 0.0 || p.motion.moves(Target::fm_of(k)));
         let noise = p.noise;
-        if noise.on && !self.last_noise_on && !self.ramps.noise_lingers() {
+        if noise.on && !self.last_noise_on {
             self.noise_smooth = NoiseSmooth { level: noise.level, tone: noise.tone, width: noise.width, high_pass_hz: noise.high_pass_hz, low_pass_hz: noise.low_pass_hz };
         }
         self.last_noise_on = noise.on;
@@ -35,14 +32,15 @@ impl Core {
             s.high_pass_hz += a * (noise.high_pass_hz - s.high_pass_hz);
             s.low_pass_hz += a * (noise.low_pass_hz - s.low_pass_hz);
         }
-        let hissing = noise.on || self.ramps.noise_fading();
-        let noise_audible = hissing && (noise.level > 0.0 || self.noise_smooth.level > 1e-4 || p.motion.moves(Target::Noise) || motion.holds(Target::Noise));
-        self.drift_depth.follow(&p.analog, &self.tempo, self.sample_clock, gliding);
-        let drift = DriftPlan::of(&p.analog, &self.drift_depth);
-        self.respread(gliding);
+        let noise_audible = noise.on && (noise.level > 0.0 || self.noise_smooth.level > 1e-4 || p.motion.moves(Target::Noise));
+        let drift = DriftPlan::of(&p.analog);
+        self.respread();
         self.retrace();
-        let unison: [usize; OSCS] = std::array::from_fn(|k| self.ramps.copies(k));
+        let unison: [usize; OSCS] = std::array::from_fn(|k| oscs[k].unison.clamp(1, MAX_UNISON));
         self.settle_mono();
+        if p.voices != 1 && (self.mono.gated || self.mono.has_reference || !self.mono.stack.is_empty()) {
+            self.mono.clear();
+        }
         let glide = Glide::of(&p.mono, self.sample_rate);
         let filter = p.filter;
         if filter.on && (!self.last_filter_on || filter.mode != self.last_filter_mode) {
@@ -52,12 +50,10 @@ impl Core {
         }
         self.last_filter_on = filter.on;
         self.last_filter_mode = filter.mode;
-        let audible: [bool; OSCS] = std::array::from_fn(|k| comp[k] > 0.0 && (oscs[k].level > 0.0 || mod_level[k] != 0.0 || p.motion.moves(level_target(k)) || motion.holds(level_target(k))) || self.ramps.leaving(k));
+        let audible: [bool; OSCS] = std::array::from_fn(|k| comp[k] > 0.0 && (oscs[k].level > 0.0 || mod_level[k] != 0.0 || p.motion.moves(level_target(k))));
         let source_audible = audible.contains(&true) || noise_audible;
-        let filter_on = filter.on;
-        let filter_fm_on = filter_on && (filter.fm != 0.0 || self.amounts.fm_sounding());
-        self.amounts.run(&filter, &modulation, filter_on, gliding, n);
-        let slewing = self.amounts.slew.run(slew_alpha(filter.mod_slew_ms, self.sample_rate), filter_on, gliding, n);
+        let filter_on = filter.on && source_audible;
+        let filter_fm_on = filter_on && filter.fm != 0.0;
         let mo = if p.modulator == Modulator::Osc3 { 2 } else { 1 };
         let demand: [bool; OSCS] = std::array::from_fn(|k| k != mo && (fm_on[k] || oscs[k].sync));
         let modulator = (demand.contains(&true) || filter_fm_on).then_some(mo);
@@ -96,28 +92,20 @@ impl Core {
                 }
             }
             self.set_envelope_times(vi);
-            if landing {
-                let voice = &mut self.voices[vi];
-                voice.env.settle();
-                voice.filter_env.settle();
-                for env in &mut voice.motion.envs {
-                    env.settle();
-                }
-            }
-            if hissing {
+            if noise.on {
                 let nv = &mut self.voices[vi].noise.noise;
                 nv.set_sample_rate(sample_rate);
-                nv.set_color(self.ramps.noise_color());
+                nv.set_color(noise.color);
                 nv.set_tone_norm(noise_smooth.tone);
                 nv.set_width(noise_smooth.width);
                 nv.flush_denormals();
             }
         }
         let noise = NoiseBlock {
-            on: hissing,
-            level: if hissing { noise_smooth.level } else { 0.0 },
-            high_g: (hissing && noise.high_pass_hz > Filter::MIN_HZ).then(|| corner(noise_smooth.high_pass_hz, nyquist_guard, sample_rate)),
-            low_g: (hissing && noise.low_pass_hz < Filter::MAX_HZ).then(|| corner(noise_smooth.low_pass_hz, nyquist_guard, sample_rate)),
+            on: noise.on,
+            level: if noise.on { noise_smooth.level } else { 0.0 },
+            high_g: (noise.on && noise.high_pass_hz > Filter::MIN_HZ).then(|| corner(noise_smooth.high_pass_hz, nyquist_guard, sample_rate)),
+            low_g: (noise.on && noise.low_pass_hz < Filter::MAX_HZ).then(|| corner(noise_smooth.low_pass_hz, nyquist_guard, sample_rate)),
         };
         let mut fed_back = Memo::default();
         for i in 0..n {
@@ -129,7 +117,6 @@ impl Core {
                 self.curves.resonance[i] = resonance;
                 self.curves.k[i] = fed_back.of(resonance, |resonance| filters::feedback(filter.mode, resonance));
                 self.curves.drive[i] = f64::from(self.drive.tick(filter.drive as f32));
-                self.amounts.shaping.follow(i, self.curves.drive[i], gliding);
                 self.curves.back[i] = f64::from(self.back.tick(filter.feedback as f32));
             }
         }
@@ -147,6 +134,7 @@ impl Core {
                 }
             }
         }
+        let motion = MotionBlock::of(&p.motion, self.sample_clock, self.tempo, sample_rate);
         if self.voices.iter().any(|voice| voice.active) {
             motion.trace(&mut self.curves.runs, n);
         }
@@ -157,18 +145,21 @@ impl Core {
             tune_ratio,
             step_share: oscs.map(|osc| osc.step_share),
             unison,
-            mapped: std::array::from_fn(|k| self.ramps.count(k)),
             noise,
             filter_on,
             filter_mode: filter.mode,
             filter_slope: filter.slope,
             filter_shape: filter.shape,
             filter_comb_read: filter.comb_read,
-            cutoff_slew: slewing.alpha,
-            slew_joins: slewing.joins,
+            filter_env_octaves: filter.env_amount * 5.0,
+            filter_key_track: filter.key_track,
+            resonance_velocity: filter.resonance_velocity,
+            filter_fm_octaves: if filter_fm_on { filter.fm * MOD_CUTOFF_OCTAVES } else { 0.0 },
+            cutoff_slew: slew_alpha(filter.mod_slew_ms, sample_rate),
             drift,
             scatter: ScatterPlan::of(&p.analog),
             heat: self.curves.heat.plan(&p.analog, &sources, n),
+            fm_turns: oscs.map(|osc| osc.fm * FM_MAX_RADIANS / (2.0 * PI)),
             fm_linear: oscs.map(|osc| osc.linear_fm),
             sync,
             sync_phase: oscs.map(|osc| osc.sync_phase),
@@ -176,20 +167,23 @@ impl Core {
             sync_pole: (-2.0 * PI * SYNC_DC_HZ / self.sample_rate).exp(),
             modulator,
             carrier,
+            levels,
             shapes,
-            sound: std::array::from_fn(|k| Sound { level: oscs[k].level, mod_level: mod_level[k], levels: levels[k], comp: comp[k], stepped: Stepped::of(&shapes[k], &levels[k]), sign: sign(&oscs[k]), fm_turns: fm_turns(oscs[k].fm) }),
-            swaying: std::array::from_fn(|k| self.ramps.moving(k)),
+            stepped: std::array::from_fn(|k| Stepped::of(&shapes[k], &levels[k])),
             edge,
             edged,
             rings,
             bent,
+            comp,
+            level: oscs.map(|osc| osc.level),
             pure,
-            pure_width: oscs.map(|osc| osc.pulse_width.clamp(0.05, 0.95)),
+            sign: oscs.map(|osc| if osc.invert { -1.0 } else { 1.0 }),
             pulse_width: std::array::from_fn(|k| if pure[k] { oscs[k].pulse_width.clamp(0.05, 0.95) } else { 0.5 }),
             audible,
             source_audible,
             filter_over,
             filter_guard: nyquist_guard * filter_over as f64,
+            mod_level,
             mod_tune,
             mod_tuned: mod_tune.iter().any(|tune| *tune != 0.0),
             mod_quantize: (modulation.quantize != Quantize::Off && mod_tune.iter().any(|tune| *tune != 0.0)).then_some(modulation.quantize),

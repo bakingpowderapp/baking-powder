@@ -1,16 +1,16 @@
 use crate::arp::{Articulation, Join, MidiRow, Runner, Sink, Transport};
 use coresynth::Core;
 use sdk::dsp::ears::{Ear, Heard, Interpolator};
-use sdk::dsp::{Fade, finite};
+use sdk::dsp::finite;
 use crate::project::warp::{self, Beats, Warped};
 use fx::{Beat, Clock, Effect, params::FREAK_BANDS};
 use crate::flatten::Sent;
 use crate::metronome::Metronome;
-use crate::project::{Aim, Automation, BUSES, Clip, Curve, DEFAULT_BPM, Fades, File, Grip, Host, LaneLfo, Layer, Node, Project, RACK_ROWS, RackTiming, Row, RowId, SEND_COUNT, SongNote, Span, TRACKS, Timing, Track, TrackTiming, beats, cap, copies, moved_index, lingering, places, places_with, placing, played, position_to_gain, key_of, source_of};
+use crate::project::{Aim, Automation, BUSES, Clip, Curve, DEFAULT_BPM, Fades, File, Grip, Host, LaneLfo, Layer, Node, Project, RACK_ROWS, RackTiming, Row, SEND_COUNT, SongNote, Span, TRACKS, Timing, Track, TrackTiming, beats, cap, copies, moved_index, lingering, places, places_with, placing, played, position_to_gain, source_of};
 use sdk::spectrum::{Analyzer, SCOPES, Scope, Spectrum, Tap, Target};
 use crate::wav::{self, Wav, Wave};
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU64, AtomicUsize, Ordering};
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, RwLock, RwLockReadGuard, RwLockWriteGuard};
@@ -28,7 +28,7 @@ mod render;
 use engine::*;
 use fuse::{Blown, Fuse, TRIP_LEVEL, fade_frames, scrub};
 pub use fuse::{Cause, TRIP_DB, Trip};
-use lid::{Lid, Lids, Swap, same_lids};
+use lid::{Lid, Lids, Swap, same_lids, swap_in};
 use render::*;
 pub use control::{Audio, Light};
 pub use engine::{Demote, Workers};
@@ -37,9 +37,8 @@ use vision::{Capture, Progress, Recipe, Rendered, Vision};
 pub use vision::Seer;
 
 const RECLAIM: usize = 8192;
-const STRIP_PARTS: usize = 13;
-const CELL_PARTS: usize = RACK_ROWS + STRIP_PARTS + LEAVERS + CARRIED;
-const RETIRED_BY_ONE: usize = TRACKS * CELL_PARTS + (SEND_COUNT + 1) * (RACK_ROWS + LEAVERS) + 1;
+const STRIP_PARTS: usize = 11;
+const RETIRED_BY_ONE: usize = TRACKS * (RACK_ROWS + STRIP_PARTS) + (SEND_COUNT + 1) * RACK_ROWS + 1;
 const STRAYS: usize = 3;
 const BUDGET: usize = 2 * RECLAIM - STRAYS;
 const PENDING: usize = 1024;
@@ -56,8 +55,6 @@ const PRINT_TAIL_SECONDS: f64 = 600.0;
 const BEAT_EPSILON: f64 = 1e-6;
 const FADE: f32 = 64.0;
 const SPLICE: usize = FADE as usize;
-const LONG_AGO: i64 = i64::MIN;
-const NEVER: i64 = i64::MAX;
 const EVERY_CLASS: u16 = 0x0fff;
 type Song = Vec<Vec<SongNote>>;
 
@@ -331,6 +328,10 @@ impl Origins {
     fn get(&self, index: usize) -> Option<usize> {
         self.0.get(index).copied().flatten().map(usize::from)
     }
+
+    fn bits(&self, held: u64) -> u64 {
+        (0..TRACKS).filter(|&index| self.get(index).is_some_and(|from| held >> from & 1 != 0)).fold(0, |bits, index| bits | 1 << index)
+    }
 }
 
 impl Alone {
@@ -394,22 +395,21 @@ pub(crate) fn lane_of(layer: &Layer, place: usize) -> u64 {
 
 pub(crate) enum Insert {
     Midi { row: MidiRow, runner: Box<Runner>, stream: Box<Stream> },
-    Core { layer: Box<Layer>, core: Box<Core>, stream: Box<Stream>, l: Vec<f32>, r: Vec<f32>, pass: u64, level: Glide, heard: Option<Fade>, held: bool, lane: Delay },
-    Effect { slot: fx::Slot, unit: Effect, vision: Option<Box<Vision>>, capture: Option<Capture>, warm: Warm, engage: Engage, twin: Option<Box<Twin>> },
-    Bus { levels: [f32; BUSES], glides: [Glide; BUSES], master: usize, l: Vec<f32>, r: Vec<f32>, sums: [Delay; 2] },
+    Core { layer: Box<Layer>, core: Box<Core>, stream: Box<Stream>, l: Vec<f32>, r: Vec<f32>, pass: u64 },
+    Effect { slot: fx::Slot, unit: Effect, vision: Option<Box<Vision>>, capture: Option<Capture>, warm: Warm, twin: Option<Box<Twin>> },
+    Bus { levels: [f32; BUSES], master: usize, l: Vec<f32>, r: Vec<f32> },
 }
 
 pub(crate) struct Twin {
     unit: Effect,
     warm: Warm,
-    engage: Engage,
     level: f32,
     vision: Option<Box<Vision>>,
 }
 
 impl Twin {
     fn new(slot: &fx::Slot, sample_rate: f64, max_frames: usize) -> Twin {
-        Twin { unit: Effect::new(slot.kind(), sample_rate, max_frames), warm: Warm::SETTLED, engage: Engage::new(slot.kind(), !slot.bypass, sample_rate, max_frames), level: 0.0, vision: None }
+        Twin { unit: Effect::new(slot.kind(), sample_rate, max_frames), warm: Warm::SETTLED, level: 0.0, vision: None }
     }
 }
 
@@ -440,19 +440,11 @@ pub(crate) struct Play {
     lids: Vec<Arc<Lid>>,
     swap: Option<Swap>,
     warp: Option<Warped>,
-    came: i64,
-    went: i64,
 }
 
 impl PartialEq for Play {
     fn eq(&self, other: &Play) -> bool {
-        self.start == other.start && self.end == other.end && self.alike(other)
-    }
-}
-
-impl Play {
-    fn alike(&self, other: &Play) -> bool {
-        self.anchor == other.anchor && self.ratio == other.ratio && self.stop == other.stop && self.gain == other.gain && Arc::ptr_eq(&self.wave, &other.wave) && self.regions == other.regions && self.fades == other.fades && same_lids(&self.lids, &other.lids) && self.warp == other.warp
+        self.start == other.start && self.end == other.end && self.anchor == other.anchor && self.ratio == other.ratio && self.stop == other.stop && self.gain == other.gain && Arc::ptr_eq(&self.wave, &other.wave) && self.regions == other.regions && self.fades == other.fades && same_lids(&self.lids, &other.lids) && self.warp == other.warp
     }
 }
 
@@ -460,36 +452,18 @@ impl Insert {
     fn new(row: Row, sample_rate: f64, max_frames: usize, twinned: bool) -> Insert {
         match row {
             Row::Midi(midi) => Insert::Midi { row: midi, runner: Box::new(Runner::new(midi.heard())), stream: Box::new(Stream::new(max_frames)) },
-            Row::Core(layer) => Insert::Core { layer: Box::new(layer), core: Box::new(Core::new(sample_rate, layer.patch)), stream: Box::new(Stream::new(max_frames)), l: vec![0.0; max_frames], r: vec![0.0; max_frames], pass: 0, level: Glide::at(layer.level as f32), heard: None, held: false, lane: Delay::NONE },
-            Row::Effect(slot) => Insert::Effect { slot, unit: Effect::new(slot.kind(), sample_rate, max_frames), vision: None, capture: None, warm: Warm::SETTLED, engage: Engage::new(slot.kind(), !slot.bypass, sample_rate, max_frames), twin: twinned.then(|| Box::new(Twin::new(&slot, sample_rate, max_frames))) },
-            Row::Bus(bus) => {
-                let levels = bus.levels.map(|level| level as f32);
-                Insert::Bus { levels, glides: levels.map(Glide::at), master: bus.master, l: vec![0.0; max_frames], r: vec![0.0; max_frames], sums: [Delay::NONE, Delay::NONE] }
-            }
+            Row::Core(layer) => Insert::Core { layer: Box::new(layer), core: Box::new(Core::new(sample_rate, layer.patch)), stream: Box::new(Stream::new(max_frames)), l: vec![0.0; max_frames], r: vec![0.0; max_frames], pass: 0 },
+            Row::Effect(slot) => Insert::Effect { slot, unit: Effect::new(slot.kind(), sample_rate, max_frames), vision: None, capture: None, warm: Warm::SETTLED, twin: twinned.then(|| Box::new(Twin::new(&slot, sample_rate, max_frames))) },
+            Row::Bus(bus) => Insert::Bus { levels: bus.levels.map(|level| level as f32), master: bus.master, l: vec![0.0; max_frames], r: vec![0.0; max_frames] },
         }
     }
 
     fn wake(&mut self, sample_rate: f64) {
-        if let Insert::Effect { slot, warm, engage, twin, .. } = self {
-            if !engage.fading() {
-                *warm = Warm::woken(slot, sample_rate);
+        if let Insert::Effect { slot, warm, twin, .. } = self {
+            *warm = Warm::woken(slot, sample_rate);
+            if let Some(twin) = twin {
+                twin.warm = *warm;
             }
-            if let Some(twin) = twin.as_deref_mut().filter(|twin| !twin.engage.fading()) {
-                twin.warm = Warm::woken(slot, sample_rate);
-            }
-        }
-    }
-
-    fn enter(&mut self) {
-        match self {
-            Insert::Effect { engage, twin, .. } => {
-                engage.enter();
-                if let Some(twin) = twin {
-                    twin.engage.enter();
-                }
-            }
-            Insert::Bus { glides, .. } => *glides = [Glide::at(1.0); BUSES],
-            Insert::Midi { .. } | Insert::Core { .. } => {}
         }
     }
 
@@ -505,19 +479,15 @@ impl Insert {
                 core.set_params(next.patch);
                 [None, None]
             }
-            (Insert::Effect { slot, vision, warm, engage, twin, .. }, Row::Effect(next)) => {
-                let back = slot.bypass && !next.bypass;
-                let woken = back && !engage.fading();
-                let twin_woken = back && twin.as_deref().is_some_and(|twin| !twin.engage.fading());
-                if woken {
+            (Insert::Effect { slot, vision, warm, twin, .. }, Row::Effect(next)) => {
+                if slot.bypass && !next.bypass {
                     *warm = Warm::woken(&next, sample_rate);
-                }
-                if let Some(twin) = twin.as_deref_mut().filter(|_| twin_woken) {
-                    twin.warm = Warm::woken(&next, sample_rate);
+                    if let Some(twin) = twin.as_deref_mut() {
+                        twin.warm = *warm;
+                    }
                 }
                 *slot = next;
-                let kept = slot.reverse_band().is_some();
-                [vision.take_if(|_| !kept || woken), twin.as_deref_mut().and_then(|twin| twin.vision.take_if(|_| !kept || twin_woken))]
+                if slot.reverse_band().is_some() { [None, None] } else { [vision.take(), twin.as_deref_mut().and_then(|twin| twin.vision.take())] }
             }
             (Insert::Bus { levels, master, .. }, Row::Bus(next)) => {
                 *levels = next.levels.map(|level| level as f32);
@@ -528,164 +498,36 @@ impl Insert {
         }
     }
 
-    fn leaves(&self, sample_rate: f64) -> bool {
-        let Insert::Effect { slot, engage, twin, .. } = self else {
-            return false;
-        };
-        !matches!(slot.params, fx::Params::Parallel(_)) && slot.latency(sample_rate) == 0 && engage.sounding() && !engage.delays() && twin.as_deref().is_none_or(|twin| !twin.engage.delays())
-    }
-
-    fn holding(&self) -> bool {
-        matches!(self, Insert::Effect { unit, .. } if unit.holding())
-    }
-
-    fn asleep(&self) -> bool {
-        matches!(self, Insert::Effect { slot, engage, twin, .. } if slot.bypass && !engage.sounding() && twin.as_deref().is_none_or(|twin| !twin.engage.sounding()))
-    }
-
-    fn hold(&mut self, held: bool) {
-        if let Insert::Effect { engage, twin, .. } = self {
-            engage.hold(held);
-            if let Some(twin) = twin {
-                twin.engage.hold(held);
-            }
-        }
-    }
-
-    fn same_kind(&self, other: &Insert) -> bool {
-        matches!((self, other), (Insert::Effect { slot: mine, .. }, Insert::Effect { slot: theirs, .. }) if mine.kind() == theirs.kind())
-    }
-
-    fn same_as(&self, other: &Insert) -> bool {
-        match (self, other) {
-            (Insert::Midi { row: mine, .. }, Insert::Midi { row: theirs, .. }) => mine.id.same(theirs.id) && mine == theirs,
-            (Insert::Core { layer: mine, .. }, Insert::Core { layer: theirs, .. }) => mine.id.same(theirs.id) && mine == theirs,
-            (Insert::Effect { slot: mine, .. }, Insert::Effect { slot: theirs, .. }) => mine.id.same(theirs.id) && mine == theirs,
-            (Insert::Bus { levels: mine, master: out, .. }, Insert::Bus { levels: theirs, master: into, .. }) => mine == theirs && out == into,
-            _ => false,
-        }
-    }
-
-    fn row_id(&self) -> RowId {
-        match self {
-            Insert::Effect { slot, .. } => slot.id,
-            _ => RowId::NONE,
-        }
-    }
-
-    fn same_row(&self, other: &Insert) -> bool {
-        match (self, other) {
-            (Insert::Effect { slot: mine, .. }, Insert::Effect { slot: theirs, .. }) => self.same_kind(other) && !mine.id.is_none() && mine.id.same(theirs.id),
-            _ => false,
-        }
-    }
-
-    fn take_units(&mut self, from: &mut Insert) {
-        if let (Insert::Effect { slot, unit, twin, .. }, Insert::Effect { slot: was, unit: running, twin: double, .. }) = (&mut *self, from)
-            && slot.kind() == was.kind()
-        {
-            std::mem::swap(unit, running);
-            if let (Some(twin), Some(double)) = (twin.as_deref_mut(), double.as_deref_mut()) {
-                std::mem::swap(&mut twin.unit, &mut double.unit);
-            }
-        }
-        self.hold(false);
-    }
-
-    fn adopt(&mut self, landed: &mut Insert, sample_rate: f64) -> [Option<Box<Vision>>; 2] {
-        let (Insert::Effect { twin, .. }, Insert::Effect { slot, twin: spare, .. }) = (&mut *self, landed) else {
-            return [None, None];
-        };
-        if twin.is_some() != spare.is_some() {
-            std::mem::swap(twin, spare);
-        }
-        let slot = *slot;
-        self.set(Row::Effect(slot), sample_rate)
-    }
-
     fn renew(&mut self, fresh: &mut Insert, sample_rate: f64) -> [Option<Box<Vision>>; 2] {
-        let (Insert::Effect { unit, vision, engage, twin, .. }, Insert::Effect { slot, unit: clean, twin: spare, .. }) = (&mut *self, fresh) else {
+        let (Insert::Effect { unit, twin, .. }, Insert::Effect { slot, unit: clean, twin: spare, .. }) = (&mut *self, fresh) else {
             return [None, None];
         };
-        let silent = |engage: &Engage| !engage.fading() && !engage.sounding();
-        let gone = [vision.take_if(|_| silent(engage)), twin.as_deref_mut().and_then(|twin| twin.vision.take_if(|_| silent(&twin.engage)))];
-        if !unit.holding() && !engage.fading() {
+        if !unit.holding() {
             std::mem::swap(unit, clean);
         }
         if let (Some(twin), Some(spare)) = (twin.as_deref_mut(), spare.as_deref_mut())
             && !twin.unit.holding()
-            && !twin.engage.fading()
         {
             std::mem::swap(&mut twin.unit, &mut spare.unit);
         }
-        let [stale, double] = self.set(Row::Effect(*slot), sample_rate);
+        let stale = self.set(Row::Effect(*slot), sample_rate);
         self.wake(sample_rate);
-        let [gone, twin_gone] = gone;
-        [stale.or(gone), double.or(twin_gone)]
+        stale
     }
 
     fn mend(&mut self, fresh: &mut Insert, sample_rate: f64) {
-        let (Insert::Effect { slot, unit, engage, twin, .. }, Insert::Effect { slot: made, unit: clean, twin: spare, .. }) = (&mut *self, fresh) else {
+        let (Insert::Effect { slot, unit, twin, .. }, Insert::Effect { slot: made, unit: clean, twin: spare, .. }) = (&mut *self, fresh) else {
             return;
         };
         if slot.kind() != made.kind() {
             return;
         }
         std::mem::swap(unit, clean);
-        engage.reset(!slot.bypass);
-        if let Some(twin) = twin.as_deref_mut() {
-            twin.engage.reset(!slot.bypass);
-        }
         if let (Some(twin), Some(spare)) = (twin.as_deref_mut(), spare.as_deref_mut()) {
             std::mem::swap(&mut twin.unit, &mut spare.unit);
             twin.level = 0.0;
         }
         self.wake(sample_rate);
-    }
-}
-
-#[derive(Clone, Copy)]
-pub(crate) struct Banded {
-    pub(crate) head: RowId,
-    pub(crate) band: usize,
-}
-
-impl Banded {
-    pub(crate) fn is(self, head: RowId, band: usize) -> bool {
-        self.head.same(head) && self.band == band
-    }
-
-    fn matches(this: Option<Banded>, that: Option<Banded>) -> bool {
-        match (this, that) {
-            (Some(this), Some(that)) => this.is(that.head, that.band),
-            (None, None) => true,
-            _ => false,
-        }
-    }
-}
-
-#[derive(Clone, Copy)]
-pub(crate) enum Seat {
-    Rack,
-    Band(Banded),
-    Held,
-    Out,
-}
-
-impl Seat {
-    fn band(self) -> Option<Banded> {
-        match self {
-            Seat::Band(band) => Some(band),
-            Seat::Rack | Seat::Held | Seat::Out => None,
-        }
-    }
-
-    fn fades(self) -> bool {
-        matches!(self, Seat::Rack | Seat::Band(_))
-    }
-
-    fn out(self) -> bool {
-        matches!(self, Seat::Out)
     }
 }
 
@@ -699,10 +541,8 @@ pub(crate) enum Message {
     Mend(Vec<(Host, usize, Insert)>),
     Sweep(Vec<(Host, usize, Insert)>),
     InsertRow { host: Host, index: usize, insert: Insert, joins: bool },
-    RemoveRow { host: Host, index: usize, seat: Seat },
-    MoveRow { host: Host, from: usize, to: usize, insert: Option<Insert>, seat: Seat },
-    Dip { host: Host, id: RowId },
-    Turn { host: Host, index: usize, insert: Option<Insert>, seat: Seat },
+    RemoveRow { host: Host, index: usize },
+    MoveRow { host: Host, from: usize, to: usize },
     Vision { host: Host, index: usize, vision: Box<Vision>, twin: bool },
     Forget { host: Host, index: usize },
     Strip { track: usize, gain: f32, heard: bool, pours: bool, unmuted: bool, group: Option<usize> },
@@ -745,15 +585,14 @@ impl Message {
     fn retires(&self) -> usize {
         match self {
             Message::Clear => RETIRED_BY_ONE,
-            Message::Insert { .. } => CELL_PARTS + 2,
-            Message::Remove { .. } => CELL_PARTS,
-            Message::Timing(_) => TRACKS * (CARRIED + 1) + 1,
+            Message::Insert { .. } => RACK_ROWS + STRIP_PARTS + 1,
+            Message::Remove { .. } => RACK_ROWS + STRIP_PARTS,
+            Message::Timing(_) => TRACKS + 1,
             Message::Twins { .. } => RACK_ROWS + 2,
-            Message::Mend(_) | Message::Sweep(_) | Message::RemoveRow { .. } | Message::Vision { .. } | Message::Preview(_) | Message::Rehearse(_) | Message::Song(_) | Message::Curves(..) | Message::ReturnCurves(_) => 1,
+            Message::Mend(_) | Message::Sweep(_) | Message::InsertRow { .. } | Message::RemoveRow { .. } | Message::Vision { .. } | Message::Plays { .. } | Message::Preview(_) | Message::Rehearse(_) | Message::Song(_) | Message::Curves(..) | Message::ReturnCurves(_) => 1,
             Message::Row { .. } | Message::Forget { .. } | Message::Lfos(..) | Message::ReturnLfos(..) => 2,
-            Message::RenewRow { .. } | Message::InsertRow { .. } | Message::Plays { .. } => 3,
-            Message::MoveRow { .. } | Message::Turn { .. } => 4,
-            Message::Dip { .. } | Message::Move { .. } | Message::Strip { .. } | Message::Sends { .. } | Message::Master { .. } | Message::Return { .. } | Message::SendSolo { .. } | Message::CoreSolo { .. } | Message::PreviewGain { .. } | Message::PreviewFrom { .. } | Message::NoteOn { .. } | Message::NoteOff { .. } | Message::Leaders { .. } | Message::Tempo { .. } | Message::Key { .. } | Message::Metronome { .. } | Message::Play { .. } | Message::Export { .. } | Message::Measure { .. } | Message::Place { .. } | Message::Stop | Message::Loop { .. } | Message::End { .. } | Message::Begin | Message::Split | Message::Commit => 0,
+            Message::RenewRow { .. } => 3,
+            Message::Move { .. } | Message::MoveRow { .. } | Message::Strip { .. } | Message::Sends { .. } | Message::Master { .. } | Message::Return { .. } | Message::SendSolo { .. } | Message::CoreSolo { .. } | Message::PreviewGain { .. } | Message::PreviewFrom { .. } | Message::NoteOn { .. } | Message::NoteOff { .. } | Message::Leaders { .. } | Message::Tempo { .. } | Message::Key { .. } | Message::Metronome { .. } | Message::Play { .. } | Message::Export { .. } | Message::Measure { .. } | Message::Place { .. } | Message::Stop | Message::Loop { .. } | Message::End { .. } | Message::Begin | Message::Split | Message::Commit => 0,
         }
     }
 }
@@ -814,7 +653,7 @@ pub(crate) fn signalled(project: &Project) -> u64 {
     let racks = project.tracks.iter().enumerate().take(count).map(|(index, track)| (index, &track.rack)).chain(project.sends.iter().map(|send| (TRACKS, &send.rack))).chain(std::iter::once((TRACKS, &project.master.rack)));
     racks.fold(0, |named, (index, rack)| {
         rack.iter().fold(named, |named, row| match row {
-            Row::Effect(slot) => named | key_of(slot, index, count),
+            Row::Effect(slot) => named | source_of(slot, index, count),
             _ => named,
         })
     })
@@ -1111,7 +950,7 @@ pub fn bounce(name: String, clips: &[Clip], waves: &[Arc<Wave>], bpm: f64, start
             let n = EXPORT_BLOCK.min(frames - done);
             left[..n].fill(0.0);
             right[..n].fill(0.0);
-            pour(&plays, Among::ALL, Transport { beat: beats(start), frame: 0, frames_per_beat }, done as i64, Ramp::Up(f64::from(FADE)), rate, &mut left[..n], &mut right[..n]);
+            pour(&plays, Transport { beat: beats(start), frame: 0, frames_per_beat }, done as i64, Ramp::Up(f64::from(FADE)), rate, &mut left[..n], &mut right[..n]);
             for (at, (l, r)) in left[..n].iter().zip(&right[..n]).enumerate() {
                 let fade = faded(done + at);
                 let (l, r) = (l / fade * scale, r / fade * scale);

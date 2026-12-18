@@ -1,4 +1,4 @@
-use crate::engine::{Drift, Ease, Heat, Scatter};
+use crate::engine::{Drift, Heat, Scatter};
 use crate::osc::StepRing;
 use crate::params::{Motion, Params};
 use sdk::dsp::{Halfband, OnePoleHp};
@@ -58,7 +58,6 @@ pub struct Moving {
     pub drift: [f64; Motion::LFOS],
     pub keyed: [Memo<(f64, f64), f64>; Motion::LFOS],
     pub envs: [Adsr; Motion::ENVS],
-    pub ease: Ease,
 }
 
 impl Moving {
@@ -82,15 +81,6 @@ impl Moving {
         }
     }
 
-    pub fn idle(&mut self) {
-        for env in &mut self.envs {
-            env.tick();
-        }
-        self.rate_mod = [0.0; Motion::LFOS];
-        self.amount_mod = [0.0; Motion::LFOS];
-        self.ease.play();
-    }
-
     pub fn rest(&mut self) {
         for env in &mut self.envs {
             env.rest();
@@ -98,22 +88,12 @@ impl Moving {
         self.rate_mod = [0.0; Motion::LFOS];
         self.amount_mod = [0.0; Motion::LFOS];
         self.drift = [0.0; Motion::LFOS];
-        self.ease = Ease::default();
     }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Path {
-    Plain,
-    Shaped,
-    Both,
 }
 
 #[derive(Clone, Debug)]
 pub struct Filters {
-    pub plain: [Svf; 2],
     pub svf1: [Shaped; 2],
-    pub paths: [Path; 2],
     pub svf2: [Svf; 2],
     pub pole: [f64; 2],
     pub pole_hp: [OnePoleHp<f64>; 2],
@@ -127,7 +107,6 @@ pub struct Filters {
     pub over_up: [[Halfband; 2]; 2],
     pub over_down: [[Halfband; 2]; 2],
     pub coupled: bool,
-    pub still: usize,
 }
 
 impl Filters {
@@ -137,9 +116,7 @@ impl Filters {
 
     fn new(sample_rate: f64) -> Filters {
         Filters {
-            plain: [Svf::default(); 2],
             svf1: [Shaped::default(); 2],
-            paths: [Path::Plain; 2],
             svf2: [Svf::default(); 2],
             pole: [0.0; 2],
             pole_hp: [OnePoleHp::default(); 2],
@@ -153,7 +130,6 @@ impl Filters {
             over_up: [[Halfband::default(); 2]; 2],
             over_down: [[Halfband::default(); 2]; 2],
             coupled: true,
-            still: 0,
         }
     }
 
@@ -163,12 +139,10 @@ impl Filters {
         }
         self.comb_ap = [0.0; 2];
         for channel in 0..2 {
-            self.plain[channel].reset();
             self.svf1[channel].reset();
             self.svf2[channel].reset();
             self.ladder[channel].reset();
         }
-        self.paths = [Path::Plain; 2];
         self.pole = [0.0; 2];
         self.pole_hp = [OnePoleHp::default(); 2];
         self.back = [0.0; 2];
@@ -181,9 +155,7 @@ impl Filters {
         let [left, right] = &mut self.comb;
         right.copy_from_slice(left);
         self.comb_ap[1] = self.comb_ap[0];
-        self.plain[1] = self.plain[0];
         self.svf1[1] = self.svf1[0];
-        self.paths[1] = self.paths[0];
         self.svf2[1] = self.svf2[0];
         self.pole[1] = self.pole[0];
         self.pole_hp[1] = self.pole_hp[0];
@@ -212,7 +184,6 @@ pub struct Voice {
     pub mod_semitones: [f64; Params::OSCS],
     pub mod_eased: f64,
     pub cutoff_slew: f64,
-    pub cutoff_swept: f64,
     pub idle_at: Option<i64>,
     pub subs: [[SubOsc; MAX_UNISON]; Params::OSCS],
     pub pulse_width: Option<[f64; Params::OSCS]>,
@@ -233,7 +204,6 @@ pub struct Voice {
     pub stack_cents: f64,
     pub stack_pan: f64,
     pub motion: Moving,
-    pub mono: bool,
 }
 
 impl Voice {
@@ -254,7 +224,6 @@ impl Voice {
             mod_semitones: [0.0; Params::OSCS],
             mod_eased: 0.0,
             cutoff_slew: 0.0,
-            cutoff_swept: 0.0,
             idle_at: None,
             subs: [[SubOsc::default(); MAX_UNISON]; Params::OSCS],
             pulse_width: None,
@@ -275,7 +244,6 @@ impl Voice {
             stack_cents: 0.0,
             stack_pan: 0.0,
             motion: Moving::default(),
-            mono: false,
         };
         let seed = index as u32 + 1;
         voice.noise.noise.seed(seed.wrapping_mul(0x9E37_79B1) | 1, seed.wrapping_mul(0x85EB_CA77) | 1);

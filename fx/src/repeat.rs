@@ -1,5 +1,5 @@
 use sdk::division::LEAST_BPM;
-use sdk::dsp::{Mix, Ring, lp_coeff, one_pole_lp, sample_hold, sanitize};
+use sdk::dsp::{Ring, lp_coeff, one_pole_lp, sample_hold, sanitize};
 use crate::params::{self, RepeatStyle};
 use crate::{Clock, Unit};
 
@@ -234,8 +234,6 @@ pub struct Repeat {
     last: Option<f64>,
     phase: f32,
     through: f32,
-    wet: Mix,
-    stopped: bool,
 }
 
 fn drawn(slot: i64, turn: i64) -> f64 {
@@ -334,14 +332,12 @@ impl Unit for Repeat {
         let crossfade = (CROSSFADE_SECONDS * sample_rate).max(1.0);
         let lead = crossfade.ceil() as usize + 2;
         let room = (LONGEST_SLICE_BEATS * 60.0 / LEAST_BPM * sample_rate).ceil() as usize + lead;
-        Repeat { sample_rate, history: [Ring::new(lead), Ring::new(lead)], takes: [Take::new(lead, room), Take::new(lead, room)], voices: [Voice::IDLE; VOICES], roll: None, take: 0, spare: 0, gate: 1.0, shut: false, ramp: (1.0 / crossfade) as f32, last: None, phase: f32::NEG_INFINITY, through: -1.0, wet: Mix::new(sample_rate), stopped: true }
+        Repeat { sample_rate, history: [Ring::new(lead), Ring::new(lead)], takes: [Take::new(lead, room), Take::new(lead, room)], voices: [Voice::IDLE; VOICES], roll: None, take: 0, spare: 0, gate: 1.0, shut: false, ramp: (1.0 / crossfade) as f32, last: None, phase: f32::NEG_INFINITY, through: -1.0 }
     }
 
     fn restart(&mut self) {
         self.release();
-        if self.stopped {
-            self.gate = 1.0;
-        }
+        self.gate = 1.0;
         self.last = None;
     }
 
@@ -359,8 +355,7 @@ impl Unit for Repeat {
 
     fn process(&mut self, l: &mut [f32], r: &mut [f32], p: &params::Repeat, wet: f32, clock: &Clock) {
         sanitize(l, r);
-        self.stopped = clock.beat.is_none();
-        if self.stopped {
+        if clock.beat.is_none() {
             self.release();
             self.last = None;
         }
@@ -382,9 +377,8 @@ impl Unit for Repeat {
             }
             let dry = (l[i], r[i]);
             let out = self.mix(dry);
-            let mixed = self.wet.tick(wet);
-            l[i] = dry.0 + (out.0 - dry.0) * mixed;
-            r[i] = dry.1 + (out.1 - dry.1) * mixed;
+            l[i] = dry.0 + (out.0 - dry.0) * wet;
+            r[i] = dry.1 + (out.1 - dry.1) * wet;
         }
         self.phase = self.last.map_or(f32::NEG_INFINITY, |now| (now / window.period).rem_euclid(1.0) as f32);
         self.through = self.last.zip(self.roll).map_or(-1.0, |(now, roll)| roll.share(now).clamp(0.0, 1.0) as f32);

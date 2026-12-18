@@ -2,7 +2,6 @@ use super::*;
 
 mod commands;
 mod lanes;
-mod plays;
 mod rehearsal;
 mod transport;
 
@@ -13,6 +12,7 @@ const BUSY_WAKE: f64 = 0.2;
 const PATIENCE: Duration = Duration::from_millis(500);
 const PATIENT: Duration = Duration::from_secs(600);
 const TIMED_SPANS: u64 = 16;
+const CLOSE_SECONDS: f64 = 0.02;
 
 #[derive(Clone, Copy)]
 pub(super) struct Pour {
@@ -188,10 +188,8 @@ pub struct Renderer {
     meters: Arc<Meters>,
     table: Arc<Table>,
     count: usize,
-    departing: usize,
     master: Fader,
-    direct: Gate,
-    returned: [Gate; SEND_COUNT],
+    solo: Option<usize>,
     click: bool,
     metronome: Metronome,
     sample_rate: f64,
@@ -211,8 +209,8 @@ pub struct Renderer {
     return_curves: Box<Curves>,
     return_lfos: Box<Lfos>,
     return_lagged: Lagged,
-    return_rides: [Ride; RETURNS],
-    armed: i64,
+    gliding: u64,
+    return_gliding: u64,
     cursors: Vec<usize>,
     keys: [Option<Key>; TRACKS],
     active: Vec<Active>,
@@ -229,7 +227,6 @@ pub struct Renderer {
     anchor: f64,
     anchor_frame: i64,
     origin: i64,
-    lifted: i64,
     tail: Option<Outgoing>,
     lanes_due: bool,
     preview: Option<Preview>,
@@ -238,8 +235,6 @@ pub struct Renderer {
     range: Option<(f64, f64)>,
     end: Option<f64>,
     closing: Closing,
-    crowded: Option<i64>,
-    dipped: Option<i64>,
     closed_at: Option<i64>,
     deferred: Option<f64>,
     playhead: Arc<AtomicU64>,
@@ -270,9 +265,6 @@ pub struct Renderer {
     between: Option<Interpolator>,
     blown: Option<Blown>,
     fused: bool,
-    leaving: Cell<bool>,
-    ebbing: Cell<bool>,
-    quiet: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -329,6 +321,50 @@ impl Splice {
     }
 }
 
+pub(super) struct Closing {
+    span: usize,
+    at: usize,
+}
+
+impl Closing {
+    fn new(sample_rate: f64) -> Closing {
+        let span = ((CLOSE_SECONDS * sample_rate).round() as usize).max(1);
+        Closing { span, at: span }
+    }
+
+    pub(super) fn open(&mut self) {
+        self.at = self.span;
+    }
+
+    pub(super) fn silent(&self) -> bool {
+        self.at == 0
+    }
+
+    fn share(&self) -> f32 {
+        (0.5 - 0.5 * (std::f64::consts::PI * self.at as f64 / self.span as f64).cos()) as f32
+    }
+
+    fn apply(&mut self, l: &mut [f32], r: &mut [f32], left: Option<i64>) {
+        let (n, span) = (l.len().min(r.len()), self.span);
+        let aim = |i: usize| left.map_or(span, |left| (left - i as i64).clamp(0, span as i64) as usize);
+        if self.at == span && aim(n.saturating_sub(1)) == span {
+            return;
+        }
+        if self.at == 0 && aim(0) == 0 {
+            l[..n].fill(0.0);
+            r[..n].fill(0.0);
+            return;
+        }
+        for i in 0..n {
+            let aim = aim(i);
+            self.at = if aim < self.at { self.at - 1 } else { (self.at + 1).min(aim) };
+            let gain = self.share();
+            l[i] *= gain;
+            r[i] *= gain;
+        }
+    }
+}
+
 impl Renderer {
     pub(super) fn new(receiver: Receiver<Message>, reclaim: SyncSender<Displaced>, retired: Arc<AtomicUsize>, meters: Arc<Meters>, table: Arc<Table>, playhead: Arc<AtomicU64>, sample_rate: f64, max_frames: usize) -> Renderer {
         Renderer {
@@ -339,10 +375,8 @@ impl Renderer {
             meters,
             table,
             count: 0,
-            departing: 0,
             master: Fader::UNITY,
-            direct: Gate::OPEN,
-            returned: [Gate::OPEN; SEND_COUNT],
+            solo: None,
             click: false,
             metronome: Metronome::new(sample_rate),
             sample_rate,
@@ -362,8 +396,8 @@ impl Renderer {
             return_curves: Box::new(Vec::new()),
             return_lfos: Box::new(Vec::new()),
             return_lagged: Vec::new(),
-            return_rides: [Ride::STILL; RETURNS],
-            armed: LONG_AGO,
+            gliding: 0,
+            return_gliding: 0,
             cursors: Vec::with_capacity(TRACKS),
             keys: [None; TRACKS],
             active: Vec::with_capacity(ACTIVE_NOTES),
@@ -380,7 +414,6 @@ impl Renderer {
             anchor: 0.0,
             anchor_frame: 0,
             origin: 0,
-            lifted: 0,
             tail: None,
             lanes_due: true,
             preview: None,
@@ -389,8 +422,6 @@ impl Renderer {
             range: None,
             end: None,
             closing: Closing::new(sample_rate),
-            crowded: None,
-            dipped: None,
             closed_at: None,
             deferred: None,
             playhead,
@@ -421,9 +452,6 @@ impl Renderer {
             between: None,
             blown: None,
             fused: true,
-            leaving: Cell::new(false),
-            ebbing: Cell::new(false),
-            quiet: true,
         }
     }
 }
@@ -481,10 +509,6 @@ impl Renderer {
         self.printing.take().unwrap_or_default().into_iter().map(|rows| rows.into_iter().map(|row| row.printed(beat)).collect()).collect()
     }
 
-    fn cells(&self) -> usize {
-        (self.count + self.departing).min(TRACKS)
-    }
-
     pub(super) fn resting(&self) -> bool {
         let sung = self.song.iter().zip(&self.cursors).all(|(notes, cursor)| *cursor >= notes.len());
         let idle = self.table.tracks.iter().take(self.count).all(|cell| {
@@ -518,41 +542,39 @@ impl Renderer {
 
     fn plan(&mut self) {
         let count = self.count.min(self.table.tracks.len());
-        let cells = self.cells();
-        let (mut keys, mut sources, mut members) = ([0u64; TRACKS], [0u64; TRACKS], [0u64; TRACKS]);
-        for (track, (keyed, fed)) in keys.iter_mut().zip(sources.iter_mut()).enumerate().take(count) {
-            (*keyed, *fed) = self.keys_of(track, count);
+        let mut sources = [0u64; TRACKS];
+        let mut members = [0u64; TRACKS];
+        for (track, fed) in sources.iter_mut().enumerate().take(count) {
+            *fed = self.sources_of(track, count);
         }
         let mixed = self.table.sends.iter().map(|cell| &cell.rows).chain(std::iter::once(&self.table.master));
-        let listened = mixed.flat_map(|rows| rows.iter()).fold(keys.iter().fold(0, |heard, keyed| heard | keyed), |heard, row| match grab(row).as_deref() {
-            Some(Some(Insert::Effect { slot, .. })) => heard | key_of(slot, TRACKS, count),
+        let listened = mixed.flat_map(|rows| rows.iter()).fold(sources.iter().fold(0, |heard, fed| heard | fed), |heard, row| match grab(row).as_deref() {
+            Some(Some(Insert::Effect { slot, .. })) => heard | source_of(slot, TRACKS, count),
             _ => heard,
         });
-        for track in 0..cells {
-            let groups = peek(&self.table.tracks[track].strip).map_or([None; 2], |strip| strip.groups());
-            for group in groups.into_iter().flatten().filter(|&group| group < cells && group != track) {
+        for track in 0..count {
+            if let Some(group) = peek(&self.table.tracks[track].strip).and_then(|strip| strip.group).filter(|&group| group < count && group != track) {
                 members[group] |= 1 << track;
-                keys[group] |= 1 << track;
                 sources[group] |= 1 << track;
             }
         }
         let listened = bits(listened).fold(listened, |heard, source| heard | members[source]);
         let mut feeds = [0u64; TRACKS];
-        for (track, keyed) in keys.iter().enumerate().take(cells) {
-            for source in bits(*keyed) {
+        for (track, fed) in sources.iter().enumerate().take(count) {
+            for source in bits(*fed) {
                 feeds[source] |= 1 << track;
             }
         }
         let mut inputs = [0u64; TRACKS];
         self.after = [0; TRACKS];
         let mut placed = 0u64;
-        for (position, next) in placing(&keys, &sources, &members, cells).into_iter().enumerate().take(cells) {
-            inputs[next] = keys[next] & placed;
-            self.after[next] = (keys[next] | feeds[next]) & placed;
+        for (position, next) in placing(&sources, &members, count).into_iter().enumerate().take(count) {
+            inputs[next] = sources[next] & placed;
+            self.after[next] = (sources[next] | feeds[next]) & placed;
             placed |= 1 << next;
             self.table.order[position].store(next, Ordering::Relaxed);
         }
-        for (track, ((cell, pours), reads)) in self.table.tracks.iter().zip(members).zip(inputs).enumerate().take(cells) {
+        for (track, ((cell, pours), reads)) in self.table.tracks.iter().zip(members).zip(inputs).enumerate().take(count) {
             if let Some(mut strip) = hold(&cell.strip) {
                 strip.members = pours;
                 strip.inputs = reads;
@@ -563,19 +585,19 @@ impl Renderer {
     }
 
     fn schedule(&mut self) {
-        let cells = self.cells();
+        let count = self.count.min(self.table.tracks.len());
         self.threads = self.woken + 1;
         self.reschedule = false;
         let threads = self.threads.min(TRACKS);
         let (mut cost, mut cores, mut inputs) = ([0.0f32; TRACKS], [0.0f32; TRACKS], [0u64; TRACKS]);
-        for (track, cell) in self.table.tracks.iter().enumerate().take(cells) {
+        for (track, cell) in self.table.tracks.iter().enumerate().take(count) {
             if let Some(strip) = peek(&cell.strip) {
                 (cost[track], cores[track], inputs[track]) = (strip.cost, strip.core_cost, strip.inputs);
             }
         }
-        self.guess_unmeasured(&mut cost[..cells]);
+        self.guess_unmeasured(&mut cost[..count]);
         let (mut level, mut below) = ([0.0f32; TRACKS], [0.0f32; TRACKS]);
-        for position in (0..cells).rev() {
+        for position in (0..count).rev() {
             let track = self.table.order[position].load(Ordering::Relaxed);
             level[track] = cost[track] + below[track];
             for source in bits(inputs[track]) {
@@ -583,20 +605,20 @@ impl Renderer {
             }
         }
         self.core_order = std::array::from_fn(|track| track);
-        self.core_order[..cells].sort_unstable_by(|&a, &b| (cores[b] + level[b]).total_cmp(&(cores[a] + level[a])));
+        self.core_order[..count].sort_unstable_by(|&a, &b| (cores[b] + level[b]).total_cmp(&(cores[a] + level[a])));
         let (mut free, mut rendered) = ([0.0f32; TRACKS], [0.0f32; TRACKS]);
-        for &track in self.core_order[..cells].iter().filter(|&&track| cores[track] > 0.0) {
+        for &track in self.core_order[..count].iter().filter(|&&track| cores[track] > 0.0) {
             let thread = soonest(&free[..threads]);
             free[thread] += cores[track];
             rendered[track] = free[thread];
         }
         let mut finish = [0.0f32; TRACKS];
         let mut placed = 0u64;
-        for position in 0..cells {
+        for position in 0..count {
             let thread = soonest(&free[..threads]);
             let now = free[thread];
             let mut best = None;
-            for track in (0..cells).filter(|&track| placed & (1 << track) == 0) {
+            for track in (0..count).filter(|&track| placed & (1 << track) == 0) {
                 let at = bits(inputs[track]).map(|source| finish[source]).fold(rendered[track], f32::max);
                 let urgency = if self.after[track] & !placed != 0 { f32::NEG_INFINITY } else if at <= now { level[track] } else { -at };
                 if best.is_none_or(|(_, _, held)| urgency > held) {
@@ -630,37 +652,33 @@ impl Renderer {
         }
     }
 
-    fn keys_of(&self, track: usize, count: usize) -> (u64, u64) {
-        let (mut keys, mut sources) = (0, 0);
+    fn sources_of(&self, track: usize, count: usize) -> u64 {
+        let mut sources = 0;
         for row in &self.table.tracks[track].rows {
             if let Some(row) = grab(row)
                 && let Some(Insert::Effect { slot, .. }) = row.as_ref()
             {
-                keys |= key_of(slot, track, count);
                 sources |= source_of(slot, track, count);
             }
         }
-        (keys, sources)
+        sources
     }
 
     pub(super) fn mix(&self, n: usize, generation: u64) {
-        for index in 0..self.cells() {
+        for index in 0..self.count {
             let Some(cell) = self.table.tracks.get(index) else {
                 break;
             };
             let Some(strip) = peek(&cell.strip) else {
                 continue;
             };
-            if strip.pass != generation || !strip.heard.sounds() || strip.l.len() < n {
+            if strip.pass != generation || !strip.heard || strip.l.len() < n {
                 continue;
             }
             let offset = strip.plan.as_ref().map_or(0, |plan| plan.to_returns);
             for (send, cell) in self.table.sends.iter().enumerate() {
-                let Some(level) = strip.sends.level(send) else {
-                    continue;
-                };
-                let steady = level.steady();
-                if steady.is_some_and(|amount| amount <= 0.0) {
+                let amount = strip.sends[send];
+                if amount <= 0.0 {
                     continue;
                 }
                 let Some(mut ret) = grab(&cell.strip) else {
@@ -675,28 +693,25 @@ impl Renderer {
                     ret.fed = generation;
                 }
                 let Return { l, r, .. } = &mut *ret;
-                match steady {
-                    Some(amount) if strip.heard.steady() => strip.out.add(offset, amount, &mut l[..n], &mut r[..n]),
-                    _ => strip.out.add_by(offset, |i| level.at(i) * strip.heard.gain(i), &mut l[..n], &mut r[..n]),
-                }
+                strip.out.add(offset, amount, &mut l[..n], &mut r[..n]);
             }
         }
     }
 
-    fn feeds(&self, n: usize, d: &Dispatch, mut each: impl FnMut(Host, &Line, usize, [Gate; 2], Lean)) {
-        if self.direct.sounds() {
-            for (index, cell) in self.table.tracks.iter().enumerate().take(self.cells()) {
+    fn feeds(&self, n: usize, d: &Dispatch, mut each: impl FnMut(Host, &Line, usize)) {
+        if self.solo.is_none() {
+            for (index, cell) in self.table.tracks.iter().enumerate().take(self.count) {
                 let Some(strip) = peek(&cell.strip) else {
                     continue;
                 };
-                if strip.pass != d.generation || !strip.heard.sounds() || !strip.routes(None) || strip.l.len() < n {
+                if strip.pass != d.generation || !strip.heard || strip.group.is_some() || strip.l.len() < n {
                     continue;
                 }
-                each(Host::Track(index), &strip.out, strip.plan.as_ref().map_or(0, |plan| plan.to_master), [strip.heard, self.direct], strip.lean(None));
+                each(Host::Track(index), &strip.out, strip.plan.as_ref().map_or(0, |plan| plan.to_master));
             }
         }
-        for (index, (cell, gate)) in self.table.sends.iter().zip(self.returned).enumerate() {
-            if !gate.sounds() {
+        for (index, cell) in self.table.sends.iter().enumerate() {
+            if !self.solo.is_none_or(|solo| solo == index) {
                 continue;
             }
             let Some(ret) = grab(&cell.strip) else {
@@ -705,25 +720,12 @@ impl Renderer {
             if ret.pass != d.generation || ret.l.len() < n {
                 continue;
             }
-            each(Host::Send(index), &ret.line, ret.plan.to_master, [gate, Gate::OPEN], Lean::FULL);
+            each(Host::Send(index), &ret.line, ret.plan.to_master);
         }
     }
 
     pub(super) fn blend(&self, out_l: &mut [f32], out_r: &mut [f32], n: usize, d: &Dispatch) {
-        self.feeds(n, d, |_, line, offset, [first, second], lean| {
-            if first.steady() && second.steady() && lean.steady() {
-                line.add(offset, 1.0, &mut out_l[..n], &mut out_r[..n]);
-            } else {
-                line.add_by(offset, |i| first.gain(i) * second.gain(i) * lean.gain(i), &mut out_l[..n], &mut out_r[..n]);
-            }
-        });
-    }
-
-    fn step_returns(&mut self, n: usize) {
-        self.direct.step(n);
-        for gate in &mut self.returned {
-            gate.step(n);
-        }
+        self.feeds(n, d, |_, line, offset| line.add(offset, 1.0, &mut out_l[..n], &mut out_r[..n]));
     }
 
     fn member(&self, group: usize, n: usize, d: &Dispatch) -> Option<Host> {
@@ -733,7 +735,7 @@ impl Renderer {
             let Some(strip) = self.table.tracks.get(member).and_then(|cell| peek(&cell.strip)) else {
                 continue;
             };
-            if strip.pass != d.generation || !strip.pours.sounds() || !strip.routes(Some(group)) {
+            if strip.pass != d.generation || !strip.pours {
                 continue;
             }
             let peak = strip.out.peak(strip.plan.as_ref().map_or(0, |plan| plan.to_group), n);
@@ -745,10 +747,10 @@ impl Renderer {
     }
 
     fn loudest(&self, n: usize, d: &Dispatch) -> Host {
-        let (mut loudest, count) = ((Host::Master, 0.0f32), self.count);
-        self.feeds(n, d, |host, line, offset, _, _| {
+        let mut loudest = (Host::Master, 0.0f32);
+        self.feeds(n, d, |host, line, offset| {
             let peak = line.peak(offset, n);
-            if peak > loudest.1 && !matches!(host, Host::Track(index) if index >= count) {
+            if peak > loudest.1 {
                 loudest = (host, peak);
             }
         });
@@ -830,7 +832,7 @@ impl Renderer {
         self.rehearse(n);
         let (now, frames_per_beat) = (self.frame, self.frames_per_beat);
         let transport = beat.map(|_| self.line().transport());
-        let pour = transport.map(|transport| Pour { transport, origin: self.lifted });
+        let pour = transport.map(|transport| Pour { transport, origin: self.origin });
         let tail = self.tail.take();
         self.tail = tail.filter(|outgoing| outgoing.done + n < SPLICE).map(|outgoing| Outgoing { done: outgoing.done + n, ..outgoing });
         let tail = tail.map(|outgoing| (outgoing.transport, Ramp::Down { over: SPLICE, done: outgoing.done }));
@@ -855,19 +857,14 @@ impl Renderer {
             self.schedule();
         }
         let timed = generation.is_multiple_of(TIMED_SPANS);
-        let mut d = Dispatch { frames: n, tracks: self.count, cells: self.cells(), cores: 0, generation, now, frames_per_beat, transport, pour, tail, clock: Clock { sample_rate: self.sample_rate, bpm: self.bpm, beat: synced }, mark: self.mark, targets, deadline: self.deadline, line: self.line(), span: self.span, window: None, measured: self.measured, timed, batches: self.batches };
-        let (table, order, mut leaders, count, cells) = (Arc::clone(&self.table), self.core_order, self.leaders, self.count, d.cells);
+        let mut d = Dispatch { frames: n, tracks: self.count, cores: 0, generation, now, frames_per_beat, transport, pour, tail, clock: Clock { sample_rate: self.sample_rate, bpm: self.bpm, beat: synced }, mark: self.mark, targets, deadline: self.deadline, line: self.line(), span: self.span, window: None, measured: self.measured, timed, batches: self.batches };
+        let (table, order, leaders, count) = (Arc::clone(&self.table), self.core_order, self.leaders, self.count);
         let midi = self.midi_order;
         let listed = midi[..count].iter().fold(0u64, |seen, &track| seen | 1u64.checked_shl(track as u32).unwrap_or(0));
         let every = u64::MAX.checked_shr((TRACKS - count) as u32).unwrap_or(0);
-        let mut midi = if listed == every { midi } else { std::array::from_fn(|track| track) };
-        for (slot, track) in midi[count..cells].iter_mut().zip(count..) {
-            *slot = track;
-        }
-        leaders[count..cells].fill(None);
+        let midi = if listed == every { midi } else { std::array::from_fn(|track| track) };
         let (line, dispatched) = (d.line, d);
-        d.cores = table.prime(&midi[..cells], &order[..cells], &leaders, &dispatched, &mut |track, row, stream| match stream {
-            _ if track >= count => {}
+        d.cores = table.prime(&midi[..count], &order[..count], &leaders, &dispatched, &mut |track, row, stream| match stream {
             None if laned => self.wave_row(track, row, at, lane, reach),
             None => {}
             Some(stream) => self.print_row(track, row, stream, line),
@@ -897,16 +894,15 @@ impl Renderer {
         self.table.work_cores(&d);
         self.table.work_strips(&d);
         self.table.join(&self.table.cores, &d, d.cores);
-        self.table.join(&self.table.strips, &d, d.cells);
+        self.table.join(&self.table.strips, &d, d.tracks);
         self.reschedule |= timed;
-        self.step_returns(n);
         self.mix(n, generation);
         self.table.mixed.store(generation, Ordering::Release);
         self.table.work_returns(&d);
         self.table.join(&self.table.returns, &d, SEND_COUNT);
         self.blend(out_l, out_r, n, &d);
-        self.table.feed_mixed(&self.table.master, &self.table.master_leaving, &self.master_rows, &mut self.master_signal_l[..n], &mut self.master_signal_r[..n], &d);
-        run_rows(&self.table.master, &self.table.master_leaving, Host::Master, &mut out_l[..n], &mut out_r[..n], &self.meters, &d, &self.master_rows, &self.table.segments, d.measured);
+        self.table.feed_mixed(&self.table.master, &self.master_rows, &mut self.master_signal_l[..n], &mut self.master_signal_r[..n], &d);
+        run_rows(&self.table.master, Host::Master, &mut out_l[..n], &mut out_r[..n], &self.meters, &d, &self.master_rows, &self.table.segments, d.measured);
         let heard = now - self.output as i64;
         let struck = self.table.segments.at(self.mark, heard);
         let ticking = beat.and(Some(struck)).filter(|struck| self.click && struck.playing).map(|struck| struck.transport());
@@ -963,7 +959,6 @@ impl Renderer {
         self.splice = splice.advanced(n);
         self.master.advance(n);
         self.meters.master.raise(peak_l, peak_r);
-        self.quiet = peak_l.max(peak_r) <= QUIET;
         if let Some(between) = &self.between {
             self.meters.between.raise(between.peak() as f32, 0.0);
         }

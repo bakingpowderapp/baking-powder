@@ -32,14 +32,6 @@ impl Line {
         self.filled = 0;
     }
 
-    pub(crate) fn settle(&mut self, pending: usize) -> bool {
-        let quiet = self.peak(0, pending.min(self.len())) <= QUIET;
-        if quiet {
-            self.clear();
-        }
-        quiet
-    }
-
     fn hush(&mut self) {
         self.l.fill(0.0);
         self.r.fill(0.0);
@@ -102,20 +94,6 @@ impl Line {
         add_into(tail_r, &self.r[..n - first], gain);
     }
 
-    pub(crate) fn add_by(&self, offset: usize, gain: impl Fn(usize) -> f32, l: &mut [f32], r: &mut [f32]) {
-        let n = l.len().min(r.len());
-        let Some(start) = self.start(n, offset) else {
-            return;
-        };
-        let len = self.l.len();
-        for i in 0..n {
-            let at = if start + i < len { start + i } else { start + i - len };
-            let gain = gain(i);
-            l[i] += self.l[at] * gain;
-            r[i] += self.r[at] * gain;
-        }
-    }
-
     pub(crate) fn peak(&self, offset: usize, n: usize) -> f32 {
         let Some(start) = self.start(n, offset) else {
             return 0.0;
@@ -138,15 +116,6 @@ impl Line {
         r[first..n].copy_from_slice(&self.r[..n - first]);
     }
 
-    pub(crate) fn at(&self, back: usize) -> (f32, f32) {
-        let len = self.l.len();
-        if back == 0 || back > len {
-            return (0.0, 0.0);
-        }
-        let at = if self.at >= back { self.at - back } else { self.at + len - back };
-        (self.l[at], self.r[at])
-    }
-
     pub(crate) fn delay(&mut self, offset: usize, l: &mut [f32], r: &mut [f32]) {
         self.push(l, r);
         self.read(offset, l, r);
@@ -160,7 +129,7 @@ pub(crate) struct Delay {
 }
 
 impl Delay {
-    pub(crate) const NONE: Delay = Delay { offset: 0, line: Line::empty(), warm: Warm::SETTLED };
+    const NONE: Delay = Delay { offset: 0, line: Line::empty(), warm: Warm::SETTLED };
 
     fn of(offset: usize, max_frames: usize) -> Delay {
         if offset == 0 { Delay::NONE } else { Delay { offset, line: Line::new(offset + max_frames), warm: Warm::SETTLED } }
@@ -175,10 +144,6 @@ impl Delay {
 
     pub(crate) fn rest(&mut self) {
         self.warm = Warm::of(self.offset);
-    }
-
-    pub(crate) fn quiet(&self) -> bool {
-        self.offset == 0 || self.line.peak(0, self.offset.min(self.line.len())) <= QUIET
     }
 
     fn adopt(&mut self, old: &mut Delay, playing: bool) {
@@ -197,12 +162,6 @@ impl Delay {
     fn clear(&mut self) {
         self.line.clear();
         self.warm = Warm::SETTLED;
-    }
-
-    fn settle(&mut self) {
-        if self.line.settle(self.offset) {
-            self.warm = Warm::SETTLED;
-        }
     }
 }
 
@@ -223,12 +182,6 @@ pub(crate) struct RowPlan {
     pub(crate) folds: Vec<FoldPlan>,
     pub(crate) pre: Delay,
     pub(crate) twin_pre: Delay,
-}
-
-impl RowPlan {
-    pub(crate) fn lag(&self) -> RowLag {
-        RowLag { signal: self.signal, upstream: self.upstream, latency: self.latency }
-    }
 }
 
 const NEW_ROW: usize = usize::MAX;
@@ -325,49 +278,6 @@ impl TrackPlan {
         }
     }
 
-    pub(crate) fn plain(&self, row: usize) -> bool {
-        let Some(planned) = self.layout.get(row).and_then(|&was| self.rows.get(was)) else {
-            return true;
-        };
-        let lines = [&planned.before, &planned.twin_before];
-        lines.into_iter().chain(planned.folds.iter().flat_map(|fold| [&fold.lane, &fold.sum, &fold.twin_lane, &fold.twin_sum])).all(|line| line.offset == 0)
-    }
-
-    pub(crate) fn carriable(&self, row: usize) -> bool {
-        let Some((&was, planned)) = self.layout.get(row).and_then(|was| Some((was, self.rows.get(*was)?))) else {
-            return true;
-        };
-        let lines = [&planned.before, &planned.twin_before, &planned.pre, &planned.twin_pre];
-        let folds = planned.folds.iter().flat_map(|fold| [(fold.core != was).then_some(&fold.lane), Some(&fold.sum), Some(&fold.twin_lane), Some(&fold.twin_sum)]).flatten();
-        lines.into_iter().chain(folds).all(|line| line.offset == 0)
-    }
-
-    pub(crate) fn lane_quiet(&self, row: usize) -> bool {
-        self.fold(row).is_none_or(|fold| fold.lane.quiet())
-    }
-
-    fn fold(&self, row: usize) -> Option<&FoldPlan> {
-        let was = *self.layout.get(row)?;
-        self.rows.get(was)?.folds.iter().find(|fold| fold.core == was)
-    }
-
-    fn fold_mut(&mut self, row: usize) -> Option<&mut FoldPlan> {
-        let was = *self.layout.get(row)?;
-        self.rows.get_mut(was)?.folds.iter_mut().find(|fold| fold.core == was)
-    }
-
-    pub(crate) fn take_lane(&mut self, row: usize) -> Delay {
-        self.fold_mut(row).map_or(Delay::NONE, |fold| std::mem::replace(&mut fold.lane, Delay::NONE))
-    }
-
-    pub(crate) fn take_sums(&mut self, row: usize) -> [Delay; 2] {
-        self.fold_mut(row).map_or([Delay::NONE, Delay::NONE], |fold| [std::mem::replace(&mut fold.sum, Delay::NONE), std::mem::replace(&mut fold.twin_sum, Delay::NONE)])
-    }
-
-    pub(crate) fn lag_at(&self, row: usize) -> Option<RowLag> {
-        self.layout.get(row).and_then(|&was| self.rows.get(was)).map(RowPlan::lag)
-    }
-
     pub(crate) fn inserted(&mut self, at: usize) {
         if at < RACK_ROWS {
             self.layout.copy_within(at..RACK_ROWS - 1, at + 1);
@@ -396,17 +306,6 @@ impl TrackPlan {
         for line in self.lines() {
             line.clear();
         }
-    }
-
-    pub(crate) fn settle(&mut self) {
-        for line in self.lines() {
-            line.settle();
-        }
-    }
-
-    pub(crate) fn reach(&self) -> usize {
-        let rows = self.rows.iter().map(|row| row.signal);
-        [self.to_master, self.to_returns, self.to_group].into_iter().chain(rows).max().unwrap_or(0)
     }
 
     pub(crate) fn clear_twin(&mut self) {

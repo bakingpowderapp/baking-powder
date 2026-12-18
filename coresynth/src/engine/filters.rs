@@ -1,9 +1,9 @@
 use super::*;
 use crate::params::{CombRead, Slope};
-use crate::voice::{Filters, Path};
+use crate::voice::Filters;
+use sdk::dsp::Halfband;
 use sdk::dsp::ladder::{Ladder, Taps, ladder_feedback};
-use sdk::dsp::svf::{Svf, Tap, svf_damping};
-use sdk::dsp::{Halfband, OnePoleHp};
+use sdk::dsp::svf::{DRIVE_ENGAGE, Tap, svf_damping};
 use std::f64::consts::{PI, SQRT_2};
 
 const SVF18_CUTOFF_COMP: f64 = 1.357;
@@ -13,7 +13,6 @@ const COMB_MIN_PERIOD: f64 = 2.0;
 const DRIVE_GAIN: f64 = 4.0;
 const SHAPED_HALF_TURN: f64 = 1.13;
 const FULL_VOICE: f64 = 1.0 / VOICE_TRIM;
-const RUNG: f64 = 1e-12;
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Dial {
@@ -21,7 +20,6 @@ pub(super) struct Dial {
     pub k: f64,
     pub drive: f64,
     pub back: f64,
-    pub shaped: f64,
 }
 
 pub(super) fn feedback(mode: FilterMode, resonance: f64) -> f64 {
@@ -65,7 +63,8 @@ fn within_full_voice(sample: f64) -> f64 {
     if over <= 0.0 { sample } else { (FULL_VOICE + FULL_VOICE * (over / FULL_VOICE).tanh()).copysign(sample) }
 }
 
-fn loop_peak(tap: Tap, slope: Slope, driven: bool, drive: f64, corner: [f64; 3], k: f64) -> f64 {
+fn loop_peak(tap: Tap, slope: Slope, drive: f64, corner: [f64; 3], k: f64) -> f64 {
+    let driven = drive > DRIVE_ENGAGE;
     let filter = match tap {
         Tap::Low => low_peak_in_phase(slope, driven, corner, k),
         Tap::Band => 1.0 / k,
@@ -74,66 +73,13 @@ fn loop_peak(tap: Tap, slope: Slope, driven: bool, drive: f64, corner: [f64; 3],
     if driven { (1.0 + DRIVE_GAIN * drive) * filter } else { filter }
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy)]
 pub(super) struct Law {
     pub mode: FilterMode,
     pub slope: Slope,
     pub shape: FilterShape,
     pub comb_read: CombRead,
     pub over: usize,
-}
-
-impl Law {
-    pub(super) fn heard(filter: &Filter) -> Option<Law> {
-        let law = Law { mode: filter.mode, slope: filter.slope, shape: filter.shape, comb_read: CombRead::Linear, over: filter.oversample };
-        let band = filter.shape == FilterShape::BandPass;
-        filter.on.then_some(match filter.mode {
-            FilterMode::Svf if band => Law { slope: Slope::Db12, ..law },
-            FilterMode::Svf => law,
-            FilterMode::Ladder if band => Law { slope: if filter.slope == Slope::Db12 { Slope::Db12 } else { Slope::Db24 }, ..law },
-            FilterMode::Ladder => Law { shape: FilterShape::LowPass, ..law },
-            FilterMode::Comb | FilterMode::CombNotch => Law { slope: Slope::Db24, shape: FilterShape::LowPass, comb_read: filter.comb_read, over: 1, ..law },
-        })
-    }
-}
-
-pub(super) fn land(f: &mut Filters, from: Option<Law>, to: Option<Law>, shaped: bool) {
-    let Some(to) = to else {
-        return;
-    };
-    match from {
-        Some(from) if from.mode == to.mode => {
-            if from.over != to.over {
-                f.over_up = [[Halfband::default(); 2]; 2];
-                f.over_down = [[Halfband::default(); 2]; 2];
-            }
-            if (from.shape, from.slope) != (to.shape, to.slope) {
-                f.svf2 = [Svf::default(); 2];
-                f.pole = [0.0; 2];
-                f.pole_hp = [OnePoleHp::default(); 2];
-            }
-            if from.comb_read != to.comb_read {
-                f.comb_ap = [0.0; 2];
-            }
-        }
-        _ => f.reset(),
-    }
-    if to.mode != FilterMode::Svf {
-        return;
-    }
-    for ((path, plain), driven) in f.paths.iter_mut().zip(&mut f.plain).zip(&mut f.svf1) {
-        match (*path, shaped) {
-            (Path::Plain, true) => {
-                driven.warm(*plain, 0.0, 0.0);
-                *path = Path::Shaped;
-            }
-            (Path::Shaped, false) => {
-                *plain = driven.svf;
-                *path = Path::Plain;
-            }
-            _ => {}
-        }
-    }
 }
 
 fn stereo<const N: usize>(out: [f64; N]) -> (f64, f64) {
@@ -147,19 +93,6 @@ pub(super) fn filter_stereo(v: &mut Voice, x_l: f64, x_r: f64, dial: Dial, amp: 
     let law = Law { mode: c.filter_mode, slope: c.filter_slope, shape: c.filter_shape, comb_read: c.filter_comb_read, over: c.filter_over };
     let f = &mut v.filters;
     if f.coupled { stereo(filtered(f, [x_l], dial, amp, law, c.filter_guard, sample_rate)) } else { stereo(filtered(f, [x_l, x_r], dial, amp, law, c.filter_guard, sample_rate)) }
-}
-
-pub(super) fn ring_out(v: &mut Voice, dial: Dial, amp: f64, c: &Block, sample_rate: f64) -> (f64, f64) {
-    let span = Filters::comb_len(sample_rate);
-    if v.filters.still >= span {
-        return (0.0, 0.0);
-    }
-    let (l, r) = filter_stereo(v, 0.0, 0.0, dial, 1.0, c, sample_rate);
-    v.filters.still = if l.abs().max(r.abs()) < RUNG { v.filters.still + 1 } else { 0 };
-    if v.filters.still >= span {
-        v.filters.reset();
-    }
-    (l * amp, r * amp)
 }
 
 fn oversampled(up: &mut [Halfband; 2], down: &mut [Halfband; 2], over: usize, x: f32, mut step: impl FnMut(f32) -> f32) -> f32 {
@@ -191,7 +124,7 @@ fn oversampled_lanes<const N: usize>(up: &mut [[Halfband; 2]; 2], down: &mut [[H
 }
 
 fn filtered<const N: usize>(f: &mut Filters, input: [f64; N], dial: Dial, amp: f64, law: Law, nyquist_guard: f64, sample_rate: f64) -> [f64; N] {
-    let Dial { cutoff, k, drive, back, shaped } = dial;
+    let Dial { cutoff, k, drive, back } = dial;
     let over = law.over as f64;
     match law.mode {
         FilterMode::Ladder => {
@@ -261,46 +194,12 @@ fn filtered<const N: usize>(f: &mut Filters, input: [f64; N], dial: Dial, amp: f
                 let rate = sample_rate * over;
                 [(PI * hz / rate).tan(), (PI * hz / (2.0 * rate)).tan(), (-2.0 * PI * hz / rate).exp()]
             });
-            let Filters { plain, svf1, paths, svf2, pole: poles, pole_hp, back: backs, over_up, over_down, .. } = f;
-            let peak = |driven: bool| loop_peak(tap, slope, driven, drive, [g, g2x, pole], k);
-            let back = if back == 0.0 {
-                0.0
-            } else if shaped <= 0.0 {
-                back / peak(false)
-            } else if shaped >= 1.0 {
-                back / peak(true)
-            } else {
-                let unshaped = peak(false);
-                back / (unshaped + shaped * (peak(true) - unshaped))
-            };
+            let Filters { svf1, svf2, pole: poles, pole_hp, back: backs, over_up, over_down, .. } = f;
+            let back = if back == 0.0 { 0.0 } else { back / loop_peak(tap, slope, drive, [g, g2x, pole], k) };
             std::array::from_fn(|channel| {
                 let mut step = |x: f64| {
                     let fed = if back == 0.0 { x } else { x + back * within_full_voice(backs[channel]) };
-                    let first = if shaped <= 0.0 {
-                        if paths[channel] == Path::Shaped {
-                            plain[channel] = svf1[channel].svf;
-                        }
-                        paths[channel] = Path::Plain;
-                        plain[channel].tick(fed, g, k).at(tap)
-                    } else if shaped >= 1.0 {
-                        if paths[channel] == Path::Plain {
-                            svf1[channel].svf = plain[channel];
-                        }
-                        paths[channel] = Path::Shaped;
-                        svf1[channel].tick2x(fed, g2x, k, drive, tap)
-                    } else {
-                        let was = paths[channel];
-                        if was == Path::Shaped {
-                            plain[channel] = svf1[channel].svf;
-                        }
-                        let seeded = plain[channel];
-                        let unshaped = plain[channel].tick(fed, g, k).at(tap);
-                        if was == Path::Plain {
-                            svf1[channel].warm(seeded, fed, unshaped);
-                        }
-                        paths[channel] = Path::Both;
-                        unshaped + shaped * (svf1[channel].tick2x(fed, g2x, k, drive, tap) - unshaped)
-                    };
+                    let first = if drive > DRIVE_ENGAGE { svf1[channel].tick2x(fed, g2x, k, drive, tap) } else { svf1[channel].svf.tick(fed, g, k).at(tap) };
                     let out = match (slope, tap) {
                         (Slope::Db12, _) => first,
                         (Slope::Db18, Tap::High) => pole_hp[channel].tick(first, pole),

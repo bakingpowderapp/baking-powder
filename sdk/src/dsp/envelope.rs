@@ -23,50 +23,9 @@ pub const RELEASE: usize = 4;
 const ATTACK_BEND: usize = 0;
 const DECAY_BEND: usize = 1;
 const RELEASE_BEND: usize = 2;
-pub const GLIDE_SECONDS: f32 = 0.020;
 
-pub fn frames(seconds: f32, sample_rate: f32) -> u32 {
+fn frames(seconds: f32, sample_rate: f32) -> u32 {
     (seconds * sample_rate).round().max(0.0) as u32
-}
-
-#[derive(Clone, Copy, Debug)]
-pub struct Ramp {
-    now: f64,
-    aim: f64,
-    step: f64,
-    left: u32,
-}
-
-impl Ramp {
-    pub fn new(value: f64) -> Ramp {
-        Ramp { now: value, aim: value, step: 0.0, left: 0 }
-    }
-
-    pub fn aim(&mut self, aim: f64, frames: u32) {
-        if aim == self.aim {
-            return;
-        }
-        self.aim = aim;
-        self.left = frames.max(1);
-        self.step = (aim - self.now) / f64::from(self.left);
-    }
-
-    pub fn snap(&mut self) {
-        self.now = self.aim;
-        self.left = 0;
-    }
-
-    pub fn now(&self) -> f64 {
-        self.now
-    }
-
-    pub fn tick(&mut self) -> f64 {
-        if self.left > 0 {
-            self.left -= 1;
-            self.now = if self.left == 0 { self.aim } else { self.now + self.step };
-        }
-        self.now
-    }
 }
 
 fn sharpness(bend: f64) -> f64 {
@@ -93,20 +52,8 @@ fn progress(reached: f64, k: f64, early: bool) -> f64 {
     if k < STRAIGHT {
         return reached;
     }
-    along(reached, signed(k, early))
-}
-
-fn along(reached: f64, s: f64) -> f64 {
-    if s == 0.0 {
-        return reached;
-    }
+    let s = signed(k, early);
     (1.0 + reached * (s.exp() - 1.0)).ln() / s
-}
-
-fn pace(seconds: f32, bend: f64, rising: bool, sample_rate: f32) -> (f64, f64) {
-    let du = 1.0 / f64::from((seconds * sample_rate).max(1.0));
-    let k = sharpness(bend);
-    (du, if k < STRAIGHT { 0.0 } else { signed(k, early(bend, rising)) })
 }
 
 pub fn level(from: f64, to: f64, bend: f64, u: f64) -> f64 {
@@ -149,27 +96,17 @@ struct Run {
 impl Run {
     fn enter(u: f64, seconds: f32, bend: f64, rising: bool, sample_rate: f32) -> Run {
         let mut run = Run { u, ..Run::default() };
-        let (du, s) = pace(seconds, bend, rising, sample_rate);
-        run.set(du, s);
+        run.tune(seconds, bend, rising, sample_rate);
         run
     }
 
     fn tune(&mut self, seconds: f32, bend: f64, rising: bool, sample_rate: f32) {
-        let (du, s) = pace(seconds, bend, rising, sample_rate);
+        let du = 1.0 / f64::from((seconds * sample_rate).max(1.0));
+        let k = sharpness(bend);
+        let s = if k < STRAIGHT { 0.0 } else { signed(k, early(bend, rising)) };
         if (du, s) == (self.du, self.s) {
             return;
         }
-        if s != self.s {
-            self.u = along(self.reached(), s);
-        }
-        self.set(du, s);
-    }
-
-    fn reached(&self) -> f64 {
-        if self.s == 0.0 { self.u } else { ((self.g - 1.0) * self.norm).clamp(0.0, 1.0) }
-    }
-
-    fn set(&mut self, du: f64, s: f64) {
         self.du = du;
         self.s = s;
         if s != 0.0 {
@@ -206,14 +143,14 @@ pub struct Adsr {
     run: Run,
     times: [f32; 5],
     bends: [f64; 3],
-    sustain: Ramp,
+    sustain: f64,
     left: u32,
     sample_rate: f32,
 }
 
 impl Default for Adsr {
     fn default() -> Adsr {
-        Adsr { phase: Phase::Idle, value: 0.0, from: 0.0, top: 1.0, run: Run::default(), times: [0.0; 5], bends: [0.0, FALL, FALL], sustain: Ramp::new(0.8), left: 0, sample_rate: 48_000.0 }
+        Adsr { phase: Phase::Idle, value: 0.0, from: 0.0, top: 1.0, run: Run::default(), times: [0.0; 5], bends: [0.0, FALL, FALL], sustain: 0.8, left: 0, sample_rate: 48_000.0 }
     }
 }
 
@@ -221,7 +158,7 @@ impl Adsr {
     pub fn set_times(&mut self, times: [f32; 5], bends: [f64; 3], sustain: f64, sample_rate: f32) {
         self.times = times;
         self.bends = bends;
-        self.sustain.aim(sustain.clamp(0.0, 1.0), frames(GLIDE_SECONDS, sample_rate));
+        self.sustain = sustain.clamp(0.0, 1.0);
         self.sample_rate = sample_rate;
         match self.phase {
             Phase::Attack => self.run.tune(times[ATTACK], bends[ATTACK_BEND], true, sample_rate),
@@ -229,14 +166,6 @@ impl Adsr {
             Phase::Release => self.run.tune(times[RELEASE], bends[RELEASE_BEND], false, sample_rate),
             Phase::Idle | Phase::Delay | Phase::Hold | Phase::Sustain => {}
         }
-    }
-
-    pub fn settle(&mut self) {
-        self.sustain.snap();
-    }
-
-    pub fn land_sustain(&mut self, sustain: f64) {
-        self.sustain = Ramp::new(sustain.clamp(0.0, 1.0));
     }
 
     pub fn trigger(&mut self) {
@@ -257,7 +186,6 @@ impl Adsr {
         if self.value > 1.0 {
             self.phase = Phase::Decay;
             self.top = self.value;
-            self.sustain.snap();
             self.run = Run::enter(0.0, self.times[DECAY], self.bends[DECAY_BEND], false, self.sample_rate);
             return;
         }
@@ -270,7 +198,6 @@ impl Adsr {
     fn decay(&mut self) {
         self.phase = Phase::Decay;
         self.top = 1.0;
-        self.sustain.snap();
         self.run = Run::enter(0.0, self.times[DECAY], self.bends[DECAY_BEND], false, self.sample_rate);
     }
 
@@ -337,7 +264,7 @@ impl Adsr {
                 self.value
             }
             Phase::Decay => {
-                self.value = self.top + (self.sustain.tick() - self.top) * self.run.tick();
+                self.value = self.top + (self.sustain - self.top) * self.run.tick();
                 if self.run.done() {
                     self.phase = Phase::Sustain;
                 }
@@ -345,7 +272,7 @@ impl Adsr {
             }
 
             Phase::Sustain => {
-                self.value = self.sustain.tick();
+                self.value = self.sustain;
                 self.value
             }
             Phase::Release => {

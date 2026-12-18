@@ -19,18 +19,6 @@ pub struct FirSplit {
     hz: [f64; MAX_SPLITS],
 }
 
-impl Clone for FirSplit {
-    fn clone(&self) -> FirSplit {
-        FirSplit { sample_rate: self.sample_rate, half: self.half, len: self.len, taps: self.taps.clone(), response: self.response.clone(), hz: self.hz }
-    }
-
-    fn clone_from(&mut self, source: &FirSplit) {
-        (self.sample_rate, self.half, self.len, self.hz) = (source.sample_rate, source.half, source.len, source.hz);
-        self.taps.clone_from(&source.taps);
-        self.response.clone_from(&source.response);
-    }
-}
-
 impl FirSplit {
     pub fn new(sample_rate: f64) -> FirSplit {
         let half = half(sample_rate);
@@ -46,17 +34,17 @@ impl FirSplit {
         self.half
     }
 
-    pub fn differs(&self, hz: &[f64]) -> bool {
-        let (apart, splits) = apart(hz);
-        !apart[..splits].iter().zip(&self.hz).all(|(want, have)| (want - have).abs() <= SETTLED * want)
-    }
-
     pub fn design(&mut self, hz: &[f64]) {
-        if !self.differs(hz) {
+        let splits = hz.len().min(MAX_SPLITS);
+        let mut apart = [0.0; MAX_SPLITS];
+        apart[..splits].copy_from_slice(&hz[..splits]);
+        for s in 1..splits {
+            apart[s] = apart[s].max(apart[s - 1] * APART);
+        }
+        let hz = &apart[..splits];
+        if hz.iter().zip(&self.hz).all(|(want, have)| (want - have).abs() <= SETTLED * want) {
             return;
         }
-        let (apart, splits) = apart(hz);
-        let hz = &apart[..splits];
         self.hz[..splits].copy_from_slice(hz);
         self.hz[splits..].fill(0.0);
         let (half, len, sr) = (self.half, self.len, self.sample_rate);
@@ -112,16 +100,6 @@ impl FirSplit {
     }
 }
 
-fn apart(hz: &[f64]) -> ([f64; MAX_SPLITS], usize) {
-    let splits = hz.len().min(MAX_SPLITS);
-    let mut apart = [0.0; MAX_SPLITS];
-    apart[..splits].copy_from_slice(&hz[..splits]);
-    for s in 1..splits {
-        apart[s] = apart[s].max(apart[s - 1] * APART);
-    }
-    (apart, splits)
-}
-
 fn dots<const T: usize, const W: usize>(taps: [&[f32]; T], windows: [&[f32]; W]) -> [[f32; T]; W] {
     let taps = taps.map(<[f32]>::as_chunks::<LANES>);
     let windows = windows.map(<[f32]>::as_chunks::<LANES>);
@@ -151,17 +129,6 @@ pub struct Line {
     buf: Vec<f32>,
     len: usize,
     pos: usize,
-}
-
-impl Clone for Line {
-    fn clone(&self) -> Line {
-        Line { buf: self.buf.clone(), len: self.len, pos: self.pos }
-    }
-
-    fn clone_from(&mut self, source: &Line) {
-        self.buf.clone_from(&source.buf);
-        (self.len, self.pos) = (source.len, source.pos);
-    }
 }
 
 impl Line {

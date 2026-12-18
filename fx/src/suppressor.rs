@@ -1,9 +1,8 @@
 use super::split::{Split, Voicing, spaced};
-use crate::params::{self, FreakSlope, SUPPRESSOR_BANDS};
-use crate::silence::Silence;
+use crate::params::{self, SUPPRESSOR_BANDS};
 use crate::{Clock, Unit, diluted};
 use sdk::dsp::crossover;
-use sdk::dsp::{Fade, Mix, Ring, blend, sanitize, settle, smoothing};
+use sdk::dsp::{Mix, Ring, sanitize, settle, smoothing};
 use sdk::spectrum::{CURVE, CURVE_PER_OCTAVE, curve_hz};
 use std::f64::consts::PI;
 
@@ -52,7 +51,6 @@ const RELEASE_SECONDS: f64 = 0.012;
 const RELEASE_PER_STEP: f64 = 1.42;
 const IDLE_DB: f64 = 0.05;
 const HEARD_SECONDS: f64 = 0.030;
-const DIP_SECONDS: f64 = 0.010;
 const LEVEL_FLOOR_DB: f32 = -96.0;
 
 fn law(prominence: f64, flat: f64, depth: f64, detail: f64) -> f64 {
@@ -278,14 +276,6 @@ pub struct Suppressor {
     split: Split,
     wet_l: Vec<f32>,
     wet_r: Vec<f32>,
-    silence: Silence,
-    stopped: bool,
-    half: usize,
-    plain_l: Ring,
-    plain_r: Ring,
-    count: Option<usize>,
-    dip: Fade,
-    open: Fade,
 }
 
 impl Suppressor {
@@ -344,24 +334,9 @@ impl Suppressor {
         }
     }
 
-    fn heard_count(&mut self, wanted: usize) -> usize {
-        let count = match self.count {
-            Some(count) if count != wanted && self.dip.sounding() => count,
-            _ => wanted,
-        };
-        self.count = Some(count);
-        count
-    }
-
-    fn until_bottom(&self, params: &params::Suppressor) -> usize {
-        if self.count.is_some_and(|count| count != params.count()) { self.dip.left(false) } else { 0 }
-    }
-
     fn block(&mut self, l: &mut [f32], r: &mut [f32], params: &params::Suppressor, wet: f32) {
         let n = l.len();
-        let wanted = params.count();
-        let count = self.heard_count(wanted);
-        let dipping = count != wanted;
+        let count = params.count();
         let lookahead = params.lookahead(self.sample_rate);
         for (i, (dry_l, dry_r)) in l.iter().zip(r.iter()).enumerate() {
             self.ring_l.push(*dry_l);
@@ -387,7 +362,7 @@ impl Suppressor {
             self.wet_l[i] = (1.0 - mix) * dry_l + mix * wet_l as f32;
             self.wet_r[i] = (1.0 - mix) * dry_r + mix * wet_r as f32;
         }
-        let soloing = params.bands[..wanted].iter().any(|band| band.on && band.solo);
+        let soloing = params.bands[..count].iter().any(|band| band.on && band.solo);
         let targets: [f32; BANDS] = std::array::from_fn(|b| {
             let band = &params.bands[b];
             if if soloing { band.on && band.solo } else { !(band.on && band.mute) } { 1.0 } else { 0.0 }
@@ -397,14 +372,7 @@ impl Suppressor {
             self.fresh = false;
         }
         let smooth = self.heard_smooth;
-        self.split.run_toward(&self.wet_l[..n], &self.wet_r[..n], Voicing::new(params.crossovers_hz, params.slope, count, params::Suppressor::CROSSOVER_RATIO), wanted);
-        let late = |count: usize| params.slope == FreakSlope::Linear && count > 1;
-        let opened = late(count) == late(wanted) && targets[..count.max(wanted)].iter().all(|target| *target == 1.0);
-        if dipping && self.dip.done(true) {
-            self.open.settle(opened);
-        }
-        let still = self.dip.done(!dipping);
-        let delay = if late(count) { self.half + 1 } else { 1 };
+        self.split.run(&self.wet_l[..n], &self.wet_r[..n], Voicing::new(params.crossovers_hz, params.slope, count, params::Suppressor::CROSSOVER_RATIO));
         let bands = self.split.bands();
         let mut peaks = [0.0f32; BANDS];
         for (i, (out_l, out_r)) in l.iter_mut().zip(r.iter_mut()).enumerate() {
@@ -417,13 +385,6 @@ impl Suppressor {
                     sum[1] += band[1];
                     peaks[b] = peaks[b].max(band[0].abs()).max(band[1].abs());
                 }
-            }
-            self.plain_l.push(self.wet_l[i]);
-            self.plain_r.push(self.wet_r[i]);
-            if !still {
-                let shown = self.dip.tick(!dipping) as f32;
-                let open = self.open.tick(opened) as f32;
-                sum = [blend(open * self.plain_l.tap(delay), sum[0], shown), blend(open * self.plain_r.tap(delay), sum[1], shown)];
             }
             *out_l = sum[0];
             *out_r = sum[1];
@@ -443,9 +404,6 @@ impl Unit for Suppressor {
         let plain = g.map(|g| Bell::of(g, k, 0.0));
         let ring = (params::Suppressor::DEFAULT.lookahead(sample_rate) + crossover::half(sample_rate) + RING_PAD).max(RING_MIN);
         let room = max_frames.max(1);
-        let half = crossover::half(sample_rate);
-        let mut dip = Fade::new(DIP_SECONDS, sample_rate);
-        dip.settle(true);
         Suppressor {
             sample_rate,
             hop_frames: (sample_rate / HOPS_PER_SECOND).round().max(1.0) as usize,
@@ -479,21 +437,10 @@ impl Unit for Suppressor {
             split: Split::new(sample_rate, room),
             wet_l: vec![0.0; room],
             wet_r: vec![0.0; room],
-            silence: Silence::default(),
-            stopped: true,
-            half,
-            plain_l: Ring::new(half + 2),
-            plain_r: Ring::new(half + 2),
-            count: None,
-            dip,
-            open: Fade::new(DIP_SECONDS, sample_rate),
         }
     }
 
     fn restart(&mut self) {
-        if !self.stopped && !self.silence.lasting(self.sample_rate) {
-            return;
-        }
         self.ring_l.clear();
         self.ring_r.clear();
         self.ears.clear();
@@ -508,10 +455,6 @@ impl Unit for Suppressor {
         self.hop = 0;
         self.deepest_db = 0.0;
         self.split.restart();
-        self.plain_l.clear();
-        self.plain_r.clear();
-        self.count = None;
-        self.dip.settle(true);
     }
 
     fn gauge(&self) -> f32 {
@@ -527,22 +470,15 @@ impl Unit for Suppressor {
         Some(&self.shown)
     }
 
-    fn process(&mut self, l: &mut [f32], r: &mut [f32], params: &params::Suppressor, wet: f32, clock: &Clock) {
+    fn process(&mut self, l: &mut [f32], r: &mut [f32], params: &params::Suppressor, wet: f32, _: &Clock) {
         let n = l.len().min(r.len());
         let (l, r) = (&mut l[..n], &mut r[..n]);
         sanitize(l, r);
-        self.stopped = clock.beat.is_none();
-        let quiet = Silence::trailing(l, r);
-        let mut start = 0;
-        while start < n {
-            let reach = match self.until_bottom(params) {
-                0 => self.room,
-                left => left.min(self.room),
-            };
-            let end = (start + reach).min(n);
-            self.block(&mut l[start..end], &mut r[start..end], params, wet);
-            start = end;
+        for start in (0..n.max(1)).step_by(self.room) {
+            let end = (start + self.room).min(n);
+            if start < end {
+                self.block(&mut l[start..end], &mut r[start..end], params, wet);
+            }
         }
-        self.silence.passed(quiet.min(Silence::trailing(l, r)), n);
     }
 }

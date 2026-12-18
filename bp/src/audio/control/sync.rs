@@ -1,5 +1,5 @@
 use super::*;
-use crate::project::{RowTiming, band_rows, chained, group, idle_rows};
+use crate::project::{RowTiming, idle_rows};
 
 pub(in crate::audio) fn beats_of(cache: &mut Vec<(Arc<Wave>, Arc<Beats>)>, wave: &Arc<Wave>) -> Arc<Beats> {
     if let Some((_, beats)) = cache.iter().find(|(known, _)| Arc::ptr_eq(known, wave)) {
@@ -22,7 +22,7 @@ pub(in crate::audio) fn plays(index: usize, track: &Track, waves: &[Arc<Wave>], 
             let gain = file.gain() as f32;
             let (lids, swap) = lidding.of((index, at), wave, gain, &regions, file.fades, &file.ceilings);
             let warp = file.warp.then(|| Warped { beats: beats_of(cache, wave), ratio: file.warp_ratio(bpm), mode: file.gap, tau: warp::decay_frames(file.envelope as f32, wave.rate) });
-            Some(Play { start: beats(clip.start), end: beats(clip.end()), anchor: file.anchor(beats(clip.start), bpm), ratio: file.ratio(), stop: file.stop(wave.frames(), wave.rate), gain, wave: Arc::clone(wave), regions, fades: file.fades, lids, swap, warp, came: LONG_AGO, went: NEVER })
+            Some(Play { start: beats(clip.start), end: beats(clip.end()), anchor: file.anchor(beats(clip.start), bpm), ratio: file.ratio(), stop: file.stop(wave.frames(), wave.rate), gain, wave: Arc::clone(wave), regions, fades: file.fades, lids, swap, warp })
         })
         .collect();
     plays.sort_by(|a, b| a.start.total_cmp(&b.start));
@@ -54,101 +54,6 @@ fn partners(old: &[Row], new: &[Row]) -> Vec<Option<usize>> {
             Some(at)
         })
         .collect()
-}
-
-type Member = Option<(RowId, usize)>;
-
-fn members(rack: &[Row]) -> Vec<Member> {
-    (0..rack.len()).map(|at| chained(rack, at).map(|(head, band)| (rack[head].id(), band))).collect()
-}
-
-fn same_member(a: Member, b: Member) -> bool {
-    match (a, b) {
-        (Some((a, k)), Some((b, j))) => a.same(b) && k == j,
-        (None, None) => true,
-        _ => false,
-    }
-}
-
-fn heads(rack: &[Row]) -> impl Iterator<Item = (usize, RowId)> + '_ {
-    rack.iter().enumerate().filter(|(_, row)| row.parallel().is_some() && !row.id().is_none()).map(|(at, row)| (at, row.id()))
-}
-
-struct Regroup {
-    was: Vec<Member>,
-    now: Vec<Member>,
-    kept: Vec<RowId>,
-    held: Vec<RowId>,
-    reordered: Vec<(RowId, usize)>,
-}
-
-impl Regroup {
-    fn of(old: &[Row], new: &[Row], partners: &[Option<usize>]) -> Regroup {
-        let (was, now) = (members(old), members(new));
-        let mut kept = Vec::new();
-        let mut held = Vec::new();
-        let mut reordered = Vec::new();
-        for (from, id) in heads(old) {
-            let Some(to) = heads(new).find(|(_, other)| other.same(id)).map(|(at, _)| at) else {
-                continue;
-            };
-            kept.push(id);
-            let (Some(before), Some(after)) = (old[from].parallel(), new[to].parallel()) else {
-                continue;
-            };
-            let total = |chains: [usize; fx::params::SPLIT_BANDS]| chains.iter().sum::<usize>();
-            let dips = before.count() != after.count() || (before.chains() != after.chains() && total(before.chains()) == total(after.chains()));
-            let stayed: Vec<Option<usize>> = (from + 1..group(old, from).end).map(|at| partners.get(at).copied().flatten()).collect();
-            let landed: Vec<Option<usize>> = (to + 1..group(new, to).end).map(Some).collect();
-            let involves = |member: Member| member.is_some_and(|(head, _)| head.same(id));
-            let crossed = partners.iter().enumerate().any(|(at, partner)| partner.is_some_and(|moved| (involves(was[at]) || involves(now[moved])) && !same_member(was[at], now[moved])));
-            if crossed || (dips && stayed != landed) {
-                held.push(id);
-            }
-            let arrived: Vec<usize> = partners.iter().flatten().copied().collect();
-            for (band, (before, after)) in band_rows(old, from).into_iter().zip(band_rows(new, to)).enumerate() {
-                let stayed: Vec<usize> = before.filter_map(|at| partners.get(at).copied().flatten()).collect();
-                let landed: Vec<usize> = after.filter(|at| arrived.contains(at)).collect();
-                if stayed != landed {
-                    reordered.push((id, band));
-                }
-            }
-        }
-        Regroup { was, now, kept, held, reordered }
-    }
-
-    fn stays(&self, id: RowId) -> bool {
-        self.kept.iter().any(|kept| kept.same(id))
-    }
-
-    fn kept(&self, id: RowId) -> bool {
-        self.stays(id) && !self.held.iter().any(|held| held.same(id))
-    }
-
-    fn leaving(&self, from: usize) -> Seat {
-        match self.was.get(from).copied().flatten() {
-            None => Seat::Rack,
-            Some((head, band)) if self.kept(head) => Seat::Band(Banded { head, band }),
-            Some(_) => Seat::Held,
-        }
-    }
-
-    fn moving(&self, from: usize, to: usize) -> Seat {
-        match (self.was.get(from).copied().flatten(), self.now.get(to).copied().flatten()) {
-            (None, _) => Seat::Rack,
-            (Some((head, band)), Some((into, landed))) if head.same(into) && band == landed && self.kept(head) && self.reordered.iter().any(|(id, at)| id.same(head) && *at == band) => Seat::Band(Banded { head, band }),
-            (Some((id, _)), None) if self.stays(id) => Seat::Out,
-            (Some(_), _) => Seat::Held,
-        }
-    }
-
-    fn turning(&self, from: usize, to: usize) -> Option<Seat> {
-        match (self.was.get(from).copied().flatten(), self.now.get(to).copied().flatten()) {
-            (None, Some(_)) => Some(Seat::Rack),
-            (Some((id, _)), None) if self.stays(id) => Some(Seat::Out),
-            (None, None) | (Some(_), _) => None,
-        }
-    }
 }
 
 fn continues(row: &Row, above: &Row) -> bool {
@@ -198,79 +103,41 @@ fn holds_lines(row: &RowTiming) -> bool {
     row.before > 0 || row.folds.iter().any(|fold| fold.lane > 0 || fold.sum > 0)
 }
 
-#[derive(Clone, Copy, Default)]
-struct Parted {
-    track: bool,
-    cores: u64,
-    bus: Option<usize>,
-}
-
-impl Parted {
-    fn of(rack: &[Row]) -> Parted {
-        let cores = rack.iter().enumerate().filter(|(_, row)| row.is_core()).fold(0, |mask, (at, _)| mask | (1 << at));
-        Parted { track: true, cores, bus: rack.iter().position(Row::is_bus) }
-    }
-
-    fn leaves(&self, at: usize, row: &RowTiming, was: &RackTiming, kept: &[Option<usize>]) -> bool {
-        let core = self.cores & (1 << at) != 0 && row.before == 0 && row.folds.iter().all(|fold| fold.sum == 0);
-        let bus = self.bus == Some(at) && summed(row) && (at + 1..was.rows.len()).all(|after| !kept.contains(&Some(after)));
-        core || bus
-    }
-
-    fn arrives(&self, at: usize, row: &RowTiming, rack: &[Row]) -> bool {
-        self.track && rack.get(at).is_some_and(Row::is_bus) && at + 1 == rack.len() && !rack[..at].iter().any(Row::is_bus) && summed(row)
-    }
-}
-
-fn summed(row: &RowTiming) -> bool {
-    row.before == 0 && row.folds.iter().all(|fold| fold.lane == 0)
-}
-
-fn rack_moves(was: &RackTiming, now: &RackTiming, kept: &[Option<usize>], rack: &[Row], carried: u64, parted: Parted) -> bool {
+fn rack_moves(was: &RackTiming, now: &RackTiming, kept: &[Option<usize>], rack: &[Row]) -> bool {
     let arrived = now.rows.iter().zip(kept).enumerate().any(|(at, (row, from))| match from.and_then(|from| was.rows.get(from)) {
-        Some(before) => row_moves(before, row) || (carried & (1 << at) != 0 && (holds_lines(before) || holds_lines(row))),
-        None => !rack.get(at).is_some_and(Row::is_core) && holds_lines(row) && !parted.arrives(at, row, rack),
+        Some(before) => row_moves(before, row),
+        None => !rack.get(at).is_some_and(Row::is_core) && holds_lines(row),
     });
-    arrived || was.rows.iter().enumerate().any(|(at, row)| !kept.contains(&Some(at)) && holds_lines(row) && !parted.leaves(at, row, was, kept))
+    arrived || was.rows.iter().enumerate().any(|(at, row)| !kept.contains(&Some(at)) && holds_lines(row))
 }
 
-fn track_moves(was: &TrackTiming, now: &TrackTiming, kept: &[Option<usize>], rack: &[Row], carried: u64, parted: Parted) -> bool {
-    let parted = if was.pre == 0 { parted } else { Parted { cores: 0, ..parted } };
-    (was.latency, was.pre, was.to_master, was.to_returns, was.to_group) != (now.latency, now.pre, now.to_master, now.to_returns, now.to_group) || rack_moves(&was.rack, &now.rack, kept, rack, carried, parted)
+fn track_moves(was: &TrackTiming, now: &TrackTiming, kept: &[Option<usize>], rack: &[Row]) -> bool {
+    (was.latency, was.pre, was.to_master, was.to_returns, was.to_group) != (now.latency, now.pre, now.to_master, now.to_returns, now.to_group) || rack_moves(&was.rack, &now.rack, kept, rack)
 }
 
 struct Kept {
     tracks: Vec<Option<usize>>,
     rows: Vec<Vec<Option<usize>>>,
-    carried: Vec<u64>,
-    parted: Vec<Parted>,
     returns: [Vec<Option<usize>>; SEND_COUNT],
     master: Vec<Option<usize>>,
 }
 
 fn moves(was: &Timing, now: &Timing, kept: &Kept, project: &Project) -> bool {
-    let track = |index: usize| kept.tracks.get(index).copied().flatten().and_then(|from| was.tracks.get(from)).is_some_and(|before| track_moves(before, &now.tracks[index], &kept.rows[index], &project.tracks[index].rack, kept.carried.get(index).copied().unwrap_or(0), kept.parted.get(index).copied().unwrap_or_default()));
-    let ret = |send: usize| was.returns[send].latency != now.returns[send].latency || was.return_to_master[send] != now.return_to_master[send] || rack_moves(&was.returns[send], &now.returns[send], &kept.returns[send], &project.sends[send].rack, 0, Parted::default());
-    was.output != now.output || rack_moves(&was.master, &now.master, &kept.master, &project.master.rack, 0, Parted::default()) || (0..SEND_COUNT).any(ret) || (0..now.tracks.len().min(kept.rows.len())).any(track)
+    let track = |index: usize| kept.tracks.get(index).copied().flatten().and_then(|from| was.tracks.get(from)).is_some_and(|before| track_moves(before, &now.tracks[index], &kept.rows[index], &project.tracks[index].rack));
+    let ret = |send: usize| was.returns[send].latency != now.returns[send].latency || was.return_to_master[send] != now.return_to_master[send] || rack_moves(&was.returns[send], &now.returns[send], &kept.returns[send], &project.sends[send].rack);
+    was.output != now.output || rack_moves(&was.master, &now.master, &kept.master, &project.master.rack) || (0..SEND_COUNT).any(ret) || (0..now.tracks.len().min(kept.rows.len())).any(track)
 }
 
 impl Link {
-    pub(super) fn sync_rack(&self, host: Host, mirror: &mut Vec<Row>, rack: &[Row], twinned: bool) -> (bool, Vec<Option<usize>>, u64) {
+    pub(super) fn sync_rack(&self, host: Host, mirror: &mut Vec<Row>, rack: &[Row], twinned: bool) -> (bool, Vec<Option<usize>>) {
         let ran = sounding(mirror);
         let partners = partners(mirror, rack);
-        let regroup = mirror.iter().chain(rack).any(|row| row.parallel().is_some()).then(|| Regroup::of(mirror, rack, &partners));
-        let leaving = |from: usize| regroup.as_ref().map_or(Seat::Rack, |regroup| regroup.leaving(from));
-        let shifting = |from: usize, to: usize| regroup.as_ref().map_or(Seat::Rack, |regroup| regroup.moving(from, to));
         let mut kept: Vec<Option<usize>> = (0..mirror.len()).map(Some).collect();
-        let mut carried = vec![false; mirror.len()];
-        let mut shifted = vec![false; mirror.len()];
         let mut reshaped = false;
         for at in (0..partners.len()).rev().filter(|&at| partners[at].is_none()) {
-            self.send(Message::RemoveRow { host, index: at, seat: leaving(at) });
+            self.send(Message::RemoveRow { host, index: at });
             mirror.remove(at);
             kept.remove(at);
-            carried.remove(at);
-            shifted.remove(at);
             reshaped = true;
         }
         let mut seats: Vec<usize> = partners.into_iter().flatten().collect();
@@ -287,17 +154,11 @@ impl Link {
             seats.insert(to, seat);
             settled.insert(to, true);
             if from != to {
-                let row = mirror[from];
-                let place = kept[from].map_or(Seat::Rack, |was| shifting(was, seat));
-                self.send(Message::MoveRow { host, from, to, insert: (row.is_core() || (row.is_effect() && row.parallel().is_none())).then(|| self.insert(row, twinned)), seat: place });
+                self.send(Message::MoveRow { host, from, to });
                 let row = mirror.remove(from);
                 mirror.insert(to, row);
                 let held = kept.remove(from);
                 kept.insert(to, held);
-                carried.remove(from);
-                carried.insert(to, row.is_core());
-                shifted.remove(from);
-                shifted.insert(to, true);
                 reshaped = true;
             }
         }
@@ -306,19 +167,8 @@ impl Link {
                 self.send(Message::InsertRow { host, index: at, insert: self.insert(*row, twinned), joins: at > 0 && continues(row, &rack[at - 1]) });
                 mirror.insert(at, *row);
                 kept.insert(at, None);
-                carried.insert(at, false);
-                shifted.insert(at, false);
                 seats.insert(at, at);
                 reshaped = true;
-            }
-        }
-        if let Some(regroup) = regroup.as_ref() {
-            for at in (0..mirror.len()).filter(|&at| !shifted[at]) {
-                let Some(seat) = kept[at].and_then(|was| regroup.turning(was, at)) else {
-                    continue;
-                };
-                let insert = (matches!(seat, Seat::Rack) && rack[at].chainable()).then(|| self.insert(rack[at], twinned));
-                self.send(Message::Turn { host, index: at, insert, seat });
             }
         }
         let sounds = sounding(rack);
@@ -332,11 +182,7 @@ impl Link {
                 self.send(Message::Row { host, index, row: *theirs });
             }
         }
-        for id in regroup.iter().flat_map(|regroup| &regroup.held) {
-            self.send(Message::Dip { host, id: *id });
-        }
-        let carried = carried.iter().enumerate().filter(|(_, moved)| **moved).fold(0, |mask, (at, _)| mask | (1 << at));
-        (reshaped, kept, carried)
+        (reshaped, kept)
     }
 
     fn renew(&self, host: Host, index: usize, row: Row, twinned: bool) {
@@ -381,8 +227,7 @@ impl Audio {
         self.link.open();
         let played = played(&track.rack, at);
         let rack = self.link.rack(&played);
-        let id = RowId::parse(&track.id).unwrap_or(RowId::NONE);
-        self.link.send(Message::Insert { at, rack, strip: Strip { id, ..Strip::fresh(self.link.max_frames, cap(self.link.sample_rate)) } });
+        self.link.send(Message::Insert { at, rack, strip: Strip::fresh(self.link.max_frames, cap(self.link.sample_rate)) });
         self.tracks.insert(at, Mirror { id: track.id.clone(), gain: 1.0, heard: true, pours: true, unmuted: true, twinned: false, group: None, sends: [0.0; SEND_COUNT], rack: played, places: places(&track.rack), written: track.rack.clone(), lingering: Vec::new(), solo: None, level: (0.0, 0.0), gauges: [0.0; RACK_ROWS], signals: [0.0; RACK_ROWS], strips: NO_STRIPS, plays: Vec::new(), was: None });
     }
 
@@ -493,7 +338,7 @@ impl Audio {
         let expanded = written.expanded(|track| self.tracks.get(track).map_or(&[], |mirror| &mirror.lingering));
         let project = &*expanded;
         let mut reshaped = false;
-        let mut kept = Kept { tracks: self.tracks.iter().map(|mirror| mirror.was).collect(), rows: Vec::with_capacity(self.tracks.len()), carried: Vec::with_capacity(self.tracks.len()), parted: Vec::with_capacity(self.tracks.len()), returns: Default::default(), master: Vec::new() };
+        let mut kept = Kept { tracks: self.tracks.iter().map(|mirror| mirror.was).collect(), rows: Vec::with_capacity(self.tracks.len()), returns: Default::default(), master: Vec::new() };
         if self.bpm != project.bpm {
             self.bpm = project.bpm;
             self.link.send(Message::Tempo { bpm: project.bpm });
@@ -529,12 +374,10 @@ impl Audio {
                 mirror.sends = track.sends;
                 self.link.send(Message::Sends { track: index, amounts: track.sends });
             }
-            kept.parted.push(Parted::of(&mirror.rack));
-            let (changed, rows, carried) = self.link.sync_rack(Host::Track(index), &mut mirror.rack, &track.rack, mirror.twinned);
+            let (changed, rows) = self.link.sync_rack(Host::Track(index), &mut mirror.rack, &track.rack, mirror.twinned);
             reshaped |= changed;
             mirror.strips = followed(&mirror.strips, &rows);
             kept.rows.push(rows);
-            kept.carried.push(carried);
             if mirror.twinned != wanted(index) {
                 twins_changed = true;
                 mirror.twinned = wanted(index);
@@ -561,7 +404,7 @@ impl Audio {
             self.link.send(Message::Master { gain: project.master.gain });
         }
         self.master.places = places(&written.master.rack);
-        let (mut restacked, rows, _) = self.link.sync_rack(Host::Master, &mut self.master.rack, &project.master.rack, false);
+        let (mut restacked, rows) = self.link.sync_rack(Host::Master, &mut self.master.rack, &project.master.rack, false);
         kept.master = rows;
         self.master.strips = followed(&self.master.strips, &kept.master);
         for (index, (send, mirror)) in project.sends.iter().zip(self.sends.iter_mut()).enumerate() {
@@ -570,7 +413,7 @@ impl Audio {
                 self.link.send(Message::Return { send: index, gain: send.gain });
             }
             mirror.places = places(&written.sends[index].rack);
-            let (changed, rows, _) = self.link.sync_rack(Host::Send(index), &mut mirror.rack, &send.rack, false);
+            let (changed, rows) = self.link.sync_rack(Host::Send(index), &mut mirror.rack, &send.rack, false);
             restacked |= changed;
             kept.returns[index] = rows;
             mirror.strips = followed(&mirror.strips, &kept.returns[index]);

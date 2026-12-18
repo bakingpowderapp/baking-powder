@@ -13,9 +13,6 @@ const PACED_MIN_HZ: f64 = 0.01;
 const PACED_MAX_HZ: f64 = 2000.0;
 const MIDDLE_C: f64 = 60.0;
 const DRAWS_PER_BEAT: f64 = 960.0;
-const EASE_SECONDS: f64 = 0.010;
-const EASE_FLOOR: f64 = 1e-9;
-const SLIP_FRAMES: f64 = 2.0;
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Tempo {
@@ -50,7 +47,7 @@ impl Tempo {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default)]
 struct LfoBlock {
     aimed: bool,
     shape: Shape,
@@ -62,21 +59,14 @@ struct LfoBlock {
     beats: Option<f64>,
     phase: f64,
     drawn: Drawn,
-    shift: f64,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default)]
 struct EnvBlock {
     aimed: bool,
     target: Target,
     amount: f64,
     velocity: f64,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Pace {
-    Beats(f64),
-    Frames(f64),
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -91,59 +81,6 @@ pub(super) struct MotionBlock {
     frames_per_beat: f64,
     step_floor: f64,
     step_ceiling: f64,
-    span: usize,
-    reach: Sums,
-}
-
-#[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct Ease {
-    lift: Sums,
-    left: usize,
-    played: bool,
-}
-
-impl Ease {
-    pub(crate) fn play(&mut self) {
-        self.played = true;
-    }
-
-    fn share(&self, span: usize) -> f64 {
-        if self.left == 0 {
-            return 0.0;
-        }
-        let along = ((self.left - 1) as f64 / (span.max(2) - 1) as f64).min(1.0);
-        0.5 - 0.5 * (PI * along).cos()
-    }
-
-    fn add(&mut self, apart: &Sums, span: usize) {
-        if !apart.any(|value| value != 0.0) {
-            return;
-        }
-        let kept = self.share(span);
-        self.lift = self.lift.zip(apart, |lift, apart| lift * kept + apart);
-        self.left = span;
-    }
-
-    fn end(&mut self) {
-        self.lift = Sums::default();
-        self.left = 0;
-    }
-
-    fn apply(&mut self, sums: &mut Sums, span: usize) {
-        if self.left == 0 {
-            return;
-        }
-        let share = self.share(span);
-        *sums = sums.zip(&self.lift, |sum, lift| if lift == 0.0 { sum } else { sum + lift * share });
-        self.left -= 1;
-        if self.left == 0 {
-            self.lift = Sums::default();
-        }
-    }
-}
-
-fn each<const N: usize>(a: &[f64; N], b: &[f64; N], f: &impl Fn(f64, f64) -> f64) -> [f64; N] {
-    std::array::from_fn(|k| f(a[k], b[k]))
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -202,34 +139,6 @@ impl Sums {
             Target::Resonance => self.resonance += value,
         }
     }
-
-    fn zip(&self, other: &Sums, f: impl Fn(f64, f64) -> f64) -> Sums {
-        Sums {
-            pitch: each(&self.pitch, &other.pitch, &f),
-            level: each(&self.level, &other.level, &f),
-            pulse_width: each(&self.pulse_width, &other.pulse_width, &f),
-            pan: f(self.pan, other.pan),
-            cutoff: f(self.cutoff, other.cutoff),
-            fm: each(&self.fm, &other.fm, &f),
-            noise: f(self.noise, other.noise),
-            amp: f(self.amp, other.amp),
-            resonance: f(self.resonance, other.resonance),
-            lfo_rate: each(&self.lfo_rate, &other.lfo_rate, &f),
-            lfo_amount: each(&self.lfo_amount, &other.lfo_amount, &f),
-        }
-    }
-
-    fn any(&self, test: impl Fn(f64) -> bool) -> bool {
-        let arrays = self.pitch.iter().chain(&self.level).chain(&self.pulse_width).chain(&self.fm).chain(&self.lfo_rate).chain(&self.lfo_amount).copied();
-        arrays.chain([self.pan, self.cutoff, self.noise, self.amp, self.resonance]).any(test)
-    }
-
-    fn apart(&self, after: &Sums) -> Sums {
-        self.zip(after, |before, after| {
-            let apart = before - after;
-            if apart.abs() > EASE_FLOOR { apart } else { 0.0 }
-        })
-    }
 }
 
 pub(super) fn ratio(semitones: f64) -> f64 {
@@ -250,7 +159,6 @@ impl MotionBlock {
             beats: lfo.sync.then(|| lfo.division.beats()),
             phase: lfo.phase,
             drawn: lfo.points,
-            shift: 0.0,
         });
         let envs = motion.envs().map(|env| EnvBlock { aimed: env.aimed(), target: env.target, amount: env.amount, velocity: env.env.velocity });
         let beat = tempo.beat(clock);
@@ -266,107 +174,7 @@ impl MotionBlock {
             frames_per_beat,
             step_floor: PACED_MIN_HZ / sample_rate,
             step_ceiling: PACED_MAX_HZ / sample_rate,
-            span: ((EASE_SECONDS * sample_rate).round() as usize).max(2),
-            reach: Sums::default(),
         }
-    }
-
-    fn pace(&self, k: usize) -> Pace {
-        match (self.lfos[k].beats, self.beat) {
-            (Some(beats), Some(_)) => Pace::Beats(beats),
-            _ => Pace::Frames(self.lfos[k].step),
-        }
-    }
-
-    fn clock_turns(&self, k: usize, i: usize) -> f64 {
-        let lfo = &self.lfos[k];
-        match (lfo.beats, self.beat) {
-            (Some(beats), Some(beat)) => (beat + i as f64 / self.frames_per_beat) / beats,
-            _ => (self.clock + i as i64) as f64 * lfo.step,
-        }
-    }
-
-    pub(super) fn follow(&mut self, was: &MotionBlock, frames: usize) {
-        let ran = was.clock + frames as i64 == self.clock;
-        let slipped = match (was.beat, self.beat) {
-            (Some(from), Some(beat)) => ((from + frames as f64 / was.frames_per_beat - beat) * self.frames_per_beat).abs() >= SLIP_FRAMES,
-            _ => true,
-        };
-        for k in 0..Motion::LFOS {
-            let pace = self.pace(k);
-            let relock = self.beat.is_some() && if matches!(pace, Pace::Beats(_)) { slipped } else { was.beat.is_none() || !ran };
-            let kept = pace == was.pace(k) && (matches!(pace, Pace::Beats(_)) || ran && was.beat.is_some() == self.beat.is_some());
-            self.lfos[k].shift = if relock {
-                0.0
-            } else if kept {
-                was.lfos[k].shift
-            } else {
-                was.clock_turns(k, frames) + was.lfos[k].shift - self.clock_turns(k, 0)
-            };
-        }
-    }
-
-    fn departs(&self, was: &MotionBlock, frames: usize) -> bool {
-        self.lfos != was.lfos || self.envs != was.envs || self.beat.is_some() != was.beat.is_some() || self.clock != was.clock + frames as i64
-    }
-
-    fn glance(&self, v: &Voice, i: usize) -> Sums {
-        self.at(v, i, std::array::from_fn(|j| v.motion.envs[j].value()), None)
-    }
-
-    pub(super) fn adopt(&mut self, was: &Motion, now: &Motion, sample_rate: f64) {
-        for ((block, from), to) in self.lfos.iter_mut().zip(was.lfos()).zip(now.lfos()) {
-            if from.amount != to.amount {
-                block.amount = to.amount;
-            }
-            if from.phase != to.phase {
-                block.phase = to.phase;
-            }
-            if from.key_track != to.key_track {
-                block.key_track = to.key_track;
-            }
-            if !to.sync && from.rate_hz != to.rate_hz {
-                block.step = to.rate_hz / sample_rate;
-            }
-        }
-        for ((block, from), to) in self.envs.iter_mut().zip(was.envs()).zip(now.envs()) {
-            if from.amount != to.amount {
-                block.amount = to.amount;
-            }
-            if from.env.velocity != to.env.velocity {
-                block.velocity = to.env.velocity;
-            }
-        }
-    }
-
-    fn settle(&self, v: &mut Voice, laned: [bool; Motion::LFOS]) {
-        for (k, lfo) in self.lfos.iter().enumerate() {
-            if lfo.trigger != Trigger::Once {
-                v.motion.spent[k] = false;
-            } else if !laned[k] && !v.motion.spent[k] && v.motion.turns[k] >= lfo.phase + 1.0 {
-                v.motion.turns[k] = lfo.phase + LAST_TURN;
-                v.motion.spent[k] = true;
-            }
-        }
-    }
-
-    fn gather(&mut self, voices: &[Voice]) {
-        let mut reach = Sums::default();
-        for voice in voices.iter().filter(|voice| voice.active && voice.motion.ease.left > 0) {
-            reach = reach.zip(&voice.motion.ease.lift, |held, lift| if lift == 0.0 { held } else { 1.0 });
-        }
-        if reach.any(|held| held != 0.0) {
-            self.on = true;
-            self.moves_levels |= reach.level.contains(&1.0);
-            self.moves_widths |= reach.pulse_width.contains(&1.0);
-        }
-        self.reach = reach;
-    }
-
-    pub(super) fn holds(&self, target: Target) -> bool {
-        let mut probe = Sums::default();
-        probe.add(target, 1.0);
-        probe.zip(&self.reach, |probe, held| probe * held).any(|both| both != 0.0)
     }
 
     pub(super) fn lift(&self, target: Target) -> f64 {
@@ -387,16 +195,16 @@ impl MotionBlock {
 
     fn run_wave(&self, k: usize, i: usize, drift: f64) -> f64 {
         let lfo = &self.lfos[k];
-        let turns = self.clock_turns(k, i) + lfo.phase;
-        let turns = if lfo.shift == 0.0 { turns } else { turns + lfo.shift };
+        let turns = match (lfo.beats, self.beat) {
+            (Some(beats), Some(beat)) => (beat + i as f64 / self.frames_per_beat) / beats + lfo.phase,
+            _ => (self.clock + i as i64) as f64 * lfo.step + lfo.phase,
+        };
         sway(lfo.shape, turns + drift, RUN_SEED + k as u64, &lfo.drawn)
     }
 
     pub(super) fn sums(&self, v: &mut Voice, i: usize, runs: &[Vec<f64>; Motion::LFOS]) -> Sums {
         let levels = std::array::from_fn(|j| v.motion.envs[j].tick());
-        let mut sums = self.at(v, i, levels, Some(runs));
-        v.motion.ease.apply(&mut sums, self.span);
-        v.motion.ease.play();
+        let sums = self.at(v, i, levels, Some(runs));
         v.motion.rate_mod = sums.lfo_rate;
         v.motion.amount_mod = sums.lfo_amount;
         self.advance(v);
@@ -428,7 +236,7 @@ impl MotionBlock {
         }
         for (env, level) in self.envs.iter().zip(levels) {
             if env.aimed {
-                sums.add(env.target, env.amount * level * (1.0 + env.velocity * (v.vel - 1.0)));
+                sums.add(env.target, env.amount * level * (1.0 + env.velocity * (v.vel_target - 1.0)));
             }
         }
         sums
@@ -453,45 +261,6 @@ impl MotionBlock {
             } else {
                 v.motion.turns[k] = next;
             }
-        }
-    }
-}
-
-impl Core {
-    pub(super) fn steer(&mut self, n: usize, landing: bool) -> MotionBlock {
-        let mut motion = MotionBlock::of(&self.params.motion, self.sample_clock, self.tempo, self.sample_rate);
-        let laned = std::mem::take(&mut self.phased);
-        if let Some((was, frames)) = self.steered {
-            motion.follow(&was, frames);
-            if motion.departs(&was, frames) {
-                for voice in self.voices.iter_mut().filter(|voice| voice.active && voice.motion.ease.played) {
-                    let before = was.glance(voice, frames);
-                    motion.settle(voice, laned);
-                    let after = motion.glance(voice, 0);
-                    voice.motion.ease.add(&before.apart(&after), motion.span);
-                }
-            }
-        }
-        if landing {
-            for voice in self.voices.iter_mut().filter(|voice| voice.active) {
-                voice.motion.ease.end();
-            }
-        }
-        motion.gather(&self.voices);
-        self.steered = Some((motion, n));
-        motion
-    }
-
-    pub(super) fn motion_before(&self, vi: usize) -> Option<Sums> {
-        let voice = &self.voices[vi];
-        self.steered.as_ref().filter(|_| voice.motion.ease.played).map(|(motion, frames)| motion.glance(voice, *frames))
-    }
-
-    pub(super) fn ease_motion(&mut self, vi: usize, before: Sums) {
-        if let Some((motion, frames)) = &self.steered {
-            let voice = &mut self.voices[vi];
-            let after = motion.glance(voice, *frames);
-            voice.motion.ease.add(&before.apart(&after), motion.span);
         }
     }
 }

@@ -222,25 +222,6 @@ impl Params {
     }
 }
 
-impl Kind {
-    pub fn most_latency(self, sample_rate: f64) -> usize {
-        let split = sdk::dsp::crossover::half(sample_rate);
-        let ms = |ms: f64| (ms * 0.001 * sample_rate).round() as usize;
-        match self {
-            Kind::Utility => ms(Utility::MAX_LOOKAHEAD_MS),
-            Kind::Compressor | Kind::Gate | Kind::Sidechain => Lookahead::Ms5.samples(sample_rate),
-            Kind::Space => crate::space::engine::LATENCY,
-            Kind::Time => time::Time::LATENCY,
-            Kind::Suppressor => ms(Suppressor::LOOKAHEAD_MS) + split,
-            Kind::Freak => split + HALFBAND_LATENCY * Freak::MAX_TIMES,
-            Kind::Chorus | Kind::Flanger | Kind::Phaser | Kind::PhaserN => split,
-            Kind::Parallel => split + Parallel::longest(sample_rate),
-            Kind::FlangerN => FlangerN::held_back(sample_rate),
-            Kind::ChorusN | Kind::Delay | Kind::DelayN | Kind::Eq | Kind::Filter | Kind::VolumeLfo | Kind::Repeat | Kind::Reverb | Kind::ReverbN | Kind::Transient => 0,
-        }
-    }
-}
-
 fn nested(write: impl FnOnce(&mut Fields)) -> Json {
     let mut fields = Fields::new();
     write(&mut fields);
@@ -296,17 +277,17 @@ impl Slot {
     }
 
     pub fn latency(&self, sample_rate: f64) -> usize {
-        self.params.latency(sample_rate)
+        if self.bypass { 0 } else { self.params.latency(sample_rate) }
     }
 
     pub fn depth(&self, band: &str, name: &str, sample_rate: f64) -> usize {
-        self.params.depth(band, name, sample_rate)
+        if self.bypass { 0 } else { self.params.depth(band, name, sample_rate) }
     }
 
     pub fn mix_depth(&self, sample_rate: f64) -> usize {
         match &self.params {
-            Params::Suppressor(p) => p.lookahead(sample_rate),
-            Params::Parallel(_) => usize::MAX,
+            Params::Suppressor(p) if !self.bypass => p.lookahead(sample_rate),
+            Params::Parallel(_) if !self.bypass => usize::MAX,
             _ => self.latency(sample_rate),
         }
     }
@@ -406,11 +387,11 @@ impl Slot {
             fields.push("phasedOut", Json::from(format!("being phased out for {new}: the app no longer offers {old} for a new row, so add a {new}; a {old} row a song or preset holds still loads, plays and edits by the keys here, and write takes one as before", old = kind.name(), new = successor.name())));
         }
         fields.manual("wet", bounded(1.0, 0.0..=1.0, false), "how much of the row's output is the effect, the rest dry");
-        fields.manual("bypass", either(false), "the row passes sound through untouched, still as late as its own latency, and one with a sourceTrack stays lined up after that track, which keeps feeding it through the fade, so a toggle moves nothing in time; turning it on or off crossfades over 20 ms, and a fully bypassed effect starts afresh when it comes back");
+        fields.manual("bypass", either(false), "the row passes sound through untouched");
         if kind == Kind::Parallel {
             fields.manual("times", bounded(1.0, 1.0..=1.0, true), "fixed at 1: a parallel row plays once, with its bands' rows inside it");
         } else {
-            fields.manual("times", bounded(1.0, 1.0..=MAX_TIMES as f64, true), "the row sounds as this many copies of itself one after the other, each with the same settings, lanes and signal and its own state; its latency is multiplied, and every copy counts toward the rack's rows; takes no lane");
+            fields.manual("times", bounded(1.0, 1.0..=MAX_TIMES as f64, true), "the row sounds as this many copies of itself one after the other, each with the same settings, lanes and signal and its own state; its latency is multiplied, and every copy counts toward the rack's rows");
         }
         kind.manual(fields);
     }

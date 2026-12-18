@@ -41,7 +41,7 @@ use sdk::param::{self, Knob, Patch};
 pub use params::Slot;
 pub use picture::{Picture, QUIET_STRIPS, Rebanded, STRIP_FLOOR_DB};
 pub use face::Readings;
-pub use parallel::{Band, Chain};
+pub use parallel::Chain;
 pub use sidechain::{Heard, duck};
 use std::sync::OnceLock;
 
@@ -87,8 +87,6 @@ pub trait Unit {
     fn process(&mut self, l: &mut [f32], r: &mut [f32], params: &Self::Params, wet: f32, clock: &Clock);
 
     fn restart(&mut self) {}
-
-    fn lane(&mut self, _from: &Self::Params, _to: &Self::Params, _from_wet: f32, _to_wet: f32) {}
 
     fn holding(&self) -> bool {
         false
@@ -282,13 +280,6 @@ macro_rules! effects {
                 }
             }
 
-            pub fn lane(&mut self, from: &Slot, to: &Slot) {
-                match (self, &from.params, &to.params) {
-                    $((Effect::$kind(unit), Params::$kind(was), Params::$kind(now)) => unit.lane(was, now, from.wet as f32, to.wet as f32),)+
-                    _ => {}
-                }
-            }
-
             pub fn holding(&self) -> bool {
                 match self {
                     $(Effect::$kind(unit) => unit.holding(),)+
@@ -353,19 +344,6 @@ impl Effect {
         match (self, &slot.params) {
             (Effect::Parallel(unit), Params::Parallel(p)) => unit.route(l, r, p, slot.wet as f32, chain),
             (unit, _) => unit.process(l, r, slot, clock),
-        }
-    }
-
-    pub fn hold(&mut self, held: bool) {
-        if let Effect::Parallel(unit) = self {
-            unit.hold(held);
-        }
-    }
-
-    pub fn low(&self) -> bool {
-        match self {
-            Effect::Parallel(unit) => unit.low(),
-            _ => true,
         }
     }
 }

@@ -1,4 +1,4 @@
-use sdk::dsp::{Fade, Ring, algebraic, blend, db_to_gain, sanitize, smoothing};
+use sdk::dsp::{Ring, algebraic, db_to_gain, sanitize, smoothing};
 use crate::params::{self, Lookahead};
 use crate::{Clock, Unit, diluted};
 
@@ -21,8 +21,6 @@ const GR_FASTPATH_DB: f64 = 0.01;
 const DC_TICKLE: f64 = 1e-25;
 const SOFT_CLIP_PRE: f32 = 1.2589;
 const SOFT_CLIP_POST: f32 = 0.7943;
-const SOFT_CLIP_SECONDS: f64 = 0.020;
-const DRY_SNAP: f64 = 1e-5;
 
 pub(crate) fn gain_reduction(level_db: f64, threshold_db: f64, slope: f64, knee_db: f64) -> f64 {
     if knee_db < KNEE_HARD_EPS {
@@ -70,15 +68,13 @@ struct Control {
     knee_db: f64,
     range_db: f64,
     mix: f64,
-    dry: f64,
     makeup_db: f64,
     auto_makeup_db: f64,
     gated: f64,
-    clip: Fade,
 }
 
 impl Control {
-    fn fresh(sample_rate: f64) -> Control {
+    fn fresh() -> Control {
         let d = params::Compressor::DEFAULT;
         Control {
             primed: false,
@@ -93,11 +89,9 @@ impl Control {
             knee_db: d.knee_db,
             range_db: d.range_db,
             mix: 1.0,
-            dry: d.dry,
             makeup_db: if d.auto { 0.0 } else { d.makeup_db },
             auto_makeup_db: 0.0,
             gated: 0.0,
-            clip: Fade::new(SOFT_CLIP_SECONDS, sample_rate),
         }
     }
 }
@@ -107,6 +101,7 @@ pub struct Compressor {
     ring_l: Ring,
     ring_r: Ring,
     control: Control,
+    dry: f64,
     reduction_db: f32,
 }
 
@@ -121,20 +116,20 @@ impl Unit for Compressor {
 
     fn new(sample_rate: f64, _: usize) -> Compressor {
         let ring = ring_frames(sample_rate);
-        Compressor { sample_rate, ring_l: Ring::new(ring), ring_r: Ring::new(ring), control: Control::fresh(sample_rate), reduction_db: 0.0 }
+        Compressor { sample_rate, ring_l: Ring::new(ring), ring_r: Ring::new(ring), control: Control::fresh(), dry: params::Compressor::DEFAULT.dry, reduction_db: 0.0 }
     }
 
     fn restart(&mut self) {
         if self.sounding() {
             self.control.gated = 0.0;
         } else {
-            self.control = Control::fresh(self.sample_rate);
+            self.control = Control::fresh();
         }
     }
 
     fn gauge(&self) -> f32 {
-        let Control { mix, dry, makeup_db, .. } = self.control;
-        diluted(self.reduction_db, 1.0 - mix + dry * mix, mix * db_to_gain(makeup_db))
+        let Control { mix, makeup_db, .. } = self.control;
+        diluted(self.reduction_db, 1.0 - mix + self.dry * mix, mix * db_to_gain(makeup_db))
     }
 
     fn process(&mut self, l: &mut [f32], r: &mut [f32], params: &params::Compressor, wet: f32, _: &Clock) {
@@ -153,23 +148,17 @@ impl Unit for Compressor {
         let makeup_apply = smoothing(MAKEUP_APPLY_SECONDS, sr);
         let slope_target = slope_of(params.ratio);
         let mix_target = f64::from(wet);
-        let Control { primed, auto_was_on, mut tickle, mut mean_square, mut held, mut fast, mut slow, mut threshold_db, mut slope, mut knee_db, mut range_db, mut mix, mut dry, mut makeup_db, mut auto_makeup_db, mut gated, mut clip } = self.control;
+        let Control { primed, auto_was_on, mut tickle, mut mean_square, mut held, mut fast, mut slow, mut threshold_db, mut slope, mut knee_db, mut range_db, mut mix, mut makeup_db, mut auto_makeup_db, mut gated } = self.control;
         if !primed {
             threshold_db = params.threshold_db;
             slope = slope_target;
             knee_db = params.knee_db;
             range_db = params.range_db;
             mix = mix_target;
-            dry = params.dry;
             makeup_db = if params.auto { auto_makeup_db } else { params.makeup_db };
-            clip.settle(params.soft_clip);
         }
         if params.auto && !auto_was_on {
             slow = fast;
-        }
-        if auto_was_on && !params.auto {
-            fast = fast.max(slow);
-            held = held.max(slow);
         }
         let lookahead = params.lookahead.samples(sr);
         let mut block_max_db = 0.0f64;
@@ -179,10 +168,6 @@ impl Unit for Compressor {
             knee_db += smooth * (params.knee_db - knee_db);
             range_db += smooth * (params.range_db - range_db);
             mix += smooth * (mix_target - mix);
-            dry += smooth * (params.dry - dry);
-            if (params.dry - dry).abs() < DRY_SNAP {
-                dry = params.dry;
-            }
 
             let (dry_l, dry_r) = (l[i], r[i]);
             self.ring_l.push(dry_l);
@@ -228,17 +213,17 @@ impl Unit for Compressor {
             let makeup = db_to_gain(makeup_db) as f32;
 
             let (mut wet_l, mut wet_r) = (look_l * gain * makeup, look_r * gain * makeup);
-            let clipped = clip.tick(params.soft_clip) as f32;
-            if clipped > 0.0 {
-                wet_l = blend(wet_l, soft_clip(wet_l), clipped);
-                wet_r = blend(wet_r, soft_clip(wet_r), clipped);
+            if params.soft_clip {
+                wet_l = soft_clip(wet_l);
+                wet_r = soft_clip(wet_r);
             }
             let wet_mix = mix as f32;
-            let dry_mix = 1.0 - wet_mix + dry as f32 * wet_mix;
+            let dry_mix = 1.0 - wet_mix + params.dry as f32 * wet_mix;
             l[i] = dry_mix * look_l + wet_mix * wet_l;
             r[i] = dry_mix * look_r + wet_mix * wet_r;
         }
-        self.control = Control { primed: true, auto_was_on: params.auto, tickle, mean_square, held, fast, slow, threshold_db, slope, knee_db, range_db, mix, dry, makeup_db, auto_makeup_db, gated, clip };
+        self.control = Control { primed: true, auto_was_on: params.auto, tickle, mean_square, held, fast, slow, threshold_db, slope, knee_db, range_db, mix, makeup_db, auto_makeup_db, gated };
+        self.dry = params.dry;
         self.reduction_db = block_max_db as f32;
     }
 }

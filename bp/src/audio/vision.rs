@@ -570,17 +570,12 @@ fn reverse(capture: &mut Capture, slot: &fx::Slot, lanes: &[&Curve], upstream: u
     capture.r.reverse();
     let frames = capture.l.len();
     let step = if lanes.is_empty() { PASS_BLOCK } else { BLOCK };
-    let mut last = forward;
     for start in (0..frames).step_by(step) {
         if preempted() {
             return false;
         }
         let end = (start + step).min(frames);
         let played = (!lanes.is_empty()).then(|| shaped(&forward, lanes, from + (frames - 1 - start).saturating_sub(upstream) as f64 / frames_per_beat));
-        if let Some(played) = &played {
-            unit.lane(&last, played);
-            last = *played;
-        }
         unit.process(&mut capture.l[start..end], &mut capture.r[start..end], played.as_ref().unwrap_or(&forward), clock);
     }
     capture.l.reverse();

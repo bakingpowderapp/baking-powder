@@ -1,6 +1,5 @@
 use sdk::dsp::{DcBlock, Mix, Ring, lp_coeff, sanitize};
 use crate::params;
-use crate::silence::Silence;
 use crate::{Clock, Unit};
 use std::f64::consts::PI;
 
@@ -134,8 +133,6 @@ pub struct Time {
     hand: Fade,
     instant: bool,
     clock: u64,
-    silence: Silence,
-    stopped: bool,
 }
 
 impl Time {
@@ -341,8 +338,6 @@ impl Unit for Time {
             hand: Fade::Off,
             instant: false,
             clock: 0,
-            silence: Silence::default(),
-            stopped: true,
         }
     }
 
@@ -351,11 +346,6 @@ impl Unit for Time {
     }
 
     fn restart(&mut self) {
-        let heard = LATENCY + TAPS + self.reach().unwrap_or(0);
-        let emptied = self.silence.lasting(self.sample_rate) && self.silence.outlasted(heard);
-        if !self.stopped && !emptied {
-            return;
-        }
         self.ring_l.clear();
         self.ring_r.clear();
         self.motion = Motion::Rest;
@@ -385,11 +375,9 @@ impl Unit for Time {
         }
     }
 
-    fn process(&mut self, l: &mut [f32], r: &mut [f32], p: &params::Time, wet: f32, clock: &Clock) {
+    fn process(&mut self, l: &mut [f32], r: &mut [f32], p: &params::Time, wet: f32, _: &Clock) {
         let n = l.len().min(r.len());
         sanitize(l, r);
-        self.stopped = clock.beat.is_none();
-        let quiet = Silence::trailing(&l[..n], &r[..n]);
         let frames_per_ms = self.sample_rate / 1000.0;
         let du_stop = if p.stop_ms > 0.0 { 1.0 / (p.stop_ms * frames_per_ms) } else { f64::INFINITY };
         let du_start = 1.0 / (p.start_ms * frames_per_ms).max(GRID as f64);
@@ -410,6 +398,5 @@ impl Unit for Time {
         for i in 0..n {
             (l[i], r[i]) = self.tick(l[i], r[i], p.curve, wet);
         }
-        self.silence.passed(quiet.min(Silence::trailing(&l[..n], &r[..n])), n);
     }
 }

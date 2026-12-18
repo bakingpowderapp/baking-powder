@@ -120,6 +120,7 @@ pub(super) struct Ramps {
     fm: [Ramp<f64>; OSCS],
     noise: Ramp<f64>,
     color: Ramp<NoiseColor>,
+    stack: Ramp<f64>,
 }
 
 fn noise_gate(on: bool) -> f64 {
@@ -141,6 +142,7 @@ impl Ramps {
             fm: params.oscs().map(|osc| Ramp::new(osc.fm, span)),
             noise: Ramp::new(noise_gate(params.noise.on), span),
             color: Ramp::new(params.noise.color, span),
+            stack: Ramp::new(params.stack_spread, span),
         }
     }
 
@@ -152,6 +154,7 @@ impl Ramps {
             sign_ramp.set(sign(&osc), heard);
             fm_ramp.set(osc.fm, heard);
         }
+        self.stack.set(params.stack_spread, heard);
         let hissing = self.noise.to > 0.0 || self.noise.moving();
         self.noise.set(noise_gate(params.noise.on), heard);
         if heard && hissing {
@@ -165,7 +168,7 @@ impl Ramps {
         for ramp in &mut self.mixes {
             ramp.pass(n);
         }
-        for ramp in self.signs.iter_mut().chain(&mut self.fm).chain([&mut self.noise]) {
+        for ramp in self.signs.iter_mut().chain(&mut self.fm).chain([&mut self.noise, &mut self.stack]) {
             ramp.pass(n);
         }
         self.color.pass(n);
@@ -178,6 +181,14 @@ impl Ramps {
     pub(super) fn fm_leaving(&self, osc: usize) -> bool {
         let fm = &self.fm[osc];
         fm.moving() && fm.from != 0.0
+    }
+
+    pub(super) fn stack_moving(&self) -> bool {
+        self.stack.moving()
+    }
+
+    pub(super) fn stack_spread(&self, i: usize) -> Option<f64> {
+        self.stack.at(i)
     }
 
     pub(super) fn noise_fading(&self) -> bool {

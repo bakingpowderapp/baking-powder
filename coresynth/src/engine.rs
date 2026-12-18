@@ -563,6 +563,7 @@ impl Core {
         let aim = v.scatter.aim(&c.scatter);
         let mut scattering = v.scatter.away(&aim);
         let (mut stack_l, mut stack_r) = v.scatter.sides(v.stack_pan);
+        let mut panning = ramps.stack_moving();
         let mut cutoff_offset = v.drift.cutoff(&c.drift) + v.scatter.cutoff();
         let widths: [f64; OSCS] = std::array::from_fn(|osc| c.pulse_width[osc] + v.drift.width(&c.drift, osc));
         let width = |osc: usize, swing: f64| if c.pure[osc] { (widths[osc] + swing).clamp(0.05, 0.95) } else { c.pulse_width[osc] };
@@ -663,6 +664,16 @@ impl Core {
                 scattering = v.scatter.glide(&aim, vel_glide_coeff);
                 (stack_l, stack_r) = v.scatter.sides(v.stack_pan);
                 cutoff_offset = v.drift.cutoff(&c.drift) + v.scatter.cutoff();
+            }
+            if panning {
+                let pan = match ramps.stack_spread(i) {
+                    Some(spread) => stack_pan(spread, v.stack_at, v.stack_of),
+                    None => {
+                        panning = false;
+                        v.stack_pan
+                    }
+                };
+                (stack_l, stack_r) = v.scatter.sides(pan);
             }
             if scattered || widening {
                 let wanted: [f64; OSCS] = std::array::from_fn(|osc| width(osc, v.scatter.width(osc) + swung[osc] + reached.width));

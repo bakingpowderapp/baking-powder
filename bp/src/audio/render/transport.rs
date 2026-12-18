@@ -186,6 +186,7 @@ impl Renderer {
         self.lanes_due = true;
         self.begin_segment();
         self.origin = self.frame;
+        self.lifted = self.frame;
         self.seek_cursors();
         self.keys = [None; TRACKS];
         for track in 0..self.count {

@@ -266,6 +266,7 @@ impl Renderer {
                 self.retire(Displaced::Lagged(old));
             }
             Message::Tempo { bpm } => {
+                self.hand_over(now);
                 let ratio = frames_per_beat(self.sample_rate, bpm) / self.frames_per_beat;
                 for track in 0..self.count {
                     each_runner(&self.table, self.count, track, |runner| runner.retime(now, ratio));

@@ -227,6 +227,7 @@ pub struct Renderer {
     anchor: f64,
     anchor_frame: i64,
     origin: i64,
+    lifted: i64,
     tail: Option<Outgoing>,
     lanes_due: bool,
     preview: Option<Preview>,
@@ -372,6 +373,7 @@ impl Renderer {
             anchor: 0.0,
             anchor_frame: 0,
             origin: 0,
+            lifted: 0,
             tail: None,
             lanes_due: true,
             preview: None,
@@ -793,7 +795,7 @@ impl Renderer {
         self.rehearse(n);
         let (now, frames_per_beat) = (self.frame, self.frames_per_beat);
         let transport = beat.map(|_| self.line().transport());
-        let pour = transport.map(|transport| Pour { transport, origin: self.origin });
+        let pour = transport.map(|transport| Pour { transport, origin: self.lifted });
         let tail = self.tail.take();
         self.tail = tail.filter(|outgoing| outgoing.done + n < SPLICE).map(|outgoing| Outgoing { done: outgoing.done + n, ..outgoing });
         let tail = tail.map(|outgoing| (outgoing.transport, Ramp::Down { over: SPLICE, done: outgoing.done }));

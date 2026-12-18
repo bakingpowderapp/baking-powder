@@ -25,6 +25,16 @@ impl Renderer {
         self.playing || self.tail.is_some() || self.span.is_some()
     }
 
+    pub(super) fn hand_over(&mut self, now: i64) {
+        if !self.playing {
+            return;
+        }
+        if self.tail.is_none_or(|outgoing| outgoing.done > 0) {
+            self.tail = Some(Outgoing::on(self.line().transport()));
+        }
+        self.lifted = now;
+    }
+
     fn listens(&self, now: i64) -> [Option<Listen>; 2] {
         let live = self.playing.then(|| Listen { transport: self.line().transport(), cut: NEVER, before: NEVER });
         let tail = self.tail.map(|outgoing| {

@@ -633,6 +633,7 @@ pub(super) fn pour(plays: &[Play], among: Among, transport: Transport, now: i64,
         };
         let mut cursor = play.warp.as_ref().map_or(0, |warp| warp.cursor_at(elapsed_at(from) * rate));
         let lapping = play.lapping(now);
+        let unborn = play.warp.is_none() && play.anchor > play.start;
         for i in from..to {
             let elapsed = elapsed_at(i);
             let left_to_play = stop - elapsed;
@@ -652,6 +653,7 @@ pub(super) fn pour(plays: &[Play], among: Among, transport: Transport, now: i64,
             let risen = i.min(cut - 1) - first + 1;
             let edge = (risen.min(last - i) as f32 / FADE).min(ramp.at(i)).min(left_to_play as f32 / FADE);
             let edge = if lapping { edge.min(play.lap(now + i)) } else { edge };
+            let edge = if unborn { edge.min(((elapsed + 1.0) / f64::from(FADE)) as f32) } else { edge };
             let gain = edge.clamp(0.0, 1.0) * play.gain * shaped(&play.regions, smear, frame) * play.fades.gain(frame / play.wave.rate) as f32 * play.lid(frame, now + i, sample_rate);
             let at = i as usize;
             l[at] += left * gain;

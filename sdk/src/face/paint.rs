@@ -135,12 +135,14 @@ pub fn show_pictured(list: &mut DrawList, rows: i32, band: &str, param: &str, pi
     picture(list, pictured_rect(rows));
 }
 
-pub fn show_entry(list: &mut DrawList, rows: i32, band: &str, param: &str, text: &str, unit: &str, hint: &str) {
+pub fn show_entry(list: &mut DrawList, rows: i32, band: &str, param: &str, text: &str, caret: bool, unit: &str, hint: &str) {
     let lines = readout_lines(list, rows, band, param);
     list.text(lines.x, lines.value_y, text, Tone::Ink100, VALUE_SCALE);
-    let caret = lines.x + text.chars().count() as i32 * font::ADVANCE * VALUE_SCALE;
-    list.fill(Rect::new(caret, lines.value_y, VALUE_SCALE, font::GLYPH_H * VALUE_SCALE), Tone::Ink100);
-    list.text(caret + VALUE_SCALE, lines.value_y, unit, Tone::Ink50, VALUE_SCALE);
+    let end = lines.x + text.chars().count() as i32 * font::ADVANCE * VALUE_SCALE;
+    if caret {
+        list.fill(Rect::new(end, lines.value_y, VALUE_SCALE, font::GLYPH_H * VALUE_SCALE), Tone::Ink100);
+    }
+    list.text(end + VALUE_SCALE, lines.value_y, unit, Tone::Ink50, VALUE_SCALE);
     show_hint(list, &lines, hint);
 }
 

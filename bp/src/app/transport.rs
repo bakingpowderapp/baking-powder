@@ -108,11 +108,16 @@ impl App {
             }
         }
         let panned = self.throttle_pan(f64::from(seconds)) | self.throttle_wave_pan(f64::from(seconds)) | self.hold_cut(seconds) | self.disk.linger_saved(seconds) | self.linger_copied(seconds) | (self.roll_shown() && self.roll.tick(seconds)) | self.pool.tick_audition(seconds);
+        let blinked = self.faces().into_iter().fold(false, |blinked, face| face.tick(seconds) | blinked);
         if self.small() {
             self.bounce(seconds);
             return true;
         }
-        meters || self.playing || panned || self.pool.audition.is_some() || self.lfo_shown() || exporting || served || curving
+        meters || self.playing || panned || blinked || self.pool.audition.is_some() || self.lfo_shown() || exporting || served || curving
+    }
+
+    pub(super) fn faces(&mut self) -> [&mut Face; 3] {
+        [&mut self.face, &mut self.lfo_face, &mut self.wave_face]
     }
 
     fn lfo_shown(&self) -> bool {

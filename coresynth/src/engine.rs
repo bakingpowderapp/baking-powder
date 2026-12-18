@@ -15,6 +15,7 @@ mod drift;
 mod filters;
 mod heat;
 mod motion;
+mod ramp;
 mod reach;
 mod scatter;
 mod voices;
@@ -28,6 +29,7 @@ use drift::{Depth, DriftPlan};
 use filters::{Dial, feedback, filter_stereo};
 use heat::HeatPlan;
 use motion::{MotionBlock, Sums, Tempo};
+use ramp::Ramps;
 use reach::Reach;
 use scatter::ScatterPlan;
 
@@ -190,6 +192,15 @@ impl Bend {
 }
 
 #[derive(Clone, Copy, Debug)]
+struct Sound {
+    level: f64,
+    mod_level: f64,
+    levels: [f64; WAVES],
+    comp: f64,
+    stepped: Stepped,
+}
+
+#[derive(Clone, Copy, Debug)]
 struct Block {
     glide: Glide,
     tune_ratio: [f64; OSCS],
@@ -213,15 +224,13 @@ struct Block {
     sync_pole: f64,
     modulator: Option<usize>,
     carrier: [bool; OSCS],
-    levels: [[f64; WAVES]; OSCS],
     shapes: [[Wave; WAVES]; OSCS],
-    stepped: [Stepped; OSCS],
+    sound: [Sound; OSCS],
+    swaying: [bool; OSCS],
     edge: [Edge; OSCS],
     edged: [bool; OSCS],
     rings: [bool; OSCS],
     bent: [bool; OSCS],
-    comp: [f64; OSCS],
-    level: [f64; OSCS],
     pure: [bool; OSCS],
     sign: [f64; OSCS],
     pulse_width: [f64; OSCS],
@@ -229,7 +238,6 @@ struct Block {
     source_audible: bool,
     filter_over: usize,
     filter_guard: f64,
-    mod_level: [f64; OSCS],
     mod_tune: [f64; OSCS],
     mod_tuned: bool,
     mod_quantize: Option<Quantize>,
@@ -269,6 +277,8 @@ pub struct Core {
     vel_filter: Smoother,
     vel_glide_coeff: f64,
     noise_smooth: NoiseSmooth,
+    ramps: Ramps,
+    heard: bool,
     last_noise_on: bool,
     last_filter_on: bool,
     last_filter_mode: FilterMode,
@@ -382,17 +392,17 @@ fn naive_shapes(shapes: &[Wave; WAVES], levels: &[f64; WAVES], cycle: &Cycle, ph
 }
 
 #[inline(never)]
-fn move_widths(v: &mut Voice, c: &Block, audible: &[bool; OSCS], wanted: [f64; OSCS]) -> ([f64; OSCS], [f64; OSCS]) {
+fn move_widths(v: &mut Voice, c: &Block, sound: &[Sound; OSCS], audible: &[bool; OSCS], wanted: [f64; OSCS]) -> ([f64; OSCS], [f64; OSCS]) {
     let (from, to) = v.pulse_width.map_or((wanted, wanted), |from| (from, v.pulse_next));
     for osc in 0..OSCS {
         let jumped = to[osc] != from[osc] && v.pulse_rise[osc] == 0.0;
         if jumped && c.edged[osc] && (audible[osc] || c.modulator == Some(osc)) {
             for copy in &mut v.subs[osc][..c.unison[osc]] {
-                copy.steps.widen(c.edge[osc], copy.phase, &c.stepped[osc], from[osc], to[osc]);
+                copy.steps.widen(c.edge[osc], copy.phase, &sound[osc].stepped, from[osc], to[osc]);
             }
         }
         let step = wanted[osc] - to[osc];
-        v.pulse_rise[osc] = if c.edged[osc] && c.stepped[osc].glides(step) { step } else { 0.0 };
+        v.pulse_rise[osc] = if c.edged[osc] && sound[osc].stepped.glides(step) { step } else { 0.0 };
     }
     v.pulse_width = Some(to);
     v.pulse_next = wanted;
@@ -430,6 +440,8 @@ impl Core {
             vel_filter: Smoother::new(filter.env.velocity as f32, sr),
             vel_glide_coeff: 1.0 - (-1.0 / (VELOCITY_GLIDE_SECONDS * sample_rate)).exp(),
             noise_smooth: NoiseSmooth::default(),
+            ramps: Ramps::new(&params, sample_rate),
+            heard: false,
             last_noise_on: false,
             last_filter_on: false,
             last_filter_mode: FilterMode::Svf,
@@ -522,6 +534,8 @@ impl Core {
                 self.render_voice(vi, n, &block);
             }
         }
+        self.heard = self.voices.iter().any(|voice| voice.active);
+        self.ramps.pass(n);
         for i in 0..n {
             out_l[i] = finite((self.mix_l[i] * VOICE_TRIM) as f32);
             out_r[i] = finite((self.mix_r[i] * VOICE_TRIM) as f32);
@@ -530,7 +544,7 @@ impl Core {
     }
 
     fn render_voice(&mut self, vi: usize, n: usize, c: &Block) {
-        let Core { voices, curves, amounts, spread, cycles, mix_l, mix_r, sample_rate, vel_glide_coeff, sample_clock, .. } = self;
+        let Core { voices, curves, amounts, spread, cycles, mix_l, mix_r, sample_rate, vel_glide_coeff, sample_clock, ramps, .. } = self;
         let sample_rate = *sample_rate;
         let block_start = *sample_clock;
         let vel_glide_coeff = *vel_glide_coeff;
@@ -547,17 +561,19 @@ impl Core {
         let mut easing = lagging || v.mod_eased != modulation;
         let mut reached = c.mod_reach.at(v.mod_eased);
         let aims: [f64; OSCS] = c.mod_quantize.map_or([0.0; OSCS], |quantize| c.mod_tune.map(|tune| quantize.snap(tune * v.modulation_target)));
-        let scale = |osc: usize, modulation: f64, swing: f64| c.comp[osc] * (c.level[osc] + c.mod_level[osc] * modulation + swing).clamp(0.0, 1.0);
-        let levelled = |osc_scale: [f64; OSCS], modulation: f64, m: &Sums| -> ([f64; OSCS], [bool; OSCS]) {
-            let scales: [f64; OSCS] = std::array::from_fn(|osc| if m.level[osc] != 0.0 { scale(osc, modulation, m.level[osc]) } else { osc_scale[osc] });
+        let scale = |sound: &Sound, modulation: f64, swing: f64| sound.comp * (sound.level + sound.mod_level * modulation + swing).clamp(0.0, 1.0);
+        let levelled = |sound: &[Sound; OSCS], osc_scale: [f64; OSCS], modulation: f64, m: &Sums| -> ([f64; OSCS], [bool; OSCS]) {
+            let scales: [f64; OSCS] = std::array::from_fn(|osc| if m.level[osc] != 0.0 { scale(&sound[osc], modulation, m.level[osc]) } else { osc_scale[osc] });
             (scales, std::array::from_fn(|osc| c.audible[osc] && scales[osc] > 0.0))
         };
+        let mut sound = c.sound;
+        let mut swaying = c.swaying;
         let lagless = c.mod_lag_alpha.is_none();
         let mut level_mod = if lagless { v.mod_eased } else { modulation };
-        let mut osc_scale: [f64; OSCS] = std::array::from_fn(|osc| scale(osc, level_mod, 0.0));
+        let mut osc_scale: [f64; OSCS] = std::array::from_fn(|osc| scale(&sound[osc], level_mod, 0.0));
         let mut shifts = voice_shifts(v, &c.mod_tune, c.mod_quantize.is_some());
         let mut m = Sums::default();
-        let (mut scales, mut audible) = levelled(osc_scale, level_mod, &m);
+        let (mut scales, mut audible) = levelled(&sound, osc_scale, level_mod, &m);
         let mut pulse_width: [f64; OSCS] = std::array::from_fn(|osc| width(osc, v.scatter.width(osc) + reached.width));
         let widening = v.pulse_width != Some(pulse_width) || v.pulse_next != pulse_width || c.motion.moves_widths || c.drift.widens || (easing && c.mod_reach.width != 0.0);
         pulse_width = v.pulse_width.unwrap_or(pulse_width);
@@ -565,6 +581,20 @@ impl Core {
         let unison_mod = c.unison[c.modulator.unwrap_or(1)];
         let (mut glided, mut pitched, mut lifted, mut resonated) = (Memo::default(), Memo::default(), Memo::default(), Memo::default());
         for i in 0..n {
+            let swayed = swaying.contains(&true);
+            if swayed {
+                for osc in 0..OSCS {
+                    if swaying[osc] {
+                        match ramps.sound(osc, i, &c.shapes[osc]) {
+                            Some(now) => sound[osc] = now,
+                            None => {
+                                sound[osc] = c.sound[osc];
+                                swaying[osc] = false;
+                            }
+                        }
+                    }
+                }
+            }
             let lagged = lagging;
             if lagging {
                 let alpha = c.mod_lag_alpha.unwrap_or(1.0);
@@ -580,7 +610,7 @@ impl Core {
                 }
                 modulation = v.modulation;
                 level_mod = modulation;
-                osc_scale = std::array::from_fn(|osc| scale(osc, modulation, 0.0));
+                osc_scale = std::array::from_fn(|osc| scale(&sound[osc], modulation, 0.0));
                 if c.mod_tuned {
                     shifts = voice_shifts(v, &c.mod_tune, c.mod_quantize.is_some());
                     if !v.gliding {
@@ -605,13 +635,16 @@ impl Core {
             }
             if eased {
                 level_mod = v.mod_eased;
-                osc_scale = std::array::from_fn(|osc| scale(osc, level_mod, 0.0));
+                osc_scale = std::array::from_fn(|osc| scale(&sound[osc], level_mod, 0.0));
+            }
+            if swayed {
+                osc_scale = std::array::from_fn(|osc| scale(&sound[osc], level_mod, 0.0));
             }
             if c.motion.on {
                 m = c.motion.sums(v, i, &curves.runs);
             }
-            if lagged || eased || c.motion.moves_levels {
-                (scales, audible) = levelled(osc_scale, level_mod, &m);
+            if lagged || eased || swayed || c.motion.moves_levels {
+                (scales, audible) = levelled(&sound, osc_scale, level_mod, &m);
             }
             let scattered = scattering;
             let swung: [f64; OSCS] = std::array::from_fn(|osc| if c.drift.widens { m.pulse_width[osc] + v.drift.width_rise(osc, i) } else { m.pulse_width[osc] });
@@ -623,7 +656,7 @@ impl Core {
             if scattered || widening {
                 let wanted: [f64; OSCS] = std::array::from_fn(|osc| width(osc, v.scatter.width(osc) + swung[osc] + reached.width));
                 if v.pulse_width != Some(wanted) || v.pulse_next != wanted {
-                    (pulse_width, rise) = move_widths(v, c, &audible, wanted);
+                    (pulse_width, rise) = move_widths(v, c, &sound, &audible, wanted);
                 }
             }
             if v.gliding {
@@ -675,8 +708,8 @@ impl Core {
                     let ph = sub.phase;
                     let dt = (sub.inc * pitch[mo]).min(INCREMENT_CEILING);
                     let share = edge_share(dt);
-                    let s = (shape_sum(&c.shapes[mo], &c.levels[mo], &cycles[mo], ph, dt, pulse_width[mo], share) + sub.steps.edged(c.edge[mo], ph, dt, share, &c.stepped[mo], pulse_width[mo], rise[mo])) * c.sign[mo];
-                    *modulator = s * c.comp[mo];
+                    let s = (shape_sum(&c.shapes[mo], &sound[mo].levels, &cycles[mo], ph, dt, pulse_width[mo], share) + sub.steps.edged(c.edge[mo], ph, dt, share, &sound[mo].stepped, pulse_width[mo], rise[mo])) * c.sign[mo];
+                    *modulator = s * sound[mo].comp;
                     if u == 0 {
                         master_dt = dt;
                         if c.sync_any && ph + dt >= 1.0 {
@@ -722,9 +755,9 @@ impl Core {
                             edge_share(dt)
                         };
                         let edge = c.edge[osc];
-                        let mut s = shape_sum(&c.shapes[osc], &c.levels[osc], &cycles[osc], sp, dt, pulse_width[osc], share);
+                        let mut s = shape_sum(&c.shapes[osc], &sound[osc].levels, &cycles[osc], sp, dt, pulse_width[osc], share);
                         if !synced {
-                            sub.steps.settle(edge.steps(edge_steps(c.stepped[osc].net(), share)), dt);
+                            sub.steps.settle(edge.steps(edge_steps(sound[osc].stepped.net(), share)), dt);
                         }
                         if c.rings[osc] {
                             s += if c.edged[osc] { share } else { 1.0 } * f64::from(sub.steps.pop());
@@ -732,7 +765,7 @@ impl Core {
                         let s = s * c.sign[osc];
                         a += s * spread[osc].gain_l[u];
                         b += s * spread[osc].gain_r[u];
-                        let stepped = &c.stepped[osc];
+                        let stepped = &sound[osc].stepped;
                         let reset = synced && master_wrapped;
                         let to = if reset { sync_tau } else { 1.0 };
                         if share > 0.0 {
@@ -745,8 +778,8 @@ impl Core {
                             wrapped -= wrapped.floor();
                             let landing = if fm_turns != 0.0 { (reset_to + offset).rem_euclid(1.0) } else { reset_to };
                             let width = pulse_width[osc] + rise[osc] * sync_tau;
-                            let before = naive_shapes(&c.shapes[osc], &c.levels[osc], &cycles[osc], wrapped, width);
-                            let after = naive_shapes(&c.shapes[osc], &c.levels[osc], &cycles[osc], landing, width);
+                            let before = naive_shapes(&c.shapes[osc], &sound[osc].levels, &cycles[osc], wrapped, width);
+                            let after = naive_shapes(&c.shapes[osc], &sound[osc].levels, &cycles[osc], landing, width);
                             sub.steps.stamp(edge, (after - before) as f32, (1.0 - sync_tau) as f32);
                             let wraps = if c.edged[osc] { (dt / master_dt).floor() } else { 0.0 };
                             let mut steps = edge.steps(edge_steps(stepped.net(), share) * wraps);
@@ -770,7 +803,7 @@ impl Core {
                         let ph = sub.phase;
                         let dt = (sub.inc * pitch[osc]).min(INCREMENT_CEILING);
                         let share = edge_share(dt);
-                        let s = (shape_sum(&c.shapes[osc], &c.levels[osc], &cycles[osc], ph, dt, pulse_width[osc], share) + sub.steps.edged(c.edge[osc], ph, dt, share, &c.stepped[osc], pulse_width[osc], rise[osc])) * c.sign[osc];
+                        let s = (shape_sum(&c.shapes[osc], &sound[osc].levels, &cycles[osc], ph, dt, pulse_width[osc], share) + sub.steps.edged(c.edge[osc], ph, dt, share, &sound[osc].stepped, pulse_width[osc], rise[osc])) * c.sign[osc];
                         a += s * spread[osc].gain_l[u];
                         b += s * spread[osc].gain_r[u];
                         sub.phase = advanced(ph + dt);

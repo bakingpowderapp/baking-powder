@@ -9,6 +9,7 @@ fn slew_alpha(ms: f64, sample_rate: f64) -> Option<f64> {
 impl Core {
     pub(super) fn prepare(&mut self, n: usize) -> Block {
         let p = self.params;
+        self.ramps.aim(&p, self.heard);
         let oscs = p.oscs();
         let shapes: [[Wave; WAVES]; OSCS] = std::array::from_fn(|k| oscs[k].shapes);
         let levels: [[f64; WAVES]; OSCS] = std::array::from_fn(|k| oscs[k].levels);
@@ -48,7 +49,7 @@ impl Core {
         }
         self.last_filter_on = filter.on;
         self.last_filter_mode = filter.mode;
-        let audible: [bool; OSCS] = std::array::from_fn(|k| comp[k] > 0.0 && (oscs[k].level > 0.0 || mod_level[k] != 0.0 || p.motion.moves(level_target(k))));
+        let audible: [bool; OSCS] = std::array::from_fn(|k| comp[k] > 0.0 && (oscs[k].level > 0.0 || mod_level[k] != 0.0 || p.motion.moves(level_target(k))) || self.ramps.leaving(k));
         let source_audible = audible.contains(&true) || noise_audible;
         let filter_on = filter.on && source_audible;
         let filter_fm_on = filter_on && (filter.fm != 0.0 || self.amounts.fm_sounding());
@@ -162,15 +163,13 @@ impl Core {
             sync_pole: (-2.0 * PI * SYNC_DC_HZ / self.sample_rate).exp(),
             modulator,
             carrier,
-            levels,
             shapes,
-            stepped: std::array::from_fn(|k| Stepped::of(&shapes[k], &levels[k])),
+            sound: std::array::from_fn(|k| Sound { level: oscs[k].level, mod_level: mod_level[k], levels: levels[k], comp: comp[k], stepped: Stepped::of(&shapes[k], &levels[k]) }),
+            swaying: std::array::from_fn(|k| self.ramps.moving(k)),
             edge,
             edged,
             rings,
             bent,
-            comp,
-            level: oscs.map(|osc| osc.level),
             pure,
             sign: oscs.map(|osc| if osc.invert { -1.0 } else { 1.0 }),
             pulse_width: std::array::from_fn(|k| if pure[k] { oscs[k].pulse_width.clamp(0.05, 0.95) } else { 0.5 }),
@@ -178,7 +177,6 @@ impl Core {
             source_audible,
             filter_over,
             filter_guard: nyquist_guard * filter_over as f64,
-            mod_level,
             mod_tune,
             mod_tuned: mod_tune.iter().any(|tune| *tune != 0.0),
             mod_quantize: (modulation.quantize != Quantize::Off && mod_tune.iter().any(|tune| *tune != 0.0)).then_some(modulation.quantize),

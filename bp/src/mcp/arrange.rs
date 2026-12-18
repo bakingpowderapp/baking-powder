@@ -511,13 +511,16 @@ pub(super) fn regrouped(given: &Json, document: &Json, steps: &[String]) -> Resu
 }
 
 pub(super) fn rack_of<'a>(project: &Project, steps: &'a [String]) -> Option<(Host, &'a [String])> {
-    let (host, owner) = match steps {
-        [tracks, track, rack, _] if tracks == "tracks" && rack == "rack" => (Host::Track(track.parse().ok()?), &steps[..2]),
-        [returns, send, rack, _] if returns == "returns" && rack == "rack" => (Host::Send(send.parse().ok().filter(|send| *send < SEND_COUNT)?), &steps[..2]),
-        [master, rack, _] if master == "master" && rack == "rack" => (Host::Master, &steps[..1]),
-        _ => return None,
-    };
-    host.track().is_none_or(|track| track < project.tracks.len()).then_some((host, owner))
+    rack_at(steps.split_last()?.1).filter(|(host, _)| project.hosts_here(*host))
+}
+
+fn rack_at(steps: &[String]) -> Option<(Host, &[String])> {
+    match steps {
+        [tracks, track, rack] if tracks == "tracks" && rack == "rack" => Some((Host::Track(track.parse().ok()?), &steps[..2])),
+        [returns, send, rack] if returns == "returns" && rack == "rack" => Some((Host::Send(send.parse().ok().filter(|send| *send < SEND_COUNT)?), &steps[..2])),
+        [master, rack] if master == "master" && rack == "rack" => Some((Host::Master, &steps[..1])),
+        _ => None,
+    }
 }
 
 pub(super) fn owned(project: &Project, owner: &[String], did: String, said: Option<Json>) -> Result<Vec<Edit>, String> {
@@ -578,9 +581,13 @@ pub(super) fn relocated(given: &Json, document: &Json, steps: &[String]) -> Resu
     if let ([.., rack, _], Json::String(band)) = (steps, given)
         && rack == "rack"
     {
-        return moved_row(document, steps, To::Band(path::steps(band)));
+        let target = path::steps(band);
+        if rack_at(&target).is_some() {
+            return handed_row(document, steps, &target);
+        }
+        return moved_row(document, steps, To::Band(target));
     }
-    let to = given.as_f64().filter(|to| *to >= 0.0 && to.fract() == 0.0).map(|to| to as usize).ok_or("move is the index to move to, a whole number from 0, or at a rack row a band of its rack, like tracks/0/rack/1/bands/0")?;
+    let to = given.as_f64().filter(|to| *to >= 0.0 && to.fract() == 0.0).map(|to| to as usize).ok_or("move is the index to move to, a whole number from 0, or at a rack row a band of its rack, like tracks/0/rack/1/bands/0, or another rack, like tracks/1/rack")?;
     match steps {
         [tracks, index] if tracks == "tracks" => moved_track(document, index, to),
         [.., rack, _] if rack == "rack" => moved_row(document, steps, To::Row(to)),
@@ -677,7 +684,7 @@ fn moved_row(document: &Json, steps: &[String], to: To) -> Result<Vec<Edit>, Str
         To::Band(band_steps) => {
             let target = path::joined(&band_steps);
             let Some((row_at, band)) = bands::band_path(&band_steps).filter(|(row_at, _)| row_at[..row_at.len() - 1] == *list_steps) else {
-                return Err(format!("move takes a band of the same rack, like {list}/1/bands/0; {target} is not one"));
+                return Err(format!("move takes a band of the same rack, like {list}/1/bands/0, or another rack, like tracks/1/rack; {target} is neither"));
             };
             let head = row_at.last().and_then(|row| row.parse::<usize>().ok()).and_then(|written| numbered.at(written)).ok_or_else(|| format!("No row at {}: the rack has {}", path::joined(row_at), counted(entries.len(), "row")))?;
             bands::banding(&rack, head, band, &path::joined(row_at))?;
@@ -713,6 +720,55 @@ fn moved_row(document: &Json, steps: &[String], to: To) -> Result<Vec<Edit>, Str
     let said = listed([chain, bands::moved_by(&map, &moving, " between"), renumbered], "nothing else moved");
     let shifts = numbered.shifts(&map, after.len());
     owned(&project, owner, format!("Moved {what} from {was} to {}: {said}", bands::spot(&after, &list, landed)), None).map(|edits| renumbering(edits, list_steps, shifts))
+}
+
+fn handed_row(document: &Json, steps: &[String], target_steps: &[String]) -> Result<Vec<Edit>, String> {
+    let (at, target) = (path::joined(steps), path::joined(target_steps));
+    let mut project = Project::from_json(document).ok_or("The document would not read as a project")?;
+    let (host, owner) = rack_of(&project, steps).ok_or_else(|| format!("{at} is not a rack row"))?;
+    let (to, to_owner) = rack_at(target_steps).ok_or_else(|| format!("{target} is not a rack"))?;
+    if !project.hosts_here(to) {
+        return Err(format!("No track at {}: the project has {}", path::joined(to_owner), counted(project.tracks.len(), "track")));
+    }
+    let list_steps = &steps[..steps.len() - 1];
+    let list = path::joined(list_steps);
+    let entries = path::locate(document, list_steps).and_then(Json::as_array).unwrap_or(&[]);
+    let numbered = bands::Written::of(&project, host, entries);
+    let from = steps.last().and_then(|row| row.parse::<usize>().ok()).and_then(|written| numbered.at(written)).ok_or_else(|| format!("No row at {at}: the rack has {}", counted(entries.len(), "row")))?;
+    let (rack, lanes) = (project.rack(host).clone(), project.automation(host).clone());
+    let moving: Vec<usize> = group(&rack, from).collect();
+    let (what, was) = (bands::named(&rack, from), numbered.spot(&rack, &list, from));
+    if to == host {
+        let shifts = numbered.shifts(&(0..rack.len()).map(Some).collect::<Vec<_>>(), rack.len());
+        return owned(&project, owner, format!("{} already sits in {target}: nothing moved; a whole number as move takes it to that row of its own rack", capitalized(&what)), None).map(|edits| renumbering(edits, list_steps, shifts));
+    }
+    if !rack[from].is_effect() {
+        return Err(format!("{at} is a {} row, and only an effect row moves to another rack, as dragging a row's grip onto a track does in the app", presets::kind_of(&rack[from]).unwrap_or_default()));
+    }
+    let short = (taken(project.rack(to)) + taken(&rack[group(&rack, from)])).saturating_sub(RACK_ROWS);
+    if short > 0 {
+        return Err(format!("{target} has no room for {what}: it would be {}", crowding(short)));
+    }
+    let to_entries = path::locate(document, target_steps).and_then(Json::as_array).unwrap_or(&[]);
+    let (to_numbered, to_lanes) = (bands::Written::of(&project, to, to_entries), project.automation(to).clone());
+    let (named, to_named) = (bands::Lanes::of(document, owner, &project, host), bands::Lanes::of(document, to_owner, &project, to));
+    let id = rack[from].id();
+    let handed = project.hand_row(host, from, to).ok_or_else(|| format!("{target} takes no {} row", presets::kind_of(&rack[from]).unwrap_or_default()))?;
+    let after = project.rack(to).clone();
+    let start = handed.landed.start;
+    let chain = (moving.len() > 1).then(|| format!("its chain with it, now {target}/{} to {target}/{}", start + 1, start + moving.len() - 1));
+    let bus = (0..handed.left.len()).find(|row| handed.left[*row].is_none() && !moving.contains(row)).map(|bus| format!("the bus row at {list}/{}, left last with no row below it to split off, removed", numbered.row(bus)));
+    let carried = lanes_said(handed.lanes.curves.len(), handed.lanes.lfos.len()).map(|lanes| if handed.carried { format!("{lanes} on it moved with it") } else { format!("{lanes} on it dropped, as automationLock is on") });
+    let [_, renumbered] = bands::lanes_moved(&lanes, &handed.left);
+    let unwired = tally(handed.unwired, "sourceTrack", &format!(" cleared, as {} would take its own signal or loop back", path::joined(to_owner)));
+    let said = listed([chain, Some(format!("its id {} kept", id.as_str())), bands::moved_by(&handed.left, &moving, &format!(" of {list}")), bus, bands::moved_by(&handed.joined, &[], &format!(" of {target}")), carried, renumbered, unwired], "nothing else moved");
+    let landing = if handed.landed.end < after.len() { "above its bus row" } else { "last in that rack" };
+    let did = format!("Moved {what} from {was} to {target}/{start}, {landing}: {said}");
+    let shifts = numbered.shifts(&handed.left, project.rack(host).len());
+    let left = owned(&project, owner, did.clone(), None).map(|edits| named.handed(renumbering(edits, list_steps, shifts), &lanes, &[], &handed.left))?;
+    let to_shifts = to_numbered.shifts(&handed.joined, after.len());
+    let joined = owned(&project, to_owner, did, None).map(|edits| to_named.handed(renumbering(edits, target_steps, to_shifts), &to_lanes, &[], &handed.joined))?;
+    Ok(left.into_iter().chain(joined).collect())
 }
 
 fn capitalized(said: &str) -> String {

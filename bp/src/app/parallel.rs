@@ -308,7 +308,7 @@ impl App {
         let bound = match (target, landing) {
             (Some(_), _) => Bound::Column,
             (None, Some(_)) => Bound::Send,
-            (None, None) => Bound::Here,
+            (None, None) => held.and_then(|(row, _)| self.boarded(row, x, y)).unwrap_or(Bound::Here),
         };
         let offer = self.column_offer(source);
         let (rack, rows) = self.column_parts(source);
@@ -318,6 +318,18 @@ impl App {
             changed |= self.column_parts(column).0.expect(guest);
         }
         changed | self.set_hover(landing.map_or(source.hover(), |slot| Hover::Button(Button::Send(slot))))
+    }
+
+    fn boarded(&self, row: usize, x: i32, y: i32) -> Option<Bound> {
+        if self.browser_big() || !self.track_viewport().contains(x, y) {
+            return None;
+        }
+        let host = self.host();
+        Some(self.track_under(x, y).filter(|&track| self.project.hands(host, row, Host::Track(track))).map_or(Bound::Away, Bound::Track))
+    }
+
+    pub(super) fn boarding(&self) -> Option<usize> {
+        Column::all().find_map(|column| self.column_rack(column).boarding())
     }
 
     pub(super) fn columns_up(&mut self, x: i32, y: i32) -> (bool, bool) {

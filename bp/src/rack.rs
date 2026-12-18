@@ -4,7 +4,7 @@ use sdk::face::{self, CELL, FRAME, PITCH};
 use fx::Kind;
 use crate::grid;
 use sdk::keyboard::Key;
-use crate::project::{BUSES, Cores, RACK_ROWS, Row, band_rows, group, idle_rows, level, set_level, shown as window, split, taken, top_of, tops};
+use crate::project::{BUSES, Cores, RACK_ROWS, Row, RowKind, band_rows, group, idle_rows, level, set_level, shown as window, split, taken, top_of, tops};
 
 pub const H: i32 = face::H;
 pub const SHOWN: usize = face::ROWS as usize;
@@ -63,8 +63,9 @@ impl Offer {
     fn lists(self, pick: Pick) -> bool {
         match pick {
             Pick::Paste => self.paste,
-            Pick::Midi | Pick::Core => self.cores != Cores::Refused && !self.chained,
-            Pick::Effect(kind) => !self.chained || kind != Kind::Parallel,
+            Pick::Midi | Pick::Core => self.cores.holds(RowKind::Notes, self.chained),
+            Pick::Effect(Kind::Parallel) => self.cores.holds(RowKind::Parallel, self.chained),
+            Pick::Effect(_) => self.cores.holds(RowKind::Effect, self.chained),
         }
     }
 
@@ -109,6 +110,8 @@ pub enum Bound {
     Here,
     Send,
     Column,
+    Track(usize),
+    Away,
 }
 
 #[derive(Clone, Copy)]
@@ -148,6 +151,7 @@ pub enum Action {
     Remove(usize),
     RemovePicked,
     Land(usize),
+    Hand(usize, usize),
     Solo(usize),
     Times(usize),
 }
@@ -475,6 +479,13 @@ impl Rack {
         self.grip.filter(|grip| grip.armed && grip.bound == Bound::Send).map(|grip| grip.row)
     }
 
+    pub fn boarding(&self) -> Option<usize> {
+        match self.lifting().filter(|grip| grip.armed)?.bound {
+            Bound::Track(track) => Some(track),
+            Bound::Here | Bound::Send | Bound::Column | Bound::Away => None,
+        }
+    }
+
     pub fn expect(&mut self, guest: Option<(usize, i32)>) -> bool {
         let changed = guest != self.guest;
         self.guest = guest;
@@ -759,8 +770,11 @@ impl Rack {
             if grip.pinned {
                 return (true, None);
             }
-            if grip.bound != Bound::Here {
-                return (true, Some(Action::Land(grip.row)));
+            match grip.bound {
+                Bound::Track(track) => return (true, Some(Action::Hand(grip.row, track))),
+                Bound::Away => return (true, None),
+                Bound::Send | Bound::Column => return (true, Some(Action::Land(grip.row))),
+                Bound::Here => {}
             }
             if grip.removable && self.discards(x, y) {
                 return (true, Some(if self.grouped(grip.row) { Action::RemovePicked } else { Action::Remove(grip.row) }));
@@ -808,11 +822,12 @@ impl Rack {
         let idle = idle_rows(rows);
         let lifted = self.lifting().filter(|grip| grip.armed);
         let bound = lifted.map_or(Bound::Here, |grip| grip.bound);
-        let landing = bound != Bound::Here;
-        let discarding = !landing && lifted.is_some_and(|grip| grip.removable && self.discards(grip.at.0, grip.at.1));
+        let away = bound == Bound::Away;
+        let landing = !matches!(bound, Bound::Here | Bound::Away);
+        let discarding = bound == Bound::Here && lifted.is_some_and(|grip| grip.removable && self.discards(grip.at.0, grip.at.1));
         let leaving = landing || discarding;
         let mut order: Vec<usize> = self.listed.clone();
-        if let Some(grip) = lifted {
+        if let Some(grip) = lifted.filter(|_| !away) {
             if discarding && self.grouped(grip.row) {
                 order.retain(|&row| !(self.grouped(row) && removable(rows, row, offer, self.cores)));
             } else {
@@ -872,7 +887,7 @@ impl Rack {
             }
         }
         let floating = match lifted {
-            Some(grip) if !leaving => Some((grip.row, grip.at.1 - grip.grab)),
+            Some(grip) if !leaving && !away => Some((grip.row, grip.at.1 - grip.grab)),
             Some(grip) if bound != Bound::Column => {
                 list.frame(self.row_rect(grip.at.1 - grip.grab), FRAME, Tone::Ink25);
                 None

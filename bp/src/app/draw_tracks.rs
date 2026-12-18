@@ -152,7 +152,16 @@ impl App {
         if let Some(drag) = drag {
             self.draw_drop_line(drag);
         }
+        if let Some(track) = self.boarding() {
+            self.draw_boarding(track, viewport);
+        }
         self.list.clip(None);
+    }
+
+    fn draw_boarding(&mut self, track: usize, viewport: Rect) {
+        let tile = self.track_tile(self.track_slot(track));
+        self.list.clip(Some(Rect::new(0, viewport.y, self.width, viewport.h)));
+        self.list.frame(Rect::new(-BORDER / 2, tile.y - BORDER / 2, self.width + BORDER, tile.h + BORDER), 2 * BORDER, Tone::Ink100);
     }
 
     fn group_spans(&self, tiles: &[(Strip, Rect)], carried: &[(usize, Rect)]) -> Vec<(i32, i32)> {

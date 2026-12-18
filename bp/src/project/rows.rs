@@ -186,6 +186,15 @@ impl Row {
         self.is_core() || self.is_effect()
     }
 
+    pub fn row_kind(&self) -> Option<RowKind> {
+        match self {
+            Row::Midi(_) | Row::Core(_) => Some(RowKind::Notes),
+            Row::Effect(_) if self.parallel().is_some() => Some(RowKind::Parallel),
+            Row::Effect(_) => Some(RowKind::Effect),
+            Row::Bus(_) => None,
+        }
+    }
+
     pub fn same_kind(&self, other: &Row) -> bool {
         match (self, other) {
             (Row::Midi(_), Row::Midi(_)) | (Row::Core(_), Row::Core(_)) | (Row::Bus(_), Row::Bus(_)) => true,
@@ -402,6 +411,23 @@ impl Host {
 pub enum Cores {
     Required,
     Refused,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum RowKind {
+    Notes,
+    Effect,
+    Parallel,
+}
+
+impl Cores {
+    pub fn holds(self, kind: RowKind, chained: bool) -> bool {
+        match kind {
+            RowKind::Notes => self != Cores::Refused && !chained,
+            RowKind::Effect => true,
+            RowKind::Parallel => !chained,
+        }
+    }
 }
 
 #[derive(Clone, PartialEq, Debug)]

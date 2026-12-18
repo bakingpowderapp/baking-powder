@@ -1,9 +1,19 @@
-use super::{Aim, Host, Project, Row};
+use super::{Aim, Automation, Host, Project, Row, room, taken};
 use fx::Slot;
 use fx::params::Parallel;
 use std::ops::Range;
 
 pub const CHAINS: usize = fx::params::SPLIT_BANDS;
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct Handed {
+    pub left: Vec<Option<usize>>,
+    pub joined: Vec<Option<usize>>,
+    pub landed: Range<usize>,
+    pub lanes: Automation,
+    pub carried: bool,
+    pub unwired: usize,
+}
 
 impl Row {
     pub fn parallel(&self) -> Option<&Parallel> {
@@ -307,6 +317,46 @@ impl Project {
         *self.rack_mut(host) = kept;
         self.automation_mut(host).move_rows(|row| moved.get(row).copied().flatten());
         moved
+    }
+
+    pub fn hands(&self, from: Host, row: usize, to: Host) -> bool {
+        if from == to || !self.hosts_here(from) || !self.hosts_here(to) {
+            return false;
+        }
+        let rack = self.rack(from);
+        let Some(entry) = rack.get(row).filter(|entry| entry.is_effect()) else {
+            return false;
+        };
+        entry.row_kind().is_some_and(|kind| self.cores(to).holds(kind, false)) && taken(&rack[group(rack, row)]) <= room(self.rack(to))
+    }
+
+    pub fn hand_row(&mut self, from: Host, row: usize, to: Host) -> Option<Handed> {
+        if !self.hands(from, row, to) {
+            return None;
+        }
+        let held = group(self.rack(from), row);
+        let rows = self.rack(from)[held.clone()].to_vec();
+        let aimed = |aim: &Aim| aim.row().is_some_and(|at| held.contains(&at));
+        let source = self.automation(from);
+        let mut lanes = Automation { curves: source.curves.iter().filter(|curve| aimed(&curve.aim)).cloned().collect(), lfos: source.lfos.iter().filter(|lfo| aimed(&lfo.aim)).cloned().collect() };
+        let mut left = self.remove_row(from, row);
+        self.tidy_rack(from);
+        let kept = self.rack(from).len();
+        left.iter_mut().filter(|at| at.is_some_and(|at| at >= kept)).for_each(|at| *at = None);
+        let wired: Vec<Row> = rows.iter().map(|entry| self.signalled_on(to, *entry)).collect();
+        let unwired = rows.iter().zip(&wired).filter(|(was, now)| was != now).count();
+        let target = self.rack(to);
+        let at = target.len() - usize::from(target.last().is_some_and(Row::is_bus));
+        let (joined, landed) = self.insert_rows(to, at, wired);
+        lanes.move_rows(|at| Some(at - held.start + landed.start));
+        let carried = !self.lock;
+        if carried {
+            let owner = self.automation_mut(to);
+            owner.curves.extend(lanes.curves.iter().cloned());
+            owner.lfos.extend(lanes.lfos.iter().cloned());
+            owner.settle();
+        }
+        Some(Handed { left, joined, landed, lanes, carried, unwired })
     }
 
     pub fn replace_group(&mut self, host: Host, index: usize, mut new: Vec<Row>) -> Vec<Option<usize>> {

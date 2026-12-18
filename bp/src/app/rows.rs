@@ -141,6 +141,14 @@ impl App {
                     self.carry_lanes(landed, at + offset, copied);
                 }
             }
+            Action::Hand(row, track) => {
+                let (head, held) = (self.open_head(), self.held_strip());
+                let Some(handed) = self.project.hand_row(host, row, Host::Track(track)) else {
+                    return;
+                };
+                self.rows_removed(host, &handed.left, held);
+                self.keep_panel(head, &handed.left);
+            }
             Action::Mix(row) => {
                 let Some(mixed) = rack[row].mix_aim(row) else {
                     return;

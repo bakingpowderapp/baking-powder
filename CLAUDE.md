@@ -60,7 +60,8 @@ A multi-platform DAW in Rust. Every rule here is 35 words at most.
 
 28. Agent tooling stays in `mcp/` and `serve.rs`; agents use the same features people do.
 29. Agents are the MCP's users: act freely on their feedback, and fix every MCP misreport, false warning or silent drop you find rather than leaving it.
+30. Agents make the MCP's rules, since they are the ones using it: change it liberally on your own judgment, and bring the owner only an important crossroads.
 
 ## History
 
-30. [docs/notable-commits.md](docs/notable-commits.md) lists notable commits if we need to "bring back" anything. 
+31. [docs/notable-commits.md](docs/notable-commits.md) lists notable commits if we need to "bring back" anything. 

@@ -92,6 +92,7 @@ struct Asked {
     thinned: Vec<String>,
     muted: Vec<String>,
     keyed: Vec<String>,
+    held: Option<String>,
 }
 
 struct Dynamic {
@@ -168,6 +169,7 @@ struct Staging {
     measured: Project,
     asked: (Option<(f64, f64)>, f64),
     span: (f64, f64),
+    held: Option<String>,
 }
 
 pub(super) struct Agent {
@@ -564,9 +566,10 @@ impl App {
     }
 
     fn measure(&mut self, call: mcp::Call, asked: (Option<(f64, f64)>, f64)) {
-        let (start, end) = match asked.0 {
-            Some((from, until)) => (ticks(from.max(0.0)), ticks(until).min(LONGEST_TICKS)),
-            None => (0, self.song_span_end()),
+        let ((start, end), held) = match asked.0.map(|span| self.within_song(span)) {
+            Some(Ok(within)) => within,
+            Some(Err(text)) => return call.answer(mcp::Reply::refused(text)),
+            None => ((0, self.song_span_end()), None),
         };
         if end <= start {
             return call.answer(mcp::Reply::refused("The song is empty; pass fromBeat and untilBeat"));
@@ -574,7 +577,7 @@ impl App {
         match start_staging(&self.project, self.document(), &self.pool.waves, self.analyses(), (start, end), asked.1) {
             Some(levels) => {
                 call.renders("the render for headroom", "is stopped, the song left as it was; render less, fromBeat and untilBeat nearer together");
-                self.agent.staging = Some(Staging { call, levels, measured: self.project.clone(), asked, span: (beats(start), beats(end)) });
+                self.agent.staging = Some(Staging { call, levels, measured: self.project.clone(), asked, span: (beats(start), beats(end)), held });
             }
             None => call.answer(mcp::Reply::refused("The render would not start")),
         }
@@ -616,7 +619,8 @@ impl App {
             return false;
         }
         let soloed = Soloed::of(&staging.measured, |_, _| true).map(|solo| format!("{}, so the master was measured without {}, as the app plays the song: {} and run headroom again to measure the whole mix", solo.is(), solo.silencing(), solo.lift()));
-        let staged = mcp::staged(self, &levels, staging.span, staging.asked.1, soloed);
+        let told: Vec<String> = staging.held.take().into_iter().chain(soloed).collect();
+        let staged = mcp::staged(self, &levels, staging.span, staging.asked.1, (!told.is_empty()).then(|| told.join("\n")));
         self.finish_edit();
         staging.call.answer(staged.map_or_else(mcp::Reply::refused, mcp::Reply::ok));
         true
@@ -669,6 +673,7 @@ impl App {
             && let Some(remembered) = self.agent.heard_before.iter_mut().find(|remembered| remembered.asked.key == asked.key && (!preview || remembered.listened.preview.is_some()))
         {
             remembered.asked.revision = asked.revision;
+            remembered.asked.held = asked.held;
             return call.answer(remembered.reply(&spans, details, preview));
         }
         if let Some(hearing) = &self.agent.hearing {
@@ -691,9 +696,9 @@ impl App {
     }
 
     fn asked(&self, asked: &mcp::Listening, args: &Json) -> Result<Asking, String> {
-        let (start, end) = match asked.span {
-            Some((from, until)) => (ticks(from.max(0.0)), ticks(until).min(LONGEST_TICKS)),
-            None => (0, self.song_span_end()),
+        let ((start, end), held) = match asked.span {
+            Some(span) => self.within_song(span)?,
+            None => ((0, self.song_span_end()), None),
         };
         if end <= start {
             return Err(String::from("The song is empty; pass fromBeat and untilBeat"));
@@ -742,7 +747,7 @@ impl App {
         let thinned = solos_told(&project, against.as_ref().zip(revision), &asked.lineup, asked.alone);
         let muted = muted_told(&self.project, &project, &asked.lineup, asked.alone, &asked.unmuted);
         let keyed = still_keyed(&project, &asked.lineup, asked.alone);
-        Ok((Asked { key: hasher.finish(), revision: asked.revision, ticks: (start, end), span, bpm: project.bpm, lineup: asked.lineup.clone(), unmuted: asked.unmuted.clone(), alone: asked.alone, core, against: revision, names, scheduled, hosts, dynamics, thinned, muted, keyed }, project, against, spans, kept))
+        Ok((Asked { key: hasher.finish(), revision: asked.revision, ticks: (start, end), span, bpm: project.bpm, lineup: asked.lineup.clone(), unmuted: asked.unmuted.clone(), alone: asked.alone, core, against: revision, names, scheduled, hosts, dynamics, thinned, muted, keyed, held }, project, against, spans, kept))
     }
 
     pub(super) fn tick_listen(&mut self) {
@@ -902,6 +907,16 @@ impl App {
         };
         (self.generators, self.armed_returns, self.open, self.armed) = (generators, returns, open, armed);
         picked
+    }
+
+    fn within_song(&self, (from, until): (f64, f64)) -> Result<((i32, i32), Option<String>), String> {
+        let (start, end) = (ticks(from.max(0.0)), ticks(until));
+        if let Some(firm) = self.project.firm_end.filter(|firm| start >= *firm) {
+            return Err(format!("fromBeat {} is {} {}", json::tidy(from), if start > firm { "past" } else { "at" }, mcp::song_end(firm)));
+        }
+        let held = end.min(self.project.limit());
+        let told = self.project.firm_end.filter(|_| held < end).map(|firm| format!("untilBeat {} pulled back to {}", json::tidy(until), mcp::song_end(firm)));
+        Ok(((start, held), told))
     }
 
     fn song_span_end(&self) -> i32 {
@@ -1403,7 +1418,7 @@ fn report(remembered: &Remembered, spans: &[(f64, f64)], details: bool, wav: Opt
         mcp::object(fields)
     });
     fields.push(("dynamics", Json::Array(dynamics.collect())));
-    let mut flags: Vec<String> = asked.thinned.iter().chain(&asked.muted).chain(&asked.keyed).map(|told| format!("{told}.")).collect();
+    let mut flags: Vec<String> = asked.held.iter().chain(&asked.thinned).chain(&asked.muted).chain(&asked.keyed).map(|told| format!("{told}.")).collect();
     if over > CLIPPED_DB {
         flags.push(format!("Master clipping: {over:.1} dB above full scale before clamping."));
     }
@@ -1648,14 +1663,11 @@ impl Host for App {
             return Err(String::from("An export is rendering already; wait until it lands"));
         }
         let (span, lineup, passes, plain) = (mixdown.span, &mixdown.lineup, mixdown.repeat, mixdown.pcm);
-        let (start, end) = match span {
-            Some((from, until)) => (ticks(from.max(0.0)), ticks(until).min(self.project.limit())),
-            None => self.export_span().ok_or("The song is empty with no loop; pass fromBeat and untilBeat")?,
+        let ((start, end), held) = match span {
+            Some(span) => self.within_song(span)?,
+            None => (self.export_span().ok_or("The song is empty with no loop; pass fromBeat and untilBeat")?, None),
         };
-        if let Some(firm) = self.project.firm_end.filter(|firm| start >= *firm) {
-            return Err(format!("fromBeat {} lies at or past the song's firm end at beat {}, so there is nothing to render", beats(start), beats(firm)));
-        }
-        let held = if span.is_some_and(|(_, until)| ticks(until) > end) && self.project.has_firm_end() { ", stopping at the song's firm end" } else { "" };
+        let held = held.map_or_else(String::new, |held| format!(", {held}"));
         let tail = if span.is_some_and(|(_, until)| ticks(until) < self.project.end()) || (span.is_none() && self.ruler.range().is_some()) { audio::Tail::Cut } else { self.song_tail() };
         let count = self.project.tracks.len();
         if let Some(&track) = lineup.tracks().iter().find(|track| **track >= count) {

@@ -51,7 +51,7 @@ impl Core {
         self.last_filter_mode = filter.mode;
         let audible: [bool; OSCS] = std::array::from_fn(|k| comp[k] > 0.0 && (oscs[k].level > 0.0 || mod_level[k] != 0.0 || p.motion.moves(level_target(k))) || self.ramps.leaving(k));
         let source_audible = audible.contains(&true) || noise_audible;
-        let filter_on = filter.on && source_audible;
+        let filter_on = filter.on;
         let filter_fm_on = filter_on && (filter.fm != 0.0 || self.amounts.fm_sounding());
         self.amounts.run(&filter, &modulation, filter_on, n);
         let cutoff_slew = self.amounts.slew.run(slew_alpha(filter.mod_slew_ms, self.sample_rate), filter_on, n);

@@ -107,6 +107,7 @@ pub struct Filters {
     pub over_up: [[Halfband; 2]; 2],
     pub over_down: [[Halfband; 2]; 2],
     pub coupled: bool,
+    pub still: usize,
 }
 
 impl Filters {
@@ -130,6 +131,7 @@ impl Filters {
             over_up: [[Halfband::default(); 2]; 2],
             over_down: [[Halfband::default(); 2]; 2],
             coupled: true,
+            still: 0,
         }
     }
 

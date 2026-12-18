@@ -26,7 +26,7 @@ pub(crate) use scatter::Scatter;
 
 use amounts::Amounts;
 use drift::{Depth, DriftPlan};
-use filters::{Dial, feedback, filter_stereo};
+use filters::{Dial, feedback, filter_stereo, ring_out};
 use heat::HeatPlan;
 use motion::{MotionBlock, Sums, Tempo};
 use ramp::Ramps;
@@ -553,6 +553,9 @@ impl Core {
         let block_start = *sample_clock;
         let vel_glide_coeff = *vel_glide_coeff;
         let v = &mut voices[vi];
+        if c.source_audible {
+            v.filters.still = 0;
+        }
         let aim = v.scatter.aim(&c.scatter);
         let mut scattering = v.scatter.away(&aim);
         let (mut stack_l, mut stack_r) = v.scatter.sides(v.stack_pan);
@@ -867,7 +870,7 @@ impl Core {
                     resonated.of(resonance, |resonance| feedback(c.filter_mode, resonance))
                 };
                 let dial = Dial { cutoff: (curves.cutoff[i] * lifted.of(octaves, f64::exp2)).clamp(Filter::MIN_CUTOFF_HZ, c.filter_guard), k, drive: curves.drive[i], back: curves.back[i] };
-                filter_stereo(v, x_l, x_r, dial, e, c, sample_rate)
+                if c.source_audible { filter_stereo(v, x_l, x_r, dial, e, c, sample_rate) } else { ring_out(v, dial, e, c, sample_rate) }
             } else if e > 0.0 && c.source_audible {
                 (x_l * e, x_r * e)
             } else {

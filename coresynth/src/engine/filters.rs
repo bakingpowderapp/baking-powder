@@ -13,6 +13,7 @@ const COMB_MIN_PERIOD: f64 = 2.0;
 const DRIVE_GAIN: f64 = 4.0;
 const SHAPED_HALF_TURN: f64 = 1.13;
 const FULL_VOICE: f64 = 1.0 / VOICE_TRIM;
+const RUNG: f64 = 1e-12;
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Dial {
@@ -93,6 +94,19 @@ pub(super) fn filter_stereo(v: &mut Voice, x_l: f64, x_r: f64, dial: Dial, amp: 
     let law = Law { mode: c.filter_mode, slope: c.filter_slope, shape: c.filter_shape, comb_read: c.filter_comb_read, over: c.filter_over };
     let f = &mut v.filters;
     if f.coupled { stereo(filtered(f, [x_l], dial, amp, law, c.filter_guard, sample_rate)) } else { stereo(filtered(f, [x_l, x_r], dial, amp, law, c.filter_guard, sample_rate)) }
+}
+
+pub(super) fn ring_out(v: &mut Voice, dial: Dial, amp: f64, c: &Block, sample_rate: f64) -> (f64, f64) {
+    let span = Filters::comb_len(sample_rate);
+    if v.filters.still >= span {
+        return (0.0, 0.0);
+    }
+    let (l, r) = filter_stereo(v, 0.0, 0.0, dial, 1.0, c, sample_rate);
+    v.filters.still = if l.abs().max(r.abs()) < RUNG { v.filters.still + 1 } else { 0 };
+    if v.filters.still >= span {
+        v.filters.reset();
+    }
+    (l * amp, r * amp)
 }
 
 fn oversampled(up: &mut [Halfband; 2], down: &mut [Halfband; 2], over: usize, x: f32, mut step: impl FnMut(f32) -> f32) -> f32 {

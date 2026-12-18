@@ -236,7 +236,7 @@ fn filled(document: &mut Json, list: &[String], at: usize, removing: bool, manua
     }
     let defaults = list_defaults(entry).unwrap_or_default();
     if removing {
-        let instead = defaults.get(at).map_or_else(String::new, |item| format!("; write {} there to reset it", item.write()));
+        let instead = defaults.get(at).map_or_else(String::new, |item| format!("; write {} there to reset it", item.write_at(0)));
         return Err(format!("{held}, so null at {here}/{at} takes none away{instead}"));
     }
     if let Some(Json::Array(items)) = locate_mut(document, list) {

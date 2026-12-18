@@ -409,7 +409,7 @@ impl Slot {
         if kind == Kind::Parallel {
             fields.manual("times", bounded(1.0, 1.0..=1.0, true), "fixed at 1: a parallel row plays once, with its bands' rows inside it");
         } else {
-            fields.manual("times", bounded(1.0, 1.0..=MAX_TIMES as f64, true), "the row sounds as this many copies of itself one after the other, each with the same settings, lanes and signal and its own state; its latency is multiplied, and every copy counts toward the rack's rows");
+            fields.manual("times", bounded(1.0, 1.0..=MAX_TIMES as f64, true), "the row sounds as this many copies of itself one after the other, each with the same settings, lanes and signal and its own state; its latency is multiplied, and every copy counts toward the rack's rows; takes no lane");
         }
         kind.manual(fields);
     }

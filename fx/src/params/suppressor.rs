@@ -30,7 +30,7 @@ fn band_description(key: &str) -> String {
 }
 
 params!(Suppressor {
-    custom band_count: usize = 1, "bandCount", format!("whole number 1 to {SUPPRESSOR_BANDS}, default 1: bands in use, from the lowest"), |p, d, f| f.number("bandCount", p.band_count as f64, d.band_count as f64), |json, d| number(json, "bandCount", d.band_count as f64).clamp(1.0, SUPPRESSOR_BANDS as f64) as usize;
+    custom band_count: usize = 1, "bandCount", format!("whole number 1 to {SUPPRESSOR_BANDS}, default 1: bands in use, from the lowest; takes no lane"), |p, d, f| f.number("bandCount", p.band_count as f64, d.band_count as f64), |json, d| number(json, "bandCount", d.band_count as f64).clamp(1.0, SUPPRESSOR_BANDS as f64) as usize;
     custom crossovers_hz: [f64; SUPPRESSOR_BANDS - 1] = [120.0, 800.0, 5000.0], "crossoversHz", "3 numbers in Hz, 30 to 20000, each at least 1.2 times the one below; default 120, 800, 5000", |p, d, f| if p.crossovers_hz != d.crossovers_hz { f.push("crossoversHz", Json::Array(p.crossovers_hz.iter().map(|hz| Json::Number(*hz)).collect())) }, |json, d| crossovers(json, d.crossovers_hz, Suppressor::MIN_CROSSOVER_HZ, Suppressor::MAX_CROSSOVER_HZ);
     choice slope: FreakSlope = FreakSlope::Linkwitz, "crossoverSlope";
     custom bands: [SuppressorBand; SUPPRESSOR_BANDS] = [SuppressorBand::DEFAULT; SUPPRESSOR_BANDS], "bands", bands_manual(), |p, d, f| if p.bands != d.bands { f.push("bands", Json::Array(p.bands.iter().map(|band| nested(|fields| band.fields(&SuppressorBand::DEFAULT, fields))).collect())) }, |json, d| {

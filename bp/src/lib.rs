@@ -16,7 +16,6 @@ pub mod grid;
 pub use sdk::hash;
 pub(crate) mod history;
 pub use sdk::id;
-pub mod inflate;
 pub use sdk::json;
 pub use sdk::keyboard;
 pub mod lanes;

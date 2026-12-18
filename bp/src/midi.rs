@@ -1,5 +1,4 @@
 use crate::arp::Articulation;
-use crate::inflate;
 use crate::project::{BEATS_PER_BAR, Clip, Note};
 
 pub const HEADER: &[u8] = b"MThd";
@@ -33,22 +32,6 @@ const OFF_VELOCITY: u8 = 64;
 const MICROSECONDS_PER_MINUTE: f64 = 60_000_000.0;
 const QUANTITY_BYTES: usize = 4;
 const TAG_BYTES: usize = 4;
-const CLIP: &str = "MidiClip";
-const CLIP_END: &str = "/MidiClip";
-const CLIP_START: &str = "CurrentStart";
-const CLIP_UNTIL: &str = "CurrentEnd";
-const CLIP_NAME: &str = "Name";
-const KEY_TRACK: &str = "KeyTrack";
-const KEY_TRACK_END: &str = "/KeyTrack";
-const KEY: &str = "MidiKey";
-const EVENT: &str = "MidiNoteEvent";
-const VALUE: &str = "Value";
-const TIME: &str = "Time";
-const DURATION: &str = "Duration";
-const VELOCITY: &str = "Velocity";
-const ENABLED: &str = "IsEnabled";
-const OFF: &str = "false";
-const ENTITIES: [(&str, &str); 5] = [("&lt;", "<"), ("&gt;", ">"), ("&quot;", "\""), ("&apos;", "'"), ("&amp;", "&")];
 
 pub struct Part {
     pub name: String,
@@ -229,106 +212,7 @@ fn events(mut reader: Reader<'_>, voices: &mut Voices, name: &mut String, ticks:
     Some(())
 }
 
-struct Tags<'a> {
-    text: &'a str,
-}
-
-impl<'a> Iterator for Tags<'a> {
-    type Item = &'a str;
-
-    fn next(&mut self) -> Option<&'a str> {
-        let open = self.text.find('<')?;
-        let inside = &self.text[open + 1..];
-        let close = inside.find('>')?;
-        self.text = &inside[close + 1..];
-        Some(&inside[..close])
-    }
-}
-
-fn attribute<'a>(attributes: &'a str, key: &str) -> Option<&'a str> {
-    attributes.match_indices(key).find_map(|(at, _)| {
-        let starts = at == 0 || attributes[..at].ends_with(' ');
-        let value = starts.then(|| attributes[at + key.len()..].strip_prefix("=\""))??;
-        value.find('"').map(|end| &value[..end])
-    })
-}
-
-fn unescaped(text: &str) -> String {
-    ENTITIES.iter().fold(String::from(text), |text, (entity, plain)| text.replace(entity, plain))
-}
-
-struct Scan {
-    name: Option<String>,
-    start: f32,
-    end: f32,
-    key: Option<u8>,
-    events: Vec<(f32, f32, u8)>,
-    notes: Vec<Note>,
-}
-
-impl Scan {
-    fn new() -> Scan {
-        Scan { name: None, start: 0.0, end: f32::INFINITY, key: None, events: Vec::new(), notes: Vec::new() }
-    }
-
-    fn flush(&mut self) {
-        if let Some(pitch) = self.key.take() {
-            self.notes.extend(self.events.drain(..).map(|(start, length, velocity)| Note { pitch, start, length, velocity, articulation: Articulation::PLAIN }));
-        }
-        self.events.clear();
-    }
-
-    fn part(mut self) -> Part {
-        self.flush();
-        let (start, end) = (self.start, self.end);
-        let notes = self.notes.into_iter().filter(|note| note.start >= start && note.start < end).map(|note| Note { start: note.start - start, length: note.length.min(end - note.start), ..note }).collect();
-        let length = if end.is_finite() { end - start } else { 0.0 };
-        Part { name: self.name.unwrap_or_default(), drums: false, notes: settle(notes), length }
-    }
-}
-
-fn clips(xml: &str) -> Option<Vec<Part>> {
-    let mut parts = Vec::new();
-    let mut scan: Option<Scan> = None;
-    let mut seen = false;
-    let tags = Tags { text: xml };
-    for tag in tags {
-        let (name, attributes) = tag.split_once(' ').unwrap_or((tag, ""));
-        if name == CLIP_END {
-            if let Some(part) = scan.take().map(Scan::part).filter(|part| !part.notes.is_empty()) {
-                parts.push(part);
-            }
-            continue;
-        }
-        let Some(clip) = scan.as_mut() else {
-            if name == CLIP {
-                scan = Some(Scan::new());
-                seen = true;
-            }
-            continue;
-        };
-        let number = |key: &str| attribute(attributes, key).and_then(|text| text.parse::<f32>().ok()).filter(|value| value.is_finite());
-        match name {
-            CLIP_START => clip.start = number(VALUE).unwrap_or(clip.start),
-            CLIP_UNTIL => clip.end = number(VALUE).unwrap_or(clip.end),
-            CLIP_NAME if clip.name.is_none() => clip.name = attribute(attributes, VALUE).map(unescaped),
-            KEY => clip.key = number(VALUE).map(|key| key.clamp(0.0, 127.0) as u8),
-            KEY_TRACK | KEY_TRACK_END => clip.flush(),
-            EVENT if attribute(attributes, ENABLED) != Some(OFF) => {
-                if let (Some(time), Some(duration), Some(velocity)) = (number(TIME), number(DURATION), number(VELOCITY)) {
-                    clip.events.push((time, duration, velocity.round().clamp(1.0, 127.0) as u8));
-                }
-            }
-            _ => {}
-        }
-    }
-    seen.then_some(parts)
-}
-
 pub fn parse(bytes: &[u8], bpm: f64) -> Option<Vec<Part>> {
-    if let Some(unpacked) = inflate::gunzip(bytes) {
-        return clips(&String::from_utf8_lossy(&unpacked));
-    }
     let mut reader = Reader { bytes };
     let (tag, header, _) = reader.chunk()?;
     if tag != HEADER {

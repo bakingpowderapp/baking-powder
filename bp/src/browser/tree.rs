@@ -6,7 +6,6 @@ const JSON: &str = ".json";
 const WAV: &str = ".wav";
 const MID: &str = ".mid";
 const MIDI: &str = ".midi";
-const ALC: &str = ".alc";
 const UNREADABLE: &str = "?";
 pub(super) const HEARTS: &str = "Hearts.json";
 
@@ -83,7 +82,7 @@ pub fn kind(path: &str, folder: bool) -> Option<Kind> {
         Some(Kind::Document)
     } else if lower.ends_with(WAV) {
         Some(Kind::Wave)
-    } else if lower.ends_with(MID) || lower.ends_with(MIDI) || lower.ends_with(ALC) {
+    } else if lower.ends_with(MID) || lower.ends_with(MIDI) {
         Some(Kind::Midi)
     } else {
         None
@@ -158,8 +157,7 @@ impl Node {
             Item::Json(Parsed(body)) => Node { path, name: stem(&name, JSON), body },
             Item::Wave(bytes) => Node { path, name: stem(&name, WAV), body: Body::Wave(bytes) },
             Item::Midi(bytes) => {
-                let lower = name.to_ascii_lowercase();
-                let extension = [MIDI, ALC].into_iter().find(|extension| lower.ends_with(extension)).unwrap_or(MID);
+                let extension = if name.to_ascii_lowercase().ends_with(MIDI) { MIDI } else { MID };
                 Node { path, name: stem(&name, extension), body: Body::Midi { extension, bytes } }
             }
             Item::Folder => {

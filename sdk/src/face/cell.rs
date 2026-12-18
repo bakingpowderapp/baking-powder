@@ -109,6 +109,7 @@ pub struct Cell<P: 'static> {
     pub scaled: Option<fn(&P) -> Scale>,
     pub format: Format,
     pub options: &'static [&'static str],
+    pub printed: &'static [&'static str],
     pub inert: fn(&P) -> bool,
     pub refuses: fn(&P) -> bool,
     pub icon: Option<Icon>,
@@ -164,15 +165,15 @@ pub fn always<P>(_: &P) -> bool {
 }
 
 pub const fn value<P>(kind: Kind, row: i32, column: i32, label: &'static str, param: Param<P>, format: Format) -> Cell<P> {
-    Cell { row, column, span: 1, height: 1, kind, label, named: None, menu: None, param, scaled: None, format, options: &[], inert: never, refuses: never, icon: None, tempo: None, rate: None, place: None, desc: "", page: None, pages: 1, held: false, tray: None }
+    Cell { row, column, span: 1, height: 1, kind, label, named: None, menu: None, param, scaled: None, format, options: &[], printed: &[], inert: never, refuses: never, icon: None, tempo: None, rate: None, place: None, desc: "", page: None, pages: 1, held: false, tray: None }
 }
 
 pub const fn toggle<P>(row: i32, column: i32, label: &'static str, band: &'static str, param: &'static str, field: Field<P>) -> Cell<P> {
-    Cell { row, column, span: 1, height: 1, kind: Kind::Toggle, label, named: None, menu: None, param: Param::new(band, param, field, Scale::Steps(&OFF_ON)), scaled: None, format: Format::Percent, options: &[], inert: never, refuses: never, icon: None, tempo: None, rate: None, place: None, desc: "", page: None, pages: 1, held: false, tray: None }
+    Cell { row, column, span: 1, height: 1, kind: Kind::Toggle, label, named: None, menu: None, param: Param::new(band, param, field, Scale::Steps(&OFF_ON)), scaled: None, format: Format::Percent, options: &[], printed: &[], inert: never, refuses: never, icon: None, tempo: None, rate: None, place: None, desc: "", page: None, pages: 1, held: false, tray: None }
 }
 
 pub const fn switch<P>(row: i32, column: i32, words: &'static [&'static str], band: &'static str, param: &'static str, field: Field<P>) -> Cell<P> {
-    Cell { row, column, span: 1, height: 1, kind: Kind::Switch, label: "", named: None, menu: None, param: Param::new(band, param, field, Scale::Steps(worded(words))), scaled: None, format: Format::Percent, options: words, inert: never, refuses: never, icon: None, tempo: None, rate: None, place: None, desc: "", page: None, pages: 1, held: false, tray: None }
+    Cell { row, column, span: 1, height: 1, kind: Kind::Switch, label: "", named: None, menu: None, param: Param::new(band, param, field, Scale::Steps(worded(words))), scaled: None, format: Format::Percent, options: words, printed: &[], inert: never, refuses: never, icon: None, tempo: None, rate: None, place: None, desc: "", page: None, pages: 1, held: false, tray: None }
 }
 
 const fn worded(words: &'static [&'static str]) -> &'static [&'static str] {
@@ -184,15 +185,15 @@ const fn chosen(options: &'static [&'static str]) -> Scale {
 }
 
 pub const fn pick<P>(row: i32, column: i32, span: i32, band: &'static str, param: &'static str, field: Field<P>, options: &'static [&'static str]) -> Cell<P> {
-    Cell { row, column, span, height: 1, kind: Kind::Pick, label: "", named: None, menu: None, param: Param::new(band, param, field, chosen(options)), scaled: None, format: Format::Integer, options, inert: never, refuses: never, icon: None, tempo: None, rate: None, place: None, desc: "", page: None, pages: 1, held: false, tray: None }
+    Cell { row, column, span, height: 1, kind: Kind::Pick, label: "", named: None, menu: None, param: Param::new(band, param, field, chosen(options)), scaled: None, format: Format::Integer, options, printed: &[], inert: never, refuses: never, icon: None, tempo: None, rate: None, place: None, desc: "", page: None, pages: 1, held: false, tray: None }
 }
 
 pub const fn button<P>(row: i32, column: i32, label: &'static str, band: &'static str, param: &'static str, act: Act) -> Cell<P> {
-    Cell { row, column, span: 1, height: 1, kind: Kind::Button(act), label, named: None, menu: None, param: Param::new(band, param, field!(zero, ignore), UNIT), scaled: None, format: Format::Percent, options: &[], inert: never, refuses: never, icon: None, tempo: None, rate: None, place: None, desc: "", page: None, pages: 1, held: false, tray: None }
+    Cell { row, column, span: 1, height: 1, kind: Kind::Button(act), label, named: None, menu: None, param: Param::new(band, param, field!(zero, ignore), UNIT), scaled: None, format: Format::Percent, options: &[], printed: &[], inert: never, refuses: never, icon: None, tempo: None, rate: None, place: None, desc: "", page: None, pages: 1, held: false, tray: None }
 }
 
 pub const fn page<P>(row: i32, column: i32, label: &'static str, band: &'static str, param: &'static str, index: usize) -> Cell<P> {
-    Cell { row, column, span: 1, height: 1, kind: Kind::Page(index), label, named: None, menu: None, param: Param::new(band, param, field!(zero, ignore), UNIT), scaled: None, format: Format::Percent, options: &[], inert: never, refuses: never, icon: None, tempo: None, rate: None, place: None, desc: "", page: None, pages: 1, held: false, tray: None }
+    Cell { row, column, span: 1, height: 1, kind: Kind::Page(index), label, named: None, menu: None, param: Param::new(band, param, field!(zero, ignore), UNIT), scaled: None, format: Format::Percent, options: &[], printed: &[], inert: never, refuses: never, icon: None, tempo: None, rate: None, place: None, desc: "", page: None, pages: 1, held: false, tray: None }
 }
 
 pub const fn open<P>(row: i32, column: i32, label: &'static str, band: &'static str, param: &'static str, first: usize, count: usize) -> Cell<P> {
@@ -221,6 +222,10 @@ pub const fn named<P>(cell: Cell<P>, named: fn(&P) -> &'static str) -> Cell<P> {
 
 pub const fn menu<P>(cell: Cell<P>, menu: Menu<P>) -> Cell<P> {
     Cell { menu: Some(menu), ..cell }
+}
+
+pub const fn printed<P>(cell: Cell<P>, printed: &'static [&'static str]) -> Cell<P> {
+    Cell { printed, ..cell }
 }
 
 pub const fn unless<P>(cell: Cell<P>, off: fn(&P) -> bool) -> Cell<P> {
@@ -445,7 +450,7 @@ pub(super) fn place<P>(cell: &Cell<P>) -> Option<Place> {
 }
 
 pub(super) fn steps_at_ends<P>(cell: &Cell<P>) -> bool {
-    cell.kind == Pick && cell.span >= 2 && place(cell) != Some(Place::Strip)
+    cell.kind == Pick && cell.span >= 2
 }
 
 pub(super) fn square_of<P>(cell: &Cell<P>) -> (i32, i32, i32, i32) {

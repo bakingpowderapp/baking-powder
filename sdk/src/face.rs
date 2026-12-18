@@ -418,6 +418,13 @@ impl Face {
         }
     }
 
+    fn printed<P>(&self, cell: &Cell<P>, patch: &P) -> String {
+        match cell.printed.get((cell.param.get)(patch).round() as usize) {
+            Some(word) => String::from(*word),
+            None => self.spelled(cell, patch),
+        }
+    }
+
     fn step<P>(&self, cell: &Cell<P>, patch: &mut P, steps: i32) {
         let offered = self.offered(cell);
         let count = offered.len().max(1) as i32;
@@ -969,11 +976,10 @@ impl Face {
             Toggle => scaled_word_cell(list, rect, None, label, value >= 0.5, hovered, scale),
             Switch => scaled_word_cell(list, rect, heading, word(cell, value), false, hovered, scale),
             Pick => {
-                let options = self.options(cell);
-                let option = options.get(value.round() as usize).copied().unwrap_or("");
+                let option = self.printed(cell, patch);
                 match zone.filter(|_| hovered && !open && cell.span >= 2) {
-                    Some(zone) => draw_pick_cell(list, rect, heading, option, zone, scale),
-                    None => scaled_word_cell(list, rect, heading, option, open, hovered, scale),
+                    Some(zone) => draw_pick_cell(list, rect, heading, &option, zone, scale),
+                    None => scaled_word_cell(list, rect, heading, &option, open, hovered, scale),
                 }
             }
             Rise | Centre => scaled_value_cell(list, rect, cell.kind == Centre, cell.scale_of(patch).travel(value), label, hovered, scale),
@@ -1018,14 +1024,18 @@ impl Face {
             let cell = &cells[at];
             let text = match cell.place {
                 Some((_, Shows::Name)) => String::from(cell.called(patch)),
-                _ => self.spelled(cell, patch),
+                _ => self.printed(cell, patch),
             };
             let ink = if idle(cell, patch) { Tone::Ink50 } else { Tone::Ink100 };
             let level = match cell.place {
                 Some((_, Shows::Name)) if matches!(cell.kind, Rise | Centre) => fill_rows(cell.kind == Centre, cell.scale_of(patch).travel((cell.param.get)(patch)), interior(area(cell, rows)).h),
                 _ => None,
             };
-            let side = Side { text, ink, level, menu: cell.kind == Pick || cell.menu.is_some(), steps: over == Some(at) && open.is_none() && steps_at_ends(cell), lit: open == Some(at) && cell.kind == Pick };
+            let steps = match place(cell) {
+                Some(Place::Strip) => steps_at_ends(cell),
+                _ => over == Some(at) && open.is_none() && steps_at_ends(cell),
+            };
+            let side = Side { text, ink, level, menu: cell.kind == Pick || cell.menu.is_some(), steps, lit: open == Some(at) && cell.kind == Pick };
             Room { side: (!(cell.inert)(patch)).then_some(side), hovered: over == Some(at), picked: picked == Some(at) }
         };
         let empty = Room { side: None, hovered: false, picked: false };

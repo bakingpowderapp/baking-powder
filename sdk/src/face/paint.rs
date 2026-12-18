@@ -5,10 +5,11 @@ const GRIP_LINE_W: i32 = 13;
 const GRIP_LINES: [i32; 3] = [10, 14, 18];
 const ARROW_W: i32 = 5;
 const ARROW_RISE: i32 = 6;
-const MARK_W: i32 = 3;
-const MARK_H: i32 = MARK_W / 2 + 1;
-const MARK_INSET: i32 = FRAME + 1;
-const MARK_LANE: i32 = MARK_INSET + MARK_W;
+const STEP_W: i32 = 4;
+const STEP_H: i32 = 2 * STEP_W - 1;
+const STEP_INSET: i32 = 2 * FRAME;
+const STEP_CLEAR: i32 = 3;
+const STEP_LANE: i32 = STEP_INSET + STEP_W + STEP_CLEAR;
 const BRACKET: i32 = 5;
 const BRACKET_INSET: i32 = 2;
 const TITLE_INSET: i32 = 3;
@@ -235,8 +236,21 @@ pub(super) fn draw_arrow(list: &mut DrawList, inner: Rect, fill: Option<(i32, i3
     draw_wedge(list, inner.x + (inner.w - ARROW_W * scale) / 2, inner.y + inner.h - ARROW_RISE * scale, ARROW_W, band, ink, scale);
 }
 
-fn draw_mark(list: &mut DrawList, inner: Rect, band: (i32, i32), ink: Tone) {
-    draw_wedge(list, inner.x + inner.w - MARK_LANE, inner.y + (inner.h - MARK_H) / 2, MARK_W, band, ink, 1);
+fn draw_step(list: &mut DrawList, x: i32, y: i32, direction: i32, ink: Tone) {
+    for row in 0..STEP_H {
+        let w = STEP_W - (row - STEP_H / 2).abs();
+        let left = if direction < 0 { x + STEP_W - w } else { x };
+        list.fill(Rect::new(left, y + row, w, 1), ink);
+    }
+}
+
+fn draw_steps(list: &mut DrawList, inner: Rect, y: i32, ink: Tone) {
+    draw_step(list, inner.x + STEP_INSET, y, -1, ink);
+    draw_step(list, inner.x + inner.w - STEP_INSET - STEP_W, y, 1, ink);
+}
+
+fn between_steps(inner: Rect) -> Rect {
+    Rect::new(inner.x + STEP_LANE, inner.y, inner.w - 2 * STEP_LANE, inner.h)
 }
 
 pub(super) fn draw_brackets(list: &mut DrawList, inner: Rect, ink: Tone, scale: i32) {
@@ -394,13 +408,6 @@ fn marker_fits(inner: Rect, scale: i32) -> bool {
     (inner.h - text_h) / 2 + text_h < inner.h - ARROW_RISE * scale
 }
 
-fn words_rect(inner: Rect, place: Place) -> Rect {
-    match place {
-        Place::Main => inner,
-        Place::Strip => Rect::new(inner.x, inner.y, inner.w - MARK_LANE, inner.h),
-    }
-}
-
 fn draw_side(list: &mut DrawList, inner: Rect, side: Side, place: Place, scale: i32) {
     if side.lit {
         list.fill(inner, Tone::Ink100);
@@ -414,17 +421,19 @@ fn draw_side(list: &mut DrawList, inner: Rect, side: Side, place: Place, scale: 
         }
         None => NO_BAND,
     };
-    let words = words_rect(inner, place);
-    let text = fit_scaled(&side.text, words.w, scale);
-    let x = words.x + (words.w - font::width(&text, scale)) / 2;
+    let stepped = place == Place::Strip && side.steps;
+    let room = if stepped { between_steps(inner) } else { inner };
+    let text = fit_scaled(&side.text, room.w, scale);
+    let x = inner.x + (inner.w - font::width(&text, scale)) / 2;
     let y = inner.y + (inner.h - font::GLYPH_H * scale) / 2;
     list.text_band(x, y, &text, band.0, band.1, Tone::Ground, ink, scale);
-    match place {
-        Place::Main if side.menu && marker_fits(inner, scale) => draw_arrow(list, inner, side.level, ink, scale),
-        Place::Strip if side.menu => draw_mark(list, inner, band, ink),
-        _ => {}
+    if stepped {
+        draw_steps(list, inner, y + (font::GLYPH_H * scale - STEP_H) / 2, ink);
     }
-    if side.steps {
+    if place == Place::Main && side.menu && marker_fits(inner, scale) {
+        draw_arrow(list, inner, side.level, ink, scale);
+    }
+    if place == Place::Main && side.steps {
         let inset = CHEVRON_INSET * scale;
         let y = inner.y + (inner.h - CHEVRON_H * scale) / 2;
         draw_chevron(list, inner.x + inset, y, -1, band, Tone::Ink100, scale);

@@ -1,15 +1,16 @@
 use super::*;
 use crate::params::{ChorusN, ChorusNShape};
-use sdk::face::{Shows, blank, four_by_two, pair};
+use sdk::face::{Shows, blank, four_by_two, pair, printed};
 
 const STEEPNESS: [&str; 3] = ["6 DB", "12 DB", "24 DB"];
+const SHAPES: [&str; 2] = ["TRI", "SINE"];
 
 pub(crate) const CELLS: [Cell<ChorusN>; 14] = four_by_two(flat(&[
     &rate(desc(value(Rise, 0, 0, "RATE", params::chorus_n::RATE, LfoHertz), "How fast the delay sweeps while sync is off"), flag!(sync), choose!(&Division::ALL, division)),
     &pair(
         desc(value(Rise, 0, 0, "DEPTH", params::chorus_n::DEPTH, Percent), "How far each voice's delay sweeps around its own centre; full swings it from the shortest delay to twice that centre"),
         Shows::Name,
-        desc(switch(0, 0, ChorusNShape::LABELS, "CHORUS", "SHAPE", choose!(ChorusNShape::ALL, shape)), "The sweep's shape: TRIANGLE moves at a steady speed and turns sharply, SINE slows into each turn"),
+        desc(printed(switch(0, 0, ChorusNShape::LABELS, "CHORUS", "SHAPE", choose!(ChorusNShape::ALL, shape)), &SHAPES), "The sweep's shape: TRIANGLE moves at a steady speed and turns sharply, SINE slows into each turn"),
         Shows::Value,
     ),
     &[

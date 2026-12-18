@@ -24,6 +24,7 @@ const ROWS_LANDED: &str = "Rack rows landed elsewhere, so read and write them th
 const CLIPS_LANDED: &str = "Clips landed elsewhere, so read and write them there:";
 const ENTRIES_LANDED: &str = "Nodes and entries landed elsewhere, so read and write them there:";
 const KEPT: &str = "Kept differently, so read it back:";
+const PAIRED: &str = "Tracks written without an id, paired with those before this write:";
 const MOST_HIDDEN: usize = 12;
 const LABELS: [&str; 3] = ["name", "kind", "param"];
 const TRACK_KEYS: [&str; 2] = ["sourceTrack", "follows"];
@@ -534,6 +535,8 @@ fn applied(host: &mut dyn Host, args: &Json) -> Result<String, String> {
         }
         numbering.check(asked, &at, pinned, &next);
         ids_given(asked, &at, &mut given)?;
+        let mut asked = asked.clone();
+        identities.paired(&mut asked, &at, &next);
         let mut asked = pinned_edit(asked, &at, &next)?;
         let picked = picks::settled(&mut asked, &at, &next, &manual, &preset_kind);
         let asked = &asked;
@@ -689,6 +692,7 @@ fn applied(host: &mut dyn Host, args: &Json) -> Result<String, String> {
         rows_drawn(&mut after, &current, args);
         let displaced = aim::displaced(asked, &after);
         let mut out = previewed(revision, elsewhere, &operations, &current, &after, &strayed);
+        listed(&mut out, PAIRED, &identities.tell_tracks(&after));
         let (racks, clips) = (Racks::of(&next, &held), Lists::clips(&next));
         let laid = clips.relaid(racks.relaid(&next)?)?;
         let inner = Lists::inner(&laid, &after);
@@ -761,6 +765,7 @@ fn applied(host: &mut dyn Host, args: &Json) -> Result<String, String> {
     listed(&mut out, STRAYED, &strayed);
     listed(&mut out, "Named as the app names a new track:", &named);
     listed(&mut out, WHOLES, &whole_lines(&ledger.wholes, &clips));
+    listed(&mut out, PAIRED, &identities.tell_tracks(&kept));
     listed(&mut out, "Ids of new tracks, each standing in for its index in paths:", &new_ids(&current, &kept));
     listed(&mut out, ROWS_LANDED, &relanded);
     listed(&mut out, CLIPS_LANDED, &[reported.clips, clips.relanded()].concat());
@@ -1679,15 +1684,14 @@ fn ids_given(asked: &Json, at: &[String], given: &mut Vec<String>) -> Result<(),
             match track.get(ID) {
                 None | Some(Json::Null) => {}
                 Some(Json::String(id)) if is_track_id(id) => given.push(id.clone()),
-                Some(other) => return Err(format!("Nothing written: {at}/id is {}, not a track's id, which is four lowercase letters and digits, a letter first; a track's id is read only, so leave it out and a new track takes a fresh one", path::short(other))),
+                Some(other) => return Err(format!("Nothing written: {at}/id is {}, not a track's id, which is four lowercase letters and digits, a letter first; a track's id is read only, so leave it out: a track written over one keeps its id, as the guide's Tracks ids tells, and a new track takes a fresh one", path::short(other))),
             }
         }
     }
     Ok(())
 }
 
-fn pinned_edit(asked: &Json, at: &[String], document: &Json) -> Result<Json, String> {
-    let mut pinned = asked.clone();
+fn pinned_edit(mut pinned: Json, at: &[String], document: &Json) -> Result<Json, String> {
     let Json::Object(fields) = &mut pinned else {
         return Ok(pinned);
     };
@@ -1941,7 +1945,7 @@ fn shared_id(document: &Json) -> Option<String> {
     ids.iter().enumerate().find_map(|(later, id)| {
         let id = (*id)?;
         let first = ids[..later].iter().position(|earlier| *earlier == Some(id))?;
-        Some(format!("tracks/{first} and tracks/{later} would share the id {id}, and a track's id is its own and read only; leave id out of a copied track and it takes a fresh one"))
+        Some(format!("tracks/{first} and tracks/{later} would share the id {id}, and a track's id is its own and read only; leave id out of a copied track and it takes a fresh one, unless it pairs with another track the song held, as the guide's Tracks ids tells"))
     })
 }
 

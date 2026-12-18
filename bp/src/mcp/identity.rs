@@ -12,6 +12,10 @@ const RETURNS: &str = "returns";
 const MASTER: &str = "master";
 const PRESET: &str = "preset";
 const CORE: &str = "core";
+const NAME: &str = "name";
+const VALUE: &str = "value";
+const MIDI: &str = "midi";
+const KINDS: [&str; 2] = ["audio", "group"];
 pub(super) const DRAWN: &str = "a fresh id, drawn when written";
 
 #[derive(Clone, PartialEq)]
@@ -51,16 +55,92 @@ struct Slot {
     why: Option<Why>,
 }
 
+struct Paired {
+    id: String,
+    named: bool,
+}
+
 pub(super) struct Identities<'a> {
     before: &'a Json,
     drawn: Vec<String>,
     told: Vec<Told>,
     pending: Option<(Vec<String>, String)>,
+    paired: Vec<Paired>,
+    unpaired: Vec<String>,
 }
 
 impl<'a> Identities<'a> {
     pub(super) fn of(before: &'a Json) -> Identities<'a> {
-        Identities { before, drawn: Vec::new(), told: Vec::new(), pending: None }
+        Identities { before, drawn: Vec::new(), told: Vec::new(), pending: None, paired: Vec::new(), unpaired: Vec::new() }
+    }
+
+    pub(super) fn paired(&mut self, asked: &mut Json, at: &[String], next: &Json) {
+        let list = match (at, asked.get_mut(VALUE)) {
+            ([], Some(song)) => song.get_mut(TRACKS),
+            ([tracks], Some(list)) if tracks == TRACKS => Some(list),
+            _ => None,
+        };
+        let Some(Json::Array(written)) = list else {
+            return;
+        };
+        let left_out: Vec<usize> = (0..written.len()).filter(|&index| matches!(written[index], Json::Object(_)) && track_id(&written[index]).is_none()).collect();
+        if left_out.is_empty() {
+            return;
+        }
+        let standing = tracks_of(next);
+        let names: Vec<&str> = standing.iter().filter_map(name_of).collect();
+        let mark = |track: &Json| (kind_of(track), name_of(track).and_then(|name| names.iter().position(|known| *known == name)));
+        let held: Vec<bool> = standing.iter().map(|track| track_id(track).is_none_or(|id| written.iter().any(|own| track_id(own) == Some(id)))).collect();
+        let kin: Vec<(&str, Option<usize>)> = standing.iter().map(mark).collect();
+        let marks: Vec<(&str, Option<usize>)> = left_out.iter().map(|&index| mark(&written[index])).collect();
+        let found = claimed_by_kind(&kin, &held, &marks, |own, track| own.0 == track.0, |own| own.1.map(|name| name as u64));
+        let mut taken = held;
+        for (&index, from) in left_out.iter().zip(found) {
+            let Some((from, id)) = from.and_then(|from| track_id(&standing[from]).map(|id| (from, id))) else {
+                continue;
+            };
+            taken[from] = true;
+            let named = name_of(&written[index]).is_some_and(|name| name_of(&standing[from]) == Some(name));
+            if let Json::Object(fields) = &mut written[index] {
+                fields.retain(|(key, _)| key != ID);
+                fields.insert(0, (String::from(ID), Json::from(id)));
+            }
+            self.paired.retain(|known| known.id != id);
+            self.paired.push(Paired { id: String::from(id), named });
+        }
+        for (track, _) in standing.iter().zip(taken).filter(|(_, taken)| !taken) {
+            if let Some(id) = track_id(track)
+                && !self.unpaired.iter().any(|known| known == id)
+            {
+                self.unpaired.push(String::from(id));
+            }
+        }
+    }
+
+    pub(super) fn tell_tracks(&self, kept: &Json) -> Vec<String> {
+        let (now, before) = (tracks_of(kept), tracks_of(self.before));
+        let at = |tracks: &[Json], id: &str| tracks.iter().position(|track| track_id(track) == Some(id));
+        let (mut stayed, mut moved) = (Vec::new(), Vec::new());
+        for paired in &self.paired {
+            let (Some(index), Some(was)) = (at(now, &paired.id), at(before, &paired.id)) else {
+                continue;
+            };
+            if index == was {
+                stayed.push(index);
+                continue;
+            }
+            let why = if paired.named { String::from("the track of its name") } else { format!("the first {} track no other took", kind_of(&before[was])) };
+            moved.push((index, format!("tracks/{index} is tracks/{}, {why}, which was tracks/{was}", paired.id)));
+        }
+        stayed.sort_unstable();
+        moved.sort_by_key(|(index, _)| *index);
+        let each = if stayed.len() == 1 { "the track there before" } else { "each the track there before" };
+        let kept = (!stayed.is_empty()).then(|| format!("{}, {each}", runs(&stayed)));
+        let removed = self.unpaired.iter().filter(|id| at(now, id).is_none()).filter_map(|id| {
+            let was = at(before, id)?;
+            Some(format!("tracks/{id} {}, which was tracks/{was}, is removed, no track written taking its place", before[was].get(NAME).and_then(Json::as_str).unwrap_or_default()))
+        });
+        kept.into_iter().chain(moved.into_iter().map(|(_, line)| line)).chain(removed).collect()
     }
 
     pub(super) fn written(&mut self, edit: &mut Edit, inserting: bool, next: &Json, preset_kind: &dyn Fn(&str) -> Option<String>) {
@@ -249,8 +329,8 @@ impl<'a> Identities<'a> {
     }
 
     fn track_owner(&self, track: &Json) -> Owner {
-        match track.get(ID).and_then(Json::as_str).filter(|id| is_track_id(id)) {
-            Some(id) if tracks_of(self.before).iter().any(|held| held.get(ID).and_then(Json::as_str) == Some(id)) => Owner::Track(String::from(id)),
+        match track_id(track) {
+            Some(id) if tracks_of(self.before).iter().any(|held| track_id(held) == Some(id)) => Owner::Track(String::from(id)),
             _ => Owner::New,
         }
     }
@@ -311,6 +391,30 @@ fn row_path(steps: &[String]) -> bool {
 
 fn tracks_of(document: &Json) -> &[Json] {
     document.get(TRACKS).and_then(Json::as_array).unwrap_or(&[])
+}
+
+fn track_id(track: &Json) -> Option<&str> {
+    track.get(ID).and_then(Json::as_str).filter(|id| is_track_id(id))
+}
+
+fn name_of(track: &Json) -> Option<&str> {
+    track.get(NAME).and_then(Json::as_str).filter(|name| !name.trim().is_empty())
+}
+
+fn kind_of(track: &Json) -> &'static str {
+    let kind = track.get(KIND).and_then(Json::as_str).unwrap_or_default();
+    KINDS.into_iter().find(|known| kind.eq_ignore_ascii_case(known)).unwrap_or(MIDI)
+}
+
+fn runs(indices: &[usize]) -> String {
+    let mut spans: Vec<(usize, usize)> = Vec::new();
+    for &index in indices {
+        match spans.last_mut() {
+            Some((_, last)) if *last + 1 == index => *last = index,
+            _ => spans.push((index, index)),
+        }
+    }
+    spans.iter().map(|&(first, last)| if first == last { format!("tracks/{first}") } else { format!("tracks/{first} to tracks/{last}") }).collect::<Vec<_>>().join(", ")
 }
 
 fn rows_of(document: &Json) -> Vec<(Vec<String>, String)> {

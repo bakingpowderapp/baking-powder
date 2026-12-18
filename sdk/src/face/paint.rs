@@ -230,7 +230,8 @@ pub fn draw_options(list: &mut DrawList, popup: Popup, options: &[&str], current
             icon(list, index, row.x + OPTION_PAD, row.y + (row.h - ICON_H) / 2, ink);
         }
         let room = listed(Rect::new(row.x + lead, row.y, row.w - lead, row.h));
-        list.text(room.x, room.y + (room.h - font::GLYPH_H * popup.scale) / 2, option, ink, popup.scale);
+        let option = font::shortened(option, font::glyphs_in(room.w, popup.scale));
+        list.text(room.x, room.y + (room.h - font::GLYPH_H * popup.scale) / 2, &option, ink, popup.scale);
     }
     list.frame(popup.rect, FRAME, Tone::Ink100);
 }

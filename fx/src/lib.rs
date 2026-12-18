@@ -367,15 +367,6 @@ impl Kind {
         Params::default_for(self).signal().is_some()
     }
 
-    pub fn laneless(self, key: &str) -> bool {
-        let names = |knobs: &[Knob]| knobs.iter().any(|knob| knob.path == key);
-        match key {
-            "bypass" | "times" => true,
-            "bandCount" => Slot::new(self).band_count().is_some(),
-            _ => names(self.faced()) && !names(self.knobs()),
-        }
-    }
-
     pub const fn successor(self) -> Option<Kind> {
         match self {
             Kind::Chorus => Some(Kind::ChorusN),

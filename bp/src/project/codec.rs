@@ -595,12 +595,12 @@ pub enum Laned {
     Waved,
 }
 
-pub fn lanes_landed(owner: &Json, cores: Cores) -> [Vec<Laned>; 2] {
+pub fn lanes_landed(owner: &Json, host: Host, cores: Cores) -> [Vec<Laned>; 2] {
     let (rack, landed) = settled_rows_from_json(cores, owner.get("rack"));
     let rows = |row: usize| landing(&landed, &rack, row);
     let listed = |key: &str| owner.get(key).and_then(Json::as_array).unwrap_or(&[]);
-    let curves: Vec<Result<Curve, Laned>> = listed("curves").iter().map(|json| read_lane(json, &rows, curve_from_json(json, &rows))).collect();
-    let lfos: Vec<Result<LaneLfo, Laned>> = listed("lfos").iter().map(|json| read_lane(json, &rows, lfo_from_json(json, &rows))).collect();
+    let curves: Vec<Result<Curve, Laned>> = listed("curves").iter().map(|json| read_lane(json, host, &rows, curve_from_json(json, &rows))).collect();
+    let lfos: Vec<Result<LaneLfo, Laned>> = listed("lfos").iter().map(|json| read_lane(json, host, &rows, lfo_from_json(json, &rows))).collect();
     let automation = Automation::settled(curves.iter().flatten().cloned(), lfos.iter().flatten().cloned());
     let spelled = |row: usize| rack.get(row).copied();
     let curves_spelled: Vec<&Curve> = automation.curves.iter().filter(|curve| curve_to_json(curve, &spelled).is_some()).collect();
@@ -608,15 +608,18 @@ pub fn lanes_landed(owner: &Json, cores: Cores) -> [Vec<Laned>; 2] {
     [placed(&curves, &automation.curves, &curves_spelled, |one, other| one.aim == other.aim && one.lfo == other.lfo), placed(&lfos, &automation.lfos, &lfos_spelled, |one, other| one.aim == other.aim)]
 }
 
-fn read_lane<T>(json: &Json, rows: Landing, lane: Option<T>) -> Result<T, Laned> {
-    lane.ok_or_else(|| if aim_from_json(json, rows).is_some() { Laned::Unread } else if laneless(json, rows) { Laned::Laneless } else { Laned::Aimless })
+fn read_lane<T>(json: &Json, host: Host, rows: Landing, lane: Option<T>) -> Result<T, Laned> {
+    lane.ok_or_else(|| if aim_from_json(json, rows).is_some() { Laned::Unread } else if laneless(json, host, rows) { Laned::Laneless } else { Laned::Aimless })
 }
 
-fn laneless(json: &Json, rows: Landing) -> bool {
-    let Some((_, Row::Effect(slot))) = index(Some(json), "row", RACK_ROWS).and_then(rows) else {
+fn laneless(json: &Json, host: Host, rows: Landing) -> bool {
+    let Some(param) = json.get("param").and_then(Json::as_str) else {
         return false;
     };
-    json.get("param").and_then(Json::as_str).is_some_and(|key| slot.kind().laneless(key))
+    match json.get("row") {
+        None => manual::holds_key(host, None, param),
+        Some(_) => index(Some(json), "row", RACK_ROWS).and_then(rows).is_some_and(|(_, row)| manual::holds_key(host, Some(&row), param)),
+    }
 }
 
 fn placed<T>(written: &[Result<T, Laned>], settled: &[T], spelled: &[&T], same: impl Fn(&T, &T) -> bool) -> Vec<Laned> {

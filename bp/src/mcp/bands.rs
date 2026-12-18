@@ -135,7 +135,7 @@ pub(super) struct Lanes {
 
 impl Lanes {
     pub(super) fn of(document: &Json, owner: &[String], project: &Project, host: Host) -> Lanes {
-        let landed = path::locate(document, owner).map(|held| lanes_landed(held, project.cores(host)));
+        let landed = path::locate(document, owner).map(|held| lanes_landed(held, host, project.cores(host)));
         let rows = |row: usize| project.rack(host).get(row).copied();
         let automation = project.automation(host);
         let spelled = [automation.curves.iter().map(|curve| curve_to_json(curve, &rows).is_some()).collect::<Vec<bool>>(), automation.lfos.iter().map(|lfo| lfo_to_json(lfo, &rows).is_some()).collect()];

@@ -1288,7 +1288,7 @@ impl Racks {
                 brought = (0..rows).filter(|row| !total.contains(&Some(*row))).collect();
             }
             let shuffled = entries.is_some() && !(landed.len() == rows && landed.iter().enumerate().all(|(index, row)| *row == Some(index)));
-            let laned = lanes_landed(held, project.cores(host));
+            let laned = lanes_landed(held, host, project.cores(host));
             let offset = usize::from(own.contains(&owner));
             if offset == 0 && !shuffled && laned.iter().all(|list| list.iter().enumerate().all(|(index, lane)| *lane == Laned::At(index))) {
                 continue;

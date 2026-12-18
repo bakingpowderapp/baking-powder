@@ -1,4 +1,4 @@
-use super::{Aim, BEATS_PER_BAR, BUSES, Bus, Ceiling, DECKS, Fade, File, LaneLfo, Layer, PaletteColumn, Project, RACK_ROWS, Return, SEND_COUNT, Slope, TRACKS, Track, VELOCITY};
+use super::{Aim, BEATS_PER_BAR, BUSES, Bus, Ceiling, DECKS, Fade, File, Host, LaneLfo, Layer, PaletteColumn, Project, RACK_ROWS, Return, Row, SEND_COUNT, Slope, TRACKS, Track, VELOCITY};
 use crate::arp::{Articulation, MidiRow};
 use fx::params::Signal;
 use fx::{Kind, Slot};
@@ -16,6 +16,7 @@ const ABOUT: [&str; 7] = [
 ];
 
 const LANE_PARAM: &str = "dotted path, e.g. filter.cutoffHz; level/wet for row mix; gain without row for fader";
+const UNKEYED: [&str; 2] = ["lanes", "phasedOut"];
 const SEND_LANE: &str = "whole number 0 to 15: send index instead of row/param, a track's sendLevels/S; values 0-1";
 
 fn lane_row() -> Json {
@@ -46,6 +47,33 @@ pub fn preset() -> Json {
     fields.push("lfos", Json::from("LFO lanes by row; a single row uses row 0, and a parallel row's chain rows 1 on"));
     fields.push("palette", Json::from("a chords preset's columns, as the project's palette without deck"));
     fields.into_json()
+}
+
+pub(super) fn holds_key(host: Host, row: Option<&Row>, path: &str) -> bool {
+    let keys = match row {
+        Some(Row::Midi(_)) => midi_row(),
+        Some(Row::Core(_)) => core_row(),
+        Some(Row::Effect(slot)) => effect_row(slot.kind()),
+        Some(Row::Bus(_)) => bus_row(),
+        None if host.track().is_some() => track(),
+        None => return_object(),
+    };
+    let counted = |about: &Json, item: usize| about.as_str().and_then(|line| line.split_whitespace().next()?.parse::<usize>().ok()).map(|count| item < count);
+    let walked = path.split(['.', '[']).filter(|step| !step.is_empty()).enumerate().try_fold(&keys, |at, (index, step)| match step.strip_suffix(']') {
+        Some(item) => {
+            let item = item.parse::<usize>().ok()?;
+            match at {
+                Json::Array(list) => match list.as_slice() {
+                    [about, only] => (counted(about, item) != Some(false)).then_some(only),
+                    _ => None,
+                },
+                line @ Json::String(_) => (counted(line, item) == Some(true)).then_some(line),
+                _ => None,
+            }
+        }
+        None => at.get(step).filter(|_| index > 0 || !UNKEYED.contains(&step)),
+    });
+    walked.is_some()
 }
 
 fn listed(about: &str, shape: Json) -> Json {

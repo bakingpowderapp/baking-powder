@@ -228,7 +228,7 @@ impl App {
     pub(super) fn draw_zoom_cell(&mut self) {
         let cell = self.ruler_readout();
         let filled = cell.x + (cell.w as f32 * self.timeline.zoom_travel()).round() as i32;
-        self.list.fill(cell, if self.hover == Hover::Zoom { Tone::Ink25 } else { Tone::Ground });
+        self.list.fill(cell, if self.hover == Hover::Zoom { Tone::Ink375 } else { Tone::Ground });
         self.list.fill(Rect::new(cell.x, cell.y, filled - cell.x, cell.h), Tone::Ink100);
         let region = self.selection.region.as_ref().map(Region::label);
         let label = match (&self.drag, self.bar_under) {
@@ -359,7 +359,7 @@ impl App {
                 Tone::Ink50
             } else {
                 if hovered {
-                    self.list.fill(item, Tone::Ink25);
+                    self.list.fill(item, Tone::Ink375);
                 }
                 Tone::Ink100
             };

@@ -178,7 +178,7 @@ impl App {
         let inner = Rect::new(rect.x + thickness, rect.y + thickness, rect.w - 2 * thickness, rect.h - 2 * thickness);
         let filled = inner.x + (inner.w as f32 * fraction.clamp(0.0, 1.0)).round() as i32;
         if hover {
-            self.list.fill(inner, Tone::Ink25);
+            self.list.fill(inner, Tone::Ink375);
         }
         self.list.fill(Rect::new(inner.x, inner.y, filled - inner.x, inner.h), Tone::Ink100);
         self.list.frame(rect, thickness, Tone::Ink100);
@@ -204,7 +204,7 @@ impl App {
         let bottom = inner.y + inner.h;
         let filled = bottom - (inner.h as f32 * fraction.clamp(0.0, 1.0)).round() as i32;
         if hover {
-            self.list.fill(inner, Tone::Ink25);
+            self.list.fill(inner, Tone::Ink375);
         }
         self.list.fill(Rect::new(inner.x, filled, inner.w, bottom - filled), Tone::Ink100);
         self.list.frame(rect, thickness, Tone::Ink100);
@@ -216,7 +216,7 @@ impl App {
         let half = (rect.w - 1) / 2;
         let centre = rect.x + half;
         if hover {
-            self.list.fill(rect, Tone::Ink25);
+            self.list.fill(rect, Tone::Ink375);
         }
         self.list.fill(Rect::new(centre, rect.y, 1, rect.h), Tone::Ink25);
         let (x, y) = (rect.x + TEXT_PAD, label_y(rect));

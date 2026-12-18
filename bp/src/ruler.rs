@@ -165,7 +165,7 @@ impl Ruler {
         list.fill(strip, Tone::Ground);
         list.clip(Some(strip));
         if let (Some(Hit::Cell(cell)), None) = (self.hover, self.drag) {
-            list.fill(Rect::new(lane.x_of(cell), strip.y, lane.x_of(lane.cell_end(cell)) - lane.x_of(cell), strip.h), Tone::Ink25);
+            list.fill(Rect::new(lane.x_of(cell), strip.y, lane.x_of(lane.cell_end(cell)) - lane.x_of(cell), strip.h), Tone::Ink375);
         }
         let lifted = self.lifted();
         if let Some(range) = self.range {

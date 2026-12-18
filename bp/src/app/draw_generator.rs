@@ -274,7 +274,7 @@ impl App {
                 CeilingPart::End => [Rect::new(right - CEILING_GRAB, outline.y, reach, outline.h); 2],
             };
             for band in bands {
-                self.list.fill(band.intersect(body), Tone::Ink25);
+                self.list.fill(band.intersect(body), Tone::Ink375);
             }
         }
         let thickness = |index: usize| if shown.picked == Some(Picked::Ceiling(index)) { face::FRAME } else { 1 };
@@ -393,7 +393,7 @@ impl App {
         self.draw_span_lane(&shown, &spans, lane);
         let inner = face::interior(row);
         if matches!(self.drag, Some(Drag::Head)) || self.hover == Hover::WaveHead {
-            self.list.fill(inner, Tone::Ink25);
+            self.list.fill(inner, Tone::Ink375);
         } else if shown.zoomed(body.w) {
             let (x0, x1) = (shown.x_whole(shown.left, inner.w), shown.x_whole(shown.left + f64::from(body.w) * shown.per_column, inner.w));
             self.list.fill(Rect::new(inner.x + x0, inner.y, (x1 - x0).max(1), inner.h), Tone::Ink25);
@@ -434,7 +434,7 @@ impl App {
             let (x0, x1) = edges(from, to);
             let offer = Rect::new(inner.x + x0, inner.y, x1 - x0, inner.h);
             if hovered == SpanHit::Offer {
-                self.list.fill(offer, Tone::Ink25);
+                self.list.fill(offer, Tone::Ink375);
             }
             self.list.frame(offer, 1, Tone::Ink50);
         }
@@ -454,9 +454,9 @@ impl App {
                 _ => None,
             };
             match part {
-                Some(SpanPart::Level) => self.list.fill(extent, Tone::Ink25),
-                Some(SpanPart::Start) => self.list.fill(Rect::new(extent.x, inner.y, grab, inner.h), Tone::Ink25),
-                Some(SpanPart::End) => self.list.fill(Rect::new(extent.x + extent.w - grab, inner.y, grab, inner.h), Tone::Ink25),
+                Some(SpanPart::Level) => self.list.fill(extent, Tone::Ink375),
+                Some(SpanPart::Start) => self.list.fill(Rect::new(extent.x, inner.y, grab, inner.h), Tone::Ink375),
+                Some(SpanPart::End) => self.list.fill(Rect::new(extent.x + extent.w - grab, inner.y, grab, inner.h), Tone::Ink375),
                 None => {}
             }
             let h = ((span.level.abs() / File::DECIBELS * f64::from(half)).round() as i32).clamp(1, half.max(1));
@@ -480,7 +480,7 @@ impl App {
         let inner = face::interior(cell);
         let dragging = matches!(self.drag, Some(Drag::WaveZoom(_) | Drag::WaveZoomAt(_)));
         self.list.frame(cell, face::FRAME, Tone::Ink100);
-        self.list.fill(inner, if dragging || self.hover == Hover::WaveZoom { Tone::Ink25 } else { Tone::Ground });
+        self.list.fill(inner, if dragging || self.hover == Hover::WaveZoom { Tone::Ink375 } else { Tone::Ground });
         let filled = inner.x + (inner.w as f32 * shown.zoom_travel(w)).round() as i32;
         self.list.fill(Rect::new(inner.x, inner.y, filled - inner.x, inner.h), Tone::Ink100);
         let label = if dragging { face::fit(&face::spell(Format::Seconds, shown.shown_seconds(w)), inner.w) } else { String::from("ZOOM") };
@@ -509,9 +509,9 @@ impl App {
         self.list.frame(cell, BORDER, Tone::Ink100);
         let inner = tile_inner(cell);
         if matches!(self.drag, Some(Drag::Master(_))) || self.hover == Hover::Master {
-            self.list.fill(inner, Tone::Ink25);
+            self.list.fill(inner, Tone::Ink375);
         } else if matches!(self.drag, Some(Drag::Trim(_))) || self.hover == Hover::Trim {
-            self.list.fill(self.trim_zone(), Tone::Ink25);
+            self.list.fill(self.trim_zone(), Tone::Ink375);
         }
         let (level, clip) = match (&self.audio, self.monitored) {
             (Some(audio), Some(Host::Send(send))) => (audio.send_level(send), (false, false)),
@@ -563,7 +563,7 @@ impl App {
             if on {
                 self.list.fill(inner, Tone::Ink100);
             } else if self.hover == Hover::Button(Button::Send(slot)) {
-                self.list.fill(inner, Tone::Ink25);
+                self.list.fill(inner, Tone::Ink375);
             }
             self.list.frame(cell, BORDER, Tone::Ink100);
             if solo {
@@ -586,7 +586,7 @@ impl App {
         if lit_elsewhere {
             self.list.fill(inner, Tone::Ink100);
         } else if self.hover == Hover::Button(Button::Cycle) {
-            self.list.fill(inner, Tone::Ink25);
+            self.list.fill(inner, Tone::Ink375);
         }
         self.list.frame(cell, BORDER, Tone::Ink100);
         self.draw_mark(inner, Mark::Cycle, if lit_elsewhere { Tone::Ground } else { Tone::Ink100 });

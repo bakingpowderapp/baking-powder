@@ -376,7 +376,7 @@ impl Lanes {
             let wash = match (index < length, lit == Hit::Count(index as usize)) {
                 (true, true) => Some(Tone::Ink75),
                 (true, false) => Some(Tone::Ink100),
-                (false, true) => Some(Tone::Ink25),
+                (false, true) => Some(Tone::Ink375),
                 (false, false) => None,
             };
             if let Some(wash) = wash {

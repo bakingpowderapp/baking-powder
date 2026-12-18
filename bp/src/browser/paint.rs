@@ -96,7 +96,7 @@ impl Browser {
         if filtering {
             list.fill(inner, Tone::Ink100);
         } else if hovered {
-            list.fill(inner, Tone::Ink25);
+            list.fill(inner, Tone::Ink375);
         }
         draw_mark(list, inner, &GLASS_MARK, GLASS_SIZE, if filtering { Tone::Ground } else { Tone::Ink100 });
         let search = self.search.as_ref();
@@ -136,7 +136,7 @@ impl Browser {
         match &line.node.body {
             Body::Folder(folder) => {
                 if hover == Hit::Mark(index) {
-                    list.fill(inner, Tone::Ink25);
+                    list.fill(inner, Tone::Ink375);
                 }
                 draw_fold(list, inner, folder.open);
             }

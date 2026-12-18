@@ -34,7 +34,9 @@ impl Rect {
 pub enum Tone {
     Ground,
     Ink25,
+    Ink375,
     Ink50,
+    Ink625,
     Ink75,
     Ink100,
 }
@@ -44,7 +46,9 @@ impl Tone {
         match self {
             Tone::Ground => 0.0,
             Tone::Ink25 => 0.25,
+            Tone::Ink375 => 0.375,
             Tone::Ink50 => 0.5,
+            Tone::Ink625 => 0.625,
             Tone::Ink75 => 0.75,
             Tone::Ink100 => 1.0,
         }

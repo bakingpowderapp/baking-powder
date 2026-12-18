@@ -1072,7 +1072,7 @@ impl Face {
         if (cell.inert)(patch) || asleep {
             list.frame(rect, FRAME, Tone::Ink100);
             if hovered && zone.is_some_and(acts) {
-                list.fill(interior(rect), Tone::Ink25);
+                list.fill(interior(rect), Tone::Ink375);
             }
             if picked {
                 list.frame(interior(rect), FRAME, Tone::Ink100);

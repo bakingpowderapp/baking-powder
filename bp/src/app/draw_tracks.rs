@@ -433,7 +433,7 @@ impl App {
         let inner = volume_inner(tile);
         let pressed = matches!(&self.drag, Some(Drag::Volume(gang)) if gang.holds(track));
         if pressed || self.hover == Hover::Volume(track) {
-            self.list.fill(inner, Tone::Ink25);
+            self.list.fill(inner, Tone::Ink375);
         }
         let level = self.audio.as_ref().map_or((0.0, 0.0), |audio| audio.level(track));
         self.draw_fader(inner, self.automated_gain(Host::Track(track)), level, (false, false), 0);

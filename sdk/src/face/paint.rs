@@ -217,7 +217,7 @@ pub fn draw_options(list: &mut DrawList, popup: Popup, options: &[&str], current
             Tone::Ground
         } else {
             if hovered == Some(index) {
-                list.fill(row, Tone::Ink25);
+                list.fill(row, Tone::Ink375);
             }
             Tone::Ink100
         };
@@ -338,7 +338,7 @@ pub(super) fn draw_pan_cell(list: &mut DrawList, rect: Rect, travel: f64, label:
     let label = &fit_scaled(label, inner.w, scale);
     list.frame(rect, FRAME, Tone::Ink100);
     if hovered {
-        list.fill(inner, Tone::Ink25);
+        list.fill(inner, Tone::Ink375);
     }
     let (near, far) = pan_centre(inner.w);
     list.fill(Rect::new(inner.x + near, inner.y, far - near + 1, inner.h), Tone::Ink25);
@@ -374,7 +374,7 @@ pub(super) fn scaled_value_cell(list: &mut DrawList, rect: Rect, centre: bool, t
     let label = &fit_scaled(label, inner.w, scale);
     list.frame(rect, FRAME, Tone::Ink100);
     if hovered {
-        list.fill(inner, Tone::Ink25);
+        list.fill(inner, Tone::Ink375);
     }
     if centre {
         list.fill(Rect::new(inner.x, inner.y + inner.h / 2, inner.w, 1), Tone::Ink25);
@@ -426,7 +426,7 @@ pub(super) fn draw_pick_cell(list: &mut DrawList, rect: Rect, heading: Option<&s
     let inner = interior(rect);
     list.frame(rect, FRAME, Tone::Ink100);
     if let Some(zone) = zone {
-        list.fill(zone_rect(inner, zone), Tone::Ink25);
+        list.fill(zone_rect(inner, zone), Tone::Ink375);
     }
     draw_words(list, inner, heading, label, Tone::Ink100, scale);
     draw_chevrons(list, inner, inner.y + CHEVRON_INSET * scale, moves, NO_BAND, scale);
@@ -476,7 +476,7 @@ fn draw_room(list: &mut DrawList, rect: Rect, room: Room, place: Place, scale: i
     list.frame(rect, FRAME, Tone::Ink100);
     let stepped = room.side.as_ref().is_some_and(|side| steps_beside(side, place));
     if let Some(zone) = room.hovered {
-        list.fill(if stepped { zone_rect(inner, zone) } else { inner }, Tone::Ink25);
+        list.fill(if stepped { zone_rect(inner, zone) } else { inner }, Tone::Ink375);
     }
     let lit = room.side.as_ref().is_some_and(|side| side.lit);
     if let Some(side) = room.side {
@@ -534,7 +534,7 @@ pub fn lit(list: &mut DrawList, rect: Rect, on: bool, hovered: bool) -> (Rect, T
     list.frame(rect, FRAME, Tone::Ink100);
     let (wash, ink) = match (on, hovered) {
         (true, _) => (Some(Tone::Ink100), Tone::Ground),
-        (false, true) => (Some(Tone::Ink25), Tone::Ink100),
+        (false, true) => (Some(Tone::Ink375), Tone::Ink100),
         (false, false) => (None, Tone::Ink100),
     };
     if let Some(tone) = wash {

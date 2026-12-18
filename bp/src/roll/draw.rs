@@ -90,7 +90,7 @@ impl Roll {
             let hovered = self.hover == Hit::Key(pitch);
             let outside = outside(pitch);
             if zooming {
-                list.fill(gutter.intersect(rows), Tone::Ink25);
+                list.fill(gutter.intersect(rows), Tone::Ink375);
             }
             if outside {
                 list.fill(cell_inner.intersect(rows), Tone::Ink25);
@@ -108,9 +108,9 @@ impl Roll {
                 };
                 list.fill(Rect::new(key_inner.x, key_inner.y, BLACK_W, key_inner.h).intersect(rows), tone);
             } else {
-                let step = usize::from(outside) + if sounding { 2 } else if hovered { 1 } else { 0 };
-                if step > 0 {
-                    list.fill(key_inner.intersect(rows), FIELD[step]);
+                let tone = FIELD[usize::from(outside)][if sounding { 2 } else if hovered { 1 } else { 0 }];
+                if tone != Tone::Ground {
+                    list.fill(key_inner.intersect(rows), tone);
                 }
             }
             if self.labelled(pitch) {

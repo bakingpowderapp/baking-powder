@@ -188,7 +188,7 @@ pub(super) fn label_y(rect: Rect) -> i32 {
 pub(super) fn wash_and_ink(on: bool, hover: bool) -> (Option<Tone>, Tone) {
     match (on, hover) {
         (true, _) => (Some(Tone::Ink100), Tone::Ground),
-        (false, true) => (Some(Tone::Ink25), Tone::Ink100),
+        (false, true) => (Some(Tone::Ink375), Tone::Ink100),
         (false, false) => (None, Tone::Ink100),
     }
 }

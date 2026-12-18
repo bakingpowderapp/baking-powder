@@ -210,7 +210,6 @@ impl Params {
             Params::Freak(p) if p.slope == FreakSlope::Linear && p.count() > 1 && !at((freak::SUB_CUT.band, freak::SUB_CUT.name)) && !at(("MASTER", "SUB CUT SLOPE")) => sdk::dsp::crossover::half(sample_rate),
             Params::Chorus(p) => p.latency(sample_rate),
             Params::Flanger(p) => p.latency(sample_rate),
-            Params::FlangerN(p) => p.depth_of(name, sample_rate),
             Params::Phaser(p) => p.latency(sample_rate),
             Params::PhaserN(p) => p.latency(sample_rate),
             Params::Parallel(_) if matches!(name, "OUTPUT" | "WET" | "LEVEL") => usize::MAX,

@@ -60,7 +60,7 @@ impl Knobs {
     }
 
     fn crossing(&self, held_back: usize, farthest: f64) -> Crossing {
-        Crossing { share: eased(self.thru_zero) as f32, sign: (2.0 * eased(self.peak) - 1.0) as f32, ahead: held_back as f64 - self.center, held_back, farthest }
+        Crossing { share: eased(self.thru_zero) as f32, sign: (2.0 * eased(self.peak) - 1.0) as f32, held_back, farthest }
     }
 
     fn delay(&self, lfo: f64, longest: f64) -> f64 {
@@ -79,13 +79,44 @@ struct Cuts {
 struct Crossing {
     share: f32,
     sign: f32,
-    ahead: f64,
     held_back: usize,
     farthest: f64,
 }
 
+#[derive(Clone, Copy)]
+struct Sweep {
+    off_center: f64,
+    trim: f32,
+}
+
+struct Trail {
+    sweeps: Vec<Sweep>,
+    at: usize,
+    primed: bool,
+}
+
+impl Trail {
+    fn new(held_back: usize) -> Trail {
+        Trail { sweeps: vec![Sweep { off_center: 0.0, trim: 1.0 }; held_back.max(1)], at: 0, primed: false }
+    }
+
+    fn behind(&mut self, now: Sweep) -> Sweep {
+        if !self.primed {
+            self.sweeps.fill(now);
+            self.primed = true;
+        }
+        let then = std::mem::replace(&mut self.sweeps[self.at], now);
+        self.at = (self.at + 1) % self.sweeps.len();
+        then
+    }
+}
+
 fn eased(u: f64) -> f64 {
     u * u * (3.0 - 2.0 * u)
+}
+
+fn twin_trim(loop_gain: f32) -> f32 {
+    (1.0 - 0.5 * loop_gain * loop_gain).sqrt()
 }
 
 fn loop_gain(feedback: f64, sample_rate: f64) -> f32 {
@@ -124,6 +155,7 @@ struct Channel {
     allpass: f32,
     copy_reading: Option<f64>,
     copy_allpass: f32,
+    trail: Trail,
     held_lows: Ring,
     held_highs: Ring,
     dc: DcBlock,
@@ -141,6 +173,7 @@ impl Channel {
             allpass: 0.0,
             copy_reading: None,
             copy_allpass: 0.0,
+            trail: Trail::new(held_back),
             held_lows: Ring::new(held_back + 1),
             held_highs: Ring::new(held_back + 1),
             dc: DcBlock::default(),
@@ -157,6 +190,7 @@ impl Channel {
         self.allpass = 0.0;
         self.copy_reading = None;
         self.copy_allpass = 0.0;
+        self.trail.primed = false;
         self.held_lows.clear();
         self.held_highs.clear();
         self.dc = DcBlock::default();
@@ -181,8 +215,10 @@ impl Channel {
     fn tick(&mut self, x: f32, delay: f64, knobs: &Knobs, cuts: &Cuts, crossing: &Crossing, dc_pole: f32, tickle: f32) -> [f32; 2] {
         let at = self.read(delay);
         let delayed = allpass_read(&self.ring, at, &mut self.allpass);
-        let copy_at = self.read_copy((at + crossing.ahead).clamp(MIN_READ_DELAY, crossing.farthest));
+        let then = self.trail.behind(Sweep { off_center: at - knobs.center, trim: twin_trim(knobs.feedback) });
+        let copy_at = self.read_copy((crossing.held_back as f64 + then.off_center).clamp(MIN_READ_DELAY, crossing.farthest));
         let copy = allpass_read(&self.ring, copy_at, &mut self.copy_allpass);
+        let fixed = self.ring.tap(crossing.held_back);
         let fed = x + knobs.feedback * self.dc.tick(delayed, dc_pole);
         let darkened = self.high_cut.tick(f64::from(fed), &cuts.high);
         let looped = self.loop_split.tick(darkened, &cuts.low).highs as f32 + tickle;
@@ -198,7 +234,7 @@ impl Channel {
         if crossing.share == 0.0 {
             return plain;
         }
-        let crossed = [held_lows + 0.5 * (held_highs + crossing.sign * copy), held_lows + held_highs];
+        let crossed = [held_lows + 0.5 * then.trim * (fixed + crossing.sign * copy), held_lows + held_highs];
         [plain[0] + crossing.share * (crossed[0] - plain[0]), plain[1] + crossing.share * (crossed[1] - plain[1])]
     }
 }

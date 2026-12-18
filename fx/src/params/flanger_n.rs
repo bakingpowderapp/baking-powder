@@ -24,7 +24,6 @@ impl FlangerN {
     pub const MAX_LOW_CUT_HZ: f64 = 1000.0;
     pub const MIN_HIGH_CUT_HZ: f64 = 1000.0;
     pub const MAX_HIGH_CUT_HZ: f64 = 20_000.0;
-    const ON_INPUT: [&'static str; 5] = ["FEEDBACK", "LOW CUT", "LOW CUT SLOPE", "HIGH CUT", "HIGH CUT SLOPE"];
 
     pub fn held_back(sample_rate: f64) -> usize {
         (FlangerN::MAX_CENTER_MS * 0.001 * sample_rate).ceil() as usize
@@ -32,10 +31,6 @@ impl FlangerN {
 
     pub fn latency(&self, sample_rate: f64) -> usize {
         if self.thru_zero == ThruZero::Off { 0 } else { FlangerN::held_back(sample_rate) }
-    }
-
-    pub fn depth_of(&self, name: &str, sample_rate: f64) -> usize {
-        if FlangerN::ON_INPUT.contains(&name) { 0 } else { self.latency(sample_rate) }
     }
 }
 

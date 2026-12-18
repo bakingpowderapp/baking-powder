@@ -29,7 +29,7 @@ A multi-platform DAW in Rust. Every rule here is 35 words at most.
 ## Sound
 
 16. Playback must be flawless; live playing and recording are low priority.
-17. Core aims for warm analogue hardware sound; CPU cost is not a primary concern.
+17. CPU cost is not a primary concern.
 18. No effect runs away: at any setting, an input at or below full scale never grows into unbounded or extreme level. Hard pushing and clipping a few dB over are fine.
 19. Sound targets 48 kHz, 24-bit: playback, stored sounds and export. Keep full depth everywhere; higher sample rates aren't a goal.
 

@@ -460,7 +460,7 @@ impl Face {
         let mut offered = self.offered(cell).into_iter().map(|(option, _)| option);
         match direction.signum() {
             1 => offered.find(|&option| option > value),
-            -1 => offered.filter(|&option| option < value).last(),
+            -1 => offered.rfind(|&option| option < value),
             _ => None,
         }
     }

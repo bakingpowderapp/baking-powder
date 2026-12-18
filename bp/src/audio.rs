@@ -394,9 +394,9 @@ pub(crate) fn lane_of(layer: &Layer, place: usize) -> u64 {
 
 pub(crate) enum Insert {
     Midi { row: MidiRow, runner: Box<Runner>, stream: Box<Stream> },
-    Core { layer: Box<Layer>, core: Box<Core>, stream: Box<Stream>, l: Vec<f32>, r: Vec<f32>, pass: u64, level: Glide, heard: Option<Fade>, held: bool },
+    Core { layer: Box<Layer>, core: Box<Core>, stream: Box<Stream>, l: Vec<f32>, r: Vec<f32>, pass: u64, level: Glide, heard: Option<Fade>, held: bool, lane: Delay },
     Effect { slot: fx::Slot, unit: Effect, vision: Option<Box<Vision>>, capture: Option<Capture>, warm: Warm, engage: Engage, twin: Option<Box<Twin>> },
-    Bus { levels: [f32; BUSES], glides: [Glide; BUSES], master: usize, l: Vec<f32>, r: Vec<f32> },
+    Bus { levels: [f32; BUSES], glides: [Glide; BUSES], master: usize, l: Vec<f32>, r: Vec<f32>, sums: [Delay; 2] },
 }
 
 pub(crate) struct Twin {
@@ -460,11 +460,11 @@ impl Insert {
     fn new(row: Row, sample_rate: f64, max_frames: usize, twinned: bool) -> Insert {
         match row {
             Row::Midi(midi) => Insert::Midi { row: midi, runner: Box::new(Runner::new(midi.heard())), stream: Box::new(Stream::new(max_frames)) },
-            Row::Core(layer) => Insert::Core { layer: Box::new(layer), core: Box::new(Core::new(sample_rate, layer.patch)), stream: Box::new(Stream::new(max_frames)), l: vec![0.0; max_frames], r: vec![0.0; max_frames], pass: 0, level: Glide::at(layer.level as f32), heard: None, held: false },
+            Row::Core(layer) => Insert::Core { layer: Box::new(layer), core: Box::new(Core::new(sample_rate, layer.patch)), stream: Box::new(Stream::new(max_frames)), l: vec![0.0; max_frames], r: vec![0.0; max_frames], pass: 0, level: Glide::at(layer.level as f32), heard: None, held: false, lane: Delay::NONE },
             Row::Effect(slot) => Insert::Effect { slot, unit: Effect::new(slot.kind(), sample_rate, max_frames), vision: None, capture: None, warm: Warm::SETTLED, engage: Engage::new(slot.kind(), !slot.bypass, sample_rate, max_frames), twin: twinned.then(|| Box::new(Twin::new(&slot, sample_rate, max_frames))) },
             Row::Bus(bus) => {
                 let levels = bus.levels.map(|level| level as f32);
-                Insert::Bus { levels, glides: levels.map(Glide::at), master: bus.master, l: vec![0.0; max_frames], r: vec![0.0; max_frames] }
+                Insert::Bus { levels, glides: levels.map(Glide::at), master: bus.master, l: vec![0.0; max_frames], r: vec![0.0; max_frames], sums: [Delay::NONE, Delay::NONE] }
             }
         }
     }

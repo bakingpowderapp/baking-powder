@@ -1,4 +1,4 @@
-use super::{Insert, Line, RACK_ROWS, RowLag, moved_index};
+use super::{Delay, Insert, Line, RACK_ROWS, RowLag, moved_index};
 use sdk::dsp::{Fade, Shift, blend};
 
 pub(super) const FADE_SECONDS: f64 = 0.02;
@@ -31,7 +31,7 @@ impl Leaver {
     pub(crate) fn gone(&self) -> bool {
         match &self.going {
             Going::Unit(Insert::Effect { engage, .. }) => !engage.sounding(),
-            Going::Unit(Insert::Bus { glides, .. }) => glides.iter().all(|glide| glide.steady() == Some(1.0)),
+            Going::Unit(Insert::Bus { glides, sums, .. }) => glides.iter().all(|glide| glide.steady() == Some(1.0)) && sums.iter().all(Delay::quiet),
             Going::Unit(_) => true,
             Going::Sound { swell, .. } => swell.gone(),
         }
@@ -39,6 +39,10 @@ impl Leaver {
 
     pub(crate) fn splits(&self) -> bool {
         matches!(self.going, Going::Unit(Insert::Bus { .. }))
+    }
+
+    pub(crate) fn delays(&self) -> bool {
+        matches!(&self.going, Going::Unit(Insert::Bus { sums, .. }) if sums.iter().any(|sum| sum.offset > 0))
     }
 
     pub(crate) fn sounds(&self, carried: usize) -> Option<&Swell> {
@@ -62,6 +66,7 @@ pub(crate) struct Carried {
     pub(crate) home: usize,
     pub(crate) heard: Option<Fade>,
     pub(crate) rolled: u64,
+    pub(crate) lagged: u64,
 }
 
 impl Carried {
@@ -70,7 +75,7 @@ impl Carried {
             Insert::Core { heard, .. } => *heard,
             _ => None,
         };
-        Carried { insert, landing, home, heard, rolled: 0 }
+        Carried { insert, landing, home, heard, rolled: 0, lagged: 0 }
     }
 
     pub(crate) fn fed(&self) -> usize {

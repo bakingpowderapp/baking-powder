@@ -313,7 +313,13 @@ fn leave(pass: &Pass, leavers: Option<&mut Leavers>, left: &mut usize, upto: usi
         *left += 1;
         let lag = leaver.lag;
         match &mut leaver.going {
-            Going::Sound { core, swell } => pour_sound(cores.get_mut(*core).and_then(Option::as_mut), swell, pass.d, (!twin).then_some(pass.solo), l, r),
+            Going::Sound { core, swell } => {
+                let mut carried = cores.get_mut(*core).and_then(Option::as_mut);
+                if !twin && let Some(carried) = carried.as_deref_mut() {
+                    lag_carried(carried, pass.d.generation, l.len());
+                }
+                pour_sound(carried, swell, pass.d, (!twin).then_some(pass.solo), l, r);
+            }
             Going::Unit(Insert::Bus { glides, l: aside_l, r: aside_r, .. }) => {
                 if !twin {
                     for glide in glides.iter_mut() {
@@ -368,13 +374,24 @@ fn bus_join(glide: &Glide, l: &mut [f32], r: &mut [f32], aside_l: &[f32], aside_
     }
 }
 
-fn rejoin(leavers: Option<&Leavers>, l: &mut [f32], r: &mut [f32]) {
+fn lag_carried(carried: &mut Carried, generation: u64, n: usize) {
+    if let Insert::Core { lane, l, r, .. } = &mut carried.insert
+        && lane.offset > 0
+        && carried.lagged != generation
+    {
+        lane.apply(&mut l[..n], &mut r[..n]);
+        carried.lagged = generation;
+    }
+}
+
+fn rejoin(leavers: Option<&mut Leavers>, twin: bool, l: &mut [f32], r: &mut [f32]) {
     let Some(leavers) = leavers else {
         return;
     };
     let count = leavers.chain.iter().take_while(|held| held.is_some()).count();
-    for leaver in leavers.chain[..count].iter().rev().flatten() {
-        if let Going::Unit(Insert::Bus { glides, l: aside_l, r: aside_r, .. }) = &leaver.going {
+    for leaver in leavers.chain[..count].iter_mut().rev().flatten() {
+        if let Going::Unit(Insert::Bus { glides, l: aside_l, r: aside_r, sums: [sum, twin_sum], .. }) = &mut leaver.going {
+            if twin { twin_sum } else { sum }.apply(l, r);
             bus_join(&glides[1], l, r, aside_l, aside_r);
         }
     }
@@ -454,7 +471,7 @@ pub(super) fn run_twin(rows: &Rows, leaving: &Mutex<Leavers>, pass: &Pass, l: &m
         }
     }
     leave(pass, leavers.as_deref_mut(), &mut left, usize::MAX, true, l, r);
-    rejoin(leavers.as_deref(), l, r);
+    rejoin(leavers.as_deref_mut(), true, l, r);
     drop(leavers);
     let Some(position) = split else {
         return whole;
@@ -504,7 +521,7 @@ pub(in crate::audio) fn run_rows(rows: &Rows, leaving: &Mutex<Leavers>, host: Ho
         pour(&pass, insert, position, l, r);
     }
     leave(&pass, leavers.as_deref_mut(), &mut left, usize::MAX, false, l, r);
-    rejoin(leavers.as_deref(), l, r);
+    rejoin(leavers.as_deref_mut(), false, l, r);
 }
 
 fn lingers(insert: &Insert, n: usize) -> bool {
@@ -578,7 +595,7 @@ pub(super) fn run_routed(rows: &Rows, leaving: &Mutex<Leavers>, pass: &Pass, l: 
         }
     }
     leave(pass, leavers.as_deref_mut(), &mut left, usize::MAX, false, l, r);
-    rejoin(leavers.as_deref(), l, r);
+    rejoin(leavers.as_deref_mut(), false, l, r);
     drop(leavers);
     pass.meters.gauges(pass.host).linger(sounding, pass.d.batches);
     let Some(position) = split else {

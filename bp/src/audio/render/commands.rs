@@ -118,7 +118,7 @@ impl Renderer {
         if self.closed_at.is_some() && !self.closing.silent() {
             return;
         }
-        if self.pending[..ready].iter().any(|message| matches!(message, Message::Split | Message::Mend(_) | Message::Sweep(_)) || (!self.quiet && matches!(message, Message::Clear)) || (self.playing && matches!(message, Message::Timing(plan) if plan.moves))) {
+        if self.pending[..ready].iter().any(|message| matches!(message, Message::Split | Message::Mend(_) | Message::Sweep(_)) || (!self.quiet && matches!(message, Message::Clear)) || (self.playing && (matches!(message, Message::Timing(plan) if plan.moves) || self.crosses(message)))) {
             self.ready = ready;
             self.splice = self.splice.down();
             return;
@@ -128,6 +128,13 @@ impl Renderer {
             return;
         }
         self.install_ready(ready);
+    }
+
+    fn crosses(&self, message: &Message) -> bool {
+        let Message::InsertRow { host, insert: Insert::Bus { .. }, .. } = message else {
+            return false;
+        };
+        self.table.leaving(*host).and_then(grab).is_some_and(|leavers| leavers.chain.iter().map_while(Option::as_ref).any(Leaver::delays))
     }
 
     fn roomy(&mut self, ready: usize) -> usize {
@@ -999,6 +1006,9 @@ impl Renderer {
             self.retire(Displaced::Insert(insert));
             return;
         };
+        if matches!(insert, Insert::Bus { .. }) && (self.splice == Splice::Held || self.splice.reached()) {
+            self.part_buses(host, rows);
+        }
         let len = Table::len(rows);
         if len >= RACK_ROWS {
             self.retire(Displaced::Insert(insert));
@@ -1016,6 +1026,18 @@ impl Renderer {
         if notes && !joined && !returned {
             self.release(host, rows);
         }
+    }
+
+    fn part_buses(&self, host: Host, rows: &Rows) {
+        let Some(mut leavers) = self.table.leaving(host).and_then(grab) else {
+            return;
+        };
+        for held in &mut leavers.chain {
+            if let Some(leaver) = held.take_if(|leaver| leaver.delays()) {
+                self.settle_leaver(rows, leaver);
+            }
+        }
+        leavers_compact(&mut leavers);
     }
 
     fn reshape(&self, host: Host, change: impl FnOnce(&mut TrackPlan)) {
@@ -1043,7 +1065,10 @@ impl Renderer {
         let lag = if leaves { self.lag_at(host, index) } else { RowLag::default() };
         let rank = self.rank(host, index);
         let landed = self.carrying(host, index);
-        let gone = grab(&rows[index]).and_then(|mut row| row.take());
+        let mut gone = grab(&rows[index]).and_then(|mut row| row.take());
+        if let Some(insert) = gone.as_mut().filter(|_| goes || splits) {
+            self.carry_lines(host, index, insert);
+        }
         shift(index, len - 1, |at| swap_slots(&rows[at], &rows[at + 1]));
         self.reshape(host, |plan| plan.removed(index));
         self.shift_leavers(host, |leavers| leavers_removed(leavers, index));
@@ -1131,10 +1156,23 @@ impl Renderer {
         let Some(cell) = host.track().and_then(|track| self.table.tracks.get(track)) else {
             return false;
         };
+        let lanes = places == 1;
         let room = grab(&cell.leaving).is_some_and(|leavers| leavers.room() >= places && leavers.free_core().is_some());
-        let plain = peek(&cell.strip).is_some_and(|strip| strip.plan.as_deref().is_none_or(|plan| plan.plain(index)));
-        let sounding = grab(&rows[index]).is_some_and(|row| matches!(row.as_ref(), Some(Insert::Core { core, l, r, held: false, .. }) if core.active() || l.iter().chain(r.iter()).any(|sample| sample.abs() > QUIET)));
+        let (plain, lane) = peek(&cell.strip).map_or((false, false), |strip| match strip.plan.as_deref() {
+            Some(plan) if lanes => (plan.carriable(index), !plan.lane_quiet(index)),
+            Some(plan) => (plan.plain(index), false),
+            None => (true, false),
+        });
+        let sounding = grab(&rows[index]).is_some_and(|row| matches!(row.as_ref(), Some(Insert::Core { core, l, r, held: false, .. }) if lane || core.active() || l.iter().chain(r.iter()).any(|sample| sample.abs() > QUIET)));
         room && plain && sounding && !banded(rows, index)
+    }
+
+    fn carry_lines(&self, host: Host, index: usize, insert: &mut Insert) {
+        self.reshape(host, |plan| match insert {
+            Insert::Core { lane, .. } => *lane = plan.take_lane(index),
+            Insert::Bus { sums, .. } => *sums = plan.take_sums(index),
+            Insert::Midi { .. } | Insert::Effect { .. } => {}
+        });
     }
 
     fn carrying(&self, host: Host, row: usize) -> Option<usize> {
@@ -1224,7 +1262,7 @@ impl Renderer {
         let Some(mut leavers) = grab(leaving) else {
             return false;
         };
-        let same = |carried: &Carried| carried.landing.is_none() && matches!(&carried.insert, Insert::Core { layer: theirs, .. } if !layer.id.is_none() && layer.id.same(theirs.id) && layer.seed == theirs.seed);
+        let same = |carried: &Carried| carried.landing.is_none() && matches!(&carried.insert, Insert::Core { layer: theirs, lane, .. } if lane.offset == 0 && !layer.id.is_none() && layer.id.same(theirs.id) && layer.seed == theirs.seed);
         let found = leavers.chain.iter().flatten().filter(|leaver| leaver.before == index).find_map(|leaver| match &leaver.going {
             Going::Sound { core, .. } if leavers.cores[*core].as_ref().is_some_and(same) => Some(*core),
             _ => None,
@@ -1242,7 +1280,7 @@ impl Renderer {
 
     fn arrive(&self, rows: &Rows, row: usize, mut unit: Insert) {
         if let Some(mut slot) = rows.get(row).and_then(grab)
-            && let Some(Insert::Core { layer, core, stream, l, r, pass, level, heard, held: held @ true }) = slot.as_mut()
+            && let Some(Insert::Core { layer, core, stream, l, r, pass, level, heard, held: held @ true, .. }) = slot.as_mut()
             && let Insert::Core { layer: was, core: running, stream: fed, l: out_l, r: out_r, pass: rendered, level: glide, heard: fade, .. } = &mut unit
         {
             std::mem::swap(core, running);

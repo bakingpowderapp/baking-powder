@@ -160,7 +160,7 @@ pub(crate) struct Delay {
 }
 
 impl Delay {
-    const NONE: Delay = Delay { offset: 0, line: Line::empty(), warm: Warm::SETTLED };
+    pub(crate) const NONE: Delay = Delay { offset: 0, line: Line::empty(), warm: Warm::SETTLED };
 
     fn of(offset: usize, max_frames: usize) -> Delay {
         if offset == 0 { Delay::NONE } else { Delay { offset, line: Line::new(offset + max_frames), warm: Warm::SETTLED } }
@@ -175,6 +175,10 @@ impl Delay {
 
     pub(crate) fn rest(&mut self) {
         self.warm = Warm::of(self.offset);
+    }
+
+    pub(crate) fn quiet(&self) -> bool {
+        self.offset == 0 || self.line.peak(0, self.offset.min(self.line.len())) <= QUIET
     }
 
     fn adopt(&mut self, old: &mut Delay, playing: bool) {
@@ -327,6 +331,37 @@ impl TrackPlan {
         };
         let lines = [&planned.before, &planned.twin_before];
         lines.into_iter().chain(planned.folds.iter().flat_map(|fold| [&fold.lane, &fold.sum, &fold.twin_lane, &fold.twin_sum])).all(|line| line.offset == 0)
+    }
+
+    pub(crate) fn carriable(&self, row: usize) -> bool {
+        let Some((&was, planned)) = self.layout.get(row).and_then(|was| Some((was, self.rows.get(*was)?))) else {
+            return true;
+        };
+        let lines = [&planned.before, &planned.twin_before, &planned.pre, &planned.twin_pre];
+        let folds = planned.folds.iter().flat_map(|fold| [(fold.core != was).then_some(&fold.lane), Some(&fold.sum), Some(&fold.twin_lane), Some(&fold.twin_sum)]).flatten();
+        lines.into_iter().chain(folds).all(|line| line.offset == 0)
+    }
+
+    pub(crate) fn lane_quiet(&self, row: usize) -> bool {
+        self.fold(row).is_none_or(|fold| fold.lane.quiet())
+    }
+
+    fn fold(&self, row: usize) -> Option<&FoldPlan> {
+        let was = *self.layout.get(row)?;
+        self.rows.get(was)?.folds.iter().find(|fold| fold.core == was)
+    }
+
+    fn fold_mut(&mut self, row: usize) -> Option<&mut FoldPlan> {
+        let was = *self.layout.get(row)?;
+        self.rows.get_mut(was)?.folds.iter_mut().find(|fold| fold.core == was)
+    }
+
+    pub(crate) fn take_lane(&mut self, row: usize) -> Delay {
+        self.fold_mut(row).map_or(Delay::NONE, |fold| std::mem::replace(&mut fold.lane, Delay::NONE))
+    }
+
+    pub(crate) fn take_sums(&mut self, row: usize) -> [Delay; 2] {
+        self.fold_mut(row).map_or([Delay::NONE, Delay::NONE], |fold| [std::mem::replace(&mut fold.sum, Delay::NONE), std::mem::replace(&mut fold.twin_sum, Delay::NONE)])
     }
 
     pub(crate) fn lag_at(&self, row: usize) -> Option<RowLag> {

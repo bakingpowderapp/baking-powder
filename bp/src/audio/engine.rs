@@ -265,6 +265,8 @@ pub(crate) struct Strip {
     pub(super) listened: bool,
     pub(super) doubled: bool,
     pub(super) group: Option<usize>,
+    pub(super) route: Gate,
+    pub(super) was: Option<usize>,
     pub(super) members: u64,
     pub(super) inputs: u64,
     pub(super) cost: f32,
@@ -282,6 +284,25 @@ pub(crate) struct Strip {
     pub(super) signal_r: Vec<f32>,
     pub(super) plan: Option<Box<TrackPlan>>,
     pub(super) twin: Option<Box<TwinLines>>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Lean {
+    route: Gate,
+    toward: bool,
+}
+
+impl Lean {
+    pub(super) const FULL: Lean = Lean { route: Gate::OPEN, toward: true };
+
+    pub(super) fn steady(&self) -> bool {
+        self.route.steady()
+    }
+
+    pub(super) fn gain(&self, frame: usize) -> f32 {
+        let share = self.route.gain(frame);
+        if self.toward { share } else { 1.0 - share }
+    }
 }
 
 pub(crate) struct TwinLines {
@@ -326,7 +347,7 @@ pub(super) struct Signal<'a> {
 
 impl Strip {
     pub(super) const fn empty() -> Strip {
-        Strip { id: RowId::NONE, l: Vec::new(), r: Vec::new(), pre_l: Vec::new(), pre_r: Vec::new(), gain: Fader::UNITY, ride: Ride::STILL, heard: Gate::OPEN, pours: Gate::OPEN, unmuted: true, listened: false, doubled: false, group: None, members: 0, inputs: 0, cost: 0.0, core_cost: 0.0, sends: Sends::SHUT, core_solo: None, pass: 0, plays: Vec::new(), gone: Vec::new(), gone_at: 0, waiting: None, out: Line::empty(), pre: Line::empty(), signal_l: Vec::new(), signal_r: Vec::new(), plan: None, twin: None }
+        Strip { id: RowId::NONE, l: Vec::new(), r: Vec::new(), pre_l: Vec::new(), pre_r: Vec::new(), gain: Fader::UNITY, ride: Ride::STILL, heard: Gate::OPEN, pours: Gate::OPEN, unmuted: true, listened: false, doubled: false, group: None, route: Gate::OPEN, was: None, members: 0, inputs: 0, cost: 0.0, core_cost: 0.0, sends: Sends::SHUT, core_solo: None, pass: 0, plays: Vec::new(), gone: Vec::new(), gone_at: 0, waiting: None, out: Line::empty(), pre: Line::empty(), signal_l: Vec::new(), signal_r: Vec::new(), plan: None, twin: None }
     }
 
     pub(super) fn signal(&self) -> Signal<'_> {
@@ -350,6 +371,7 @@ impl Strip {
         self.ride.settle();
         self.heard.settle();
         self.pours.settle();
+        self.route.settle();
     }
 
     pub(super) fn sounds(&self) -> bool {
@@ -374,11 +396,45 @@ impl Strip {
         self.pours.turn(fresh.pours.on(), sample_rate);
         self.unmuted = fresh.unmuted;
         self.core_solo = fresh.core_solo;
-        self.group = fresh.group;
+        self.reroute(fresh.group, sample_rate);
+    }
+
+    pub(super) fn reroute(&mut self, group: Option<usize>, sample_rate: f64) {
+        if group == self.group {
+            return;
+        }
+        if self.unplayed() {
+            self.route.settle();
+        } else if self.route.steady() {
+            self.was = self.group;
+            self.route.snap(false);
+            self.route.turn(true, sample_rate);
+        } else if group == self.was || self.route.leads() {
+            self.was = self.group;
+            self.route.mirror();
+        }
+        self.group = group;
     }
 
     pub(super) fn regroup(&mut self, map: impl Fn(usize) -> Option<usize>) {
-        self.group = self.group.and_then(map);
+        self.group = self.group.and_then(&map);
+        let was = self.was.map(&map);
+        self.was = was.flatten();
+        if was == Some(None) || self.was == self.group {
+            self.route.settle();
+        }
+    }
+
+    pub(super) fn groups(&self) -> [Option<usize>; 2] {
+        [self.group, self.was.filter(|_| !self.route.steady())]
+    }
+
+    pub(super) fn routes(&self, to: Option<usize>) -> bool {
+        self.group == to || (!self.route.steady() && self.was == to)
+    }
+
+    pub(super) fn lean(&self, to: Option<usize>) -> Lean {
+        Lean { route: self.route, toward: self.group == to }
     }
 
     pub(super) fn charge(&mut self, spent: Duration, cores: u64, frames: usize) {
@@ -976,16 +1032,24 @@ impl Table {
             let Some(source) = peek(&cell.strip).filter(|source| source.l.len() >= n) else {
                 continue;
             };
+            if !source.routes(Some(index)) {
+                continue;
+            }
             let offset = source.plan.as_ref().map_or(0, |plan| plan.to_group);
-            if source.pours.steady() {
+            let lean = source.lean(Some(index));
+            if source.pours.steady() && lean.steady() {
                 if source.pours.on() {
                     source.out.add(offset, 1.0, l, r);
                 }
             } else {
-                source.out.add_by(offset, |i| source.pours.gain(i), l, r);
+                source.out.add_by(offset, |i| source.pours.gain(i) * lean.gain(i), l, r);
             }
             if let Some(twin) = twin.as_deref_mut().filter(|_| source.unmuted) {
-                source.signal().out.add(offset, 1.0, &mut twin.l[..n], &mut twin.r[..n]);
+                if lean.steady() {
+                    source.signal().out.add(offset, 1.0, &mut twin.l[..n], &mut twin.r[..n]);
+                } else {
+                    source.signal().out.add_by(offset, |i| lean.gain(i), &mut twin.l[..n], &mut twin.r[..n]);
+                }
             }
         }
     }
@@ -1120,6 +1184,7 @@ impl Table {
         let n = d.frames;
         strip.heard.step(n);
         strip.pours.step(n);
+        strip.route.step(n);
         strip.sends.step(n);
         if strip.l.len() < n || strip.pre_l.len() < n || strip.signal_l.len() < n {
             strip.pass = d.generation;

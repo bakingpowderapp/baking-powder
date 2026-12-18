@@ -279,6 +279,15 @@ impl Swell {
     pub(crate) fn full(&self) -> bool {
         self.on && self.at == self.span
     }
+
+    fn mirror(&mut self) {
+        self.from = self.span - self.from;
+        self.at = self.span - self.at;
+    }
+
+    fn leads(&self) -> bool {
+        2 * self.at >= self.span
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -334,6 +343,16 @@ impl Gate {
             None if self.on => 1.0,
             None => 0.0,
         }
+    }
+
+    pub(crate) fn mirror(&mut self) {
+        if let Some(swell) = &mut self.swell {
+            swell.mirror();
+        }
+    }
+
+    pub(crate) fn leads(&self) -> bool {
+        self.swell.map_or(self.on, |swell| swell.leads())
     }
 }
 

@@ -219,7 +219,7 @@ impl Renderer {
                     }
                     strip.unmuted = unmuted;
                     self.replan |= strip.group != group;
-                    strip.group = group;
+                    strip.reroute(group, sample_rate);
                 }
             }
             Message::Sends { track, amounts } => {

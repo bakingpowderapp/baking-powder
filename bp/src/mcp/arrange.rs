@@ -2,7 +2,7 @@ use super::write::{Did, Edit, Placed, Shift, Shifted};
 use super::notes::Filter;
 use super::{bands, path, presets, tools};
 use crate::arp::MidiRow;
-use crate::flatten::{self, Flattened};
+use crate::flatten;
 use crate::roll;
 use sdk::json::{Json, tidy};
 use crate::project::codec::clip_from_json;
@@ -1548,51 +1548,33 @@ pub(super) fn flattened(app: &dyn tools::Host, document: &Json, steps: &[String]
         return Err(format!("{at} is a {kind} row; flatten takes a midi row{ducks}"));
     }
     let marks = marks_of(document);
-    let printed = |project: &Project, track: usize| {
-        let clips = &project.tracks[track].clips;
-        format!("{} printed over {}", counted(clips.iter().map(|clip| clip.notes.len()).sum(), "note"), counted(clips.len(), "clip"))
-    };
     if let Some(reason) = flatten::refusal(&project, index, row) {
-        let whole = if reason == flatten::CORES { "; the flatten tool still turns a whole track into audio, as FLATTEN in the app's header" } else { "" };
-        return Err(format!("{at} can't be flattened: {reason}{whole}"));
+        let why = match reason {
+            flatten::CORES => "; the flatten tool still turns a whole track into audio, as FLATTEN in the app's header",
+            flatten::UNPLAYED => "; the track's Core sits above it or in the other bus, and flatten prints only in place, on the row's own track, which needs the Core below the row in its bus",
+            flatten::BUS_MIDI => "; it sits in bus 1, and its print, laid in the track's clips, would reach bus 2's midi rows too, the last of which gives tracks following this one their notes, so flatten takes a bus 1 row only while bus 2 holds none",
+            _ => "",
+        };
+        return Err(format!("{at} can't be flattened: {reason}{why}"));
     }
     let sent = app.sent(&project);
     let was = project.tracks[index].clone();
-    match flatten::row(&mut project, index, row, &sent) {
-        Flattened::Nothing => Err(format!("{at} has nothing to flatten")),
-        Flattened::Printed => {
-            let now = &project.tracks[index];
-            let fed = (0..row).filter(|&above| was.rack[above] != now.rack[above]).count();
-            let above = tally(fed, "midi row", " feeding it").map_or_else(String::new, |rows| format!(", and so are the {rows}, their forceKey off too"));
-            let clips = if was.clips.len() == now.clips.len() { String::new() } else { format!(", {} before", was.clips.len()) };
-            let mut did = format!("Flattened {at}: {}{clips}, its arp off, velocity 127 and transposeSemitones 0{above}", printed(&project, index));
-            if let Some(lanes) = lanes_said(was.automation.curves.len() - now.automation.curves.len(), was.automation.lfos.len() - now.automation.lfos.len()) {
-                did.push_str(&format!("; {lanes} on the midi rows printed dropped, the print holding what they did"));
-            }
-            if let Some(source) = was.follows {
-                did.push_str(&format!("; follows {source} dropped, the print holding the notes it gave"));
-            }
-            edits(&project, document, Scope::Track(index), marks, marks, &Did::plain(did))
-        }
-        Flattened::Split { removed, copied, muted } => {
-            let landed = index + 1;
-            let mut did = format!("Flattened {at} onto a new track, tracks/{landed} {}: {}, {} moved there off tracks/{index}", project.tracks[landed].name, printed(&project, landed), counted(removed.count_ones() as usize, "row"));
-            if muted {
-                did.push_str("; no Core played this row, so the new track is muted and holds a stock Core");
-            }
-            if copied {
-                did.push_str("; the effects below it are copied there");
-            }
-            if let Some(lanes) = aimed(&was.automation, |aim| aim == row) {
-                did.push_str(&format!("; {lanes} on {at} dropped, the print holding what they did"));
-            }
-            let followers = project.tracks.iter().filter(|track| track.follows == Some(landed)).count();
-            if let Some(tracks) = tally(followers, "track", &format!(" following tracks/{index} now follow tracks/{landed}, which sends the notes they followed")) {
-                did.push_str(&format!("; {tracks}"));
-            }
-            edits(&project, document, Scope::Whole, marks, marks, &Did::plain(did)).map(|edits| shifting(edits, vec![Shift::Insert(landed)]))
-        }
+    if !flatten::row(&mut project, index, row, &sent) {
+        return Err(format!("{at} has nothing to flatten"));
     }
+    let now = &project.tracks[index];
+    let fed = (0..row).filter(|&above| was.rack[above] != now.rack[above]).count();
+    let above = tally(fed, "midi row", " feeding it").map_or_else(String::new, |rows| format!(", and so are the {rows}, their forceKey off too"));
+    let printed = format!("{} printed over {}", counted(now.clips.iter().map(|clip| clip.notes.len()).sum(), "note"), counted(now.clips.len(), "clip"));
+    let clips = if was.clips.len() == now.clips.len() { String::new() } else { format!(", {} before", was.clips.len()) };
+    let mut did = format!("Flattened {at}: {printed}{clips}, its arp off, velocity 127 and transposeSemitones 0{above}");
+    if let Some(lanes) = lanes_said(was.automation.curves.len() - now.automation.curves.len(), was.automation.lfos.len() - now.automation.lfos.len()) {
+        did.push_str(&format!("; {lanes} on the midi rows printed dropped, the print holding what they did"));
+    }
+    if let Some(source) = was.follows {
+        did.push_str(&format!("; follows {source} dropped, the print holding the notes it gave"));
+    }
+    edits(&project, document, Scope::Track(index), marks, marks, &Did::plain(did))
 }
 
 fn named(places: &[String]) -> String {

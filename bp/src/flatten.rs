@@ -1,5 +1,5 @@
 use crate::arp::MidiRow;
-use crate::project::{self, Aim, Automation, BEATS_PER_BAR, Clip, Host, Layer, Note, Project, Row, SongNote, Track, copies, places};
+use crate::project::{self, Aim, BEATS_PER_BAR, Clip, Note, Project, Row, SongNote, copies, places};
 
 pub struct Sent {
     tracks: Vec<Vec<Vec<SongNote>>>,
@@ -158,37 +158,14 @@ pub fn print(template: &[Clip], notes: &[SongNote], end: i32) -> Vec<Clip> {
     laid
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Flattened {
-    Nothing,
-    Printed,
-    Split { removed: u64, copied: bool, muted: bool },
-}
-
 pub const CORES: &str = "Track has more than one Core";
+pub const UNPLAYED: &str = "Row does not play the Core";
+pub const BUS_MIDI: &str = "Bus 2 holds a MIDI row";
 const BYPASSED: &str = "Row is bypassed";
 const ARP_OFF: &str = "Arp is off";
-const FULL: &str = "Song is full";
-const TRACK_LFO: &str = "Volume or send LFO would change";
-const SIGNAL: &str = "Another row takes its signal";
 
-fn chain_of(rack: &[Row], row: usize) -> (usize, Vec<usize>) {
-    let reach = project::reach(rack, row).end;
-    let chain = (row..reach).filter(|&at| at == row || (rack[at].takes_notes() && feeding(rack, at).any(|above| above == row))).collect();
-    (reach, chain)
-}
-
-fn left_outside(rack: &[Row], chain: &[usize]) -> bool {
-    rack.iter().enumerate().any(|(at, entry)| entry.is_core() && !chain.contains(&at)) || last_midi(rack).is_some_and(|last| !chain.contains(&last))
-}
-
-fn restarting(automation: &Automation) -> bool {
-    automation.lfos.iter().any(|lfo| lfo.aim.row().is_none() && lfo.restarting() && (lfo.amount > 0.0 || automation.curves.iter().any(|curve| curve.lfo.is_some() && curve.aim == lfo.aim)))
-}
-
-fn signalled(project: &Project, index: usize) -> bool {
-    let racks = project.tracks.iter().map(|track| &track.rack).chain(project.sends.iter().map(|send| &send.rack)).chain(std::iter::once(&project.master.rack));
-    racks.flatten().any(|entry| matches!(entry, Row::Effect(slot) if slot.source().is_some_and(|(source, _)| source == index)))
+fn chain_of(rack: &[Row], row: usize) -> Vec<usize> {
+    (row..project::reach(rack, row).end).filter(|&at| at == row || (rack[at].takes_notes() && feeding(rack, at).any(|above| above == row))).collect()
 }
 
 pub fn refusal(project: &Project, index: usize, row: usize) -> Option<&'static str> {
@@ -200,89 +177,44 @@ pub fn refusal(project: &Project, index: usize, row: usize) -> Option<&'static s
     if rack.iter().filter(|entry| entry.is_core()).count() > 1 {
         return Some(CORES);
     }
+    let chain = chain_of(rack, row);
+    if rack.iter().enumerate().any(|(at, entry)| entry.is_core() && !chain.contains(&at)) {
+        return Some(UNPLAYED);
+    }
+    if last_midi(rack).is_some_and(|last| !chain.contains(&last)) {
+        return Some(BUS_MIDI);
+    }
     if midi.bypass {
         return Some(BYPASSED);
     }
-    if !midi.arp.on {
-        return Some(ARP_OFF);
-    }
-    let (_, chain) = chain_of(rack, row);
-    if !left_outside(rack, &chain) {
-        return None;
-    }
-    if project.tracks.len() >= project::TRACKS {
-        return Some(FULL);
-    }
-    if restarting(&track.automation) {
-        return Some(TRACK_LFO);
-    }
-    signalled(project, index).then_some(SIGNAL)
+    (!midi.arp.on).then_some(ARP_OFF)
 }
 
-pub fn row(project: &mut Project, index: usize, row: usize, sent: &Sent) -> Flattened {
+pub fn row(project: &mut Project, index: usize, row: usize, sent: &Sent) -> bool {
     let Some(track) = project.tracks.get(index) else {
-        return Flattened::Nothing;
+        return false;
     };
-    let Some(Row::Midi(midi)) = track.rack.get(row).copied() else {
-        return Flattened::Nothing;
-    };
-    if refusal(project, index, row).is_some() {
-        return Flattened::Nothing;
+    if !track.rack.get(row).is_some_and(Row::is_midi) || refusal(project, index, row).is_some() {
+        return false;
     }
     let printed = sent.notes(index, row).to_vec();
-    let rack = track.rack.clone();
-    let (reach, chain) = chain_of(&rack, row);
-    let downstream = |at: usize| chain.contains(&at) || (row..reach).contains(&at) && rack[at].is_effect();
-    let last = last_midi(&rack);
-    let outside = left_outside(&rack, &chain);
+    let feeders: Vec<usize> = feeding(&track.rack, row).filter(|&at| track.rack[at].is_midi()).collect();
     let fed = project.fed_by(index);
     let template = if fed == 0 { track.clips.clone() } else { spans(project.tracks.iter().enumerate().filter(|(source, _)| (fed | 1 << index) & (1 << source) != 0).flat_map(|(_, source)| &source.clips)) };
     let clips = print(&template, &printed, project.limit());
-    if !outside {
-        let feeders: Vec<usize> = feeding(&rack, row).filter(|&at| rack[at].is_midi()).collect();
-        let track = &mut project.tracks[index];
-        for &at in &feeders {
-            if let Row::Midi(midi) = &mut track.rack[at] {
-                *midi = written(*midi);
-                if at < row {
-                    midi.force_key = false;
-                }
-            }
-        }
-        let baked = |aimed: Option<usize>| aimed.is_some_and(|aimed| feeders.contains(&aimed));
-        track.automation.curves.retain(|curve| !baked(curve.aim.row()));
-        track.automation.lfos.retain(|lfo| !baked(lfo.aim.row()));
-        track.clips = clips;
-        track.follows = None;
-        return Flattened::Printed;
-    }
-    let cored = chain.iter().any(|&at| rack[at].is_core());
-    let moved: Vec<usize> = (row..reach).filter(|&at| downstream(at) && (cored || !rack[at].is_effect())).collect();
-    let landing = |at: usize| moved.iter().position(|&kept| kept == at);
-    let mut split_rack: Vec<Row> = moved.iter().map(|&at| if at == row { Row::Midi(written(midi)) } else { rack[at] }).collect();
-    if !cored {
-        split_rack.push(Row::Core(Layer::DEFAULT));
-    }
-    project::set_level(&mut split_rack, 0, project::level(&rack, usize::from(project::split(&rack).is_some_and(|at| at < row))));
-    let track = &project.tracks[index];
-    let lfos = track.automation.lfos.iter().filter(|lfo| lfo.aim.row() != Some(row)).cloned().filter_map(|mut lfo| lfo.aim.remap(&landing).then_some(lfo)).collect();
-    let curves = track.automation.curves.iter().filter(|curve| curve.aim.row() != Some(row)).cloned().filter_map(|mut curve| curve.aim.remap(&landing).then_some(curve)).collect();
-    let copied = cored && moved.iter().any(|&at| rack[at].is_effect());
-    let split = Track { id: String::new(), name: String::new(), brief: String::new(), sound: track.sound.clone(), sound_desc: track.sound_desc.clone(), solo: track.solo, mute: track.mute || !cored, gain: track.gain, delay_ms: track.delay_ms, sends: track.sends, rack: split_rack, clips, automation: Automation { curves, lfos }, audio: false, group: false, inside: false, folded: false, follows: None };
-    let carries = last.is_some_and(|last| chain.contains(&last));
-    let removed: Vec<usize> = chain.iter().copied().filter(|&at| !rack[at].is_effect()).collect();
-    for &at in removed.iter().rev() {
-        project.remove_row(Host::Track(index), at);
-    }
-    project.tidy_rack(Host::Track(index));
-    project.add_track(index + 1, split);
-    project.settle_signals(Host::Track(index + 1));
-    if carries {
-        for follower in &mut project.tracks {
-            if follower.follows == Some(index) {
-                follower.follows = Some(index + 1);
+    let track = &mut project.tracks[index];
+    for &at in &feeders {
+        if let Row::Midi(midi) = &mut track.rack[at] {
+            *midi = written(*midi);
+            if at < row {
+                midi.force_key = false;
             }
         }
     }
-    Flattened::Split { removed: removed.iter().fold(0, |bits, &at| bits | 1 << at), copied, muted: !cored }
+    let baked = |aimed: Option<usize>| aimed.is_some_and(|aimed| feeders.contains(&aimed));
+    track.automation.curves.retain(|curve| !baked(curve.aim.row()));
+    track.automation.lfos.retain(|lfo| !baked(lfo.aim.row()));
+    track.clips = clips;
+    track.follows = None;
+    true
 }

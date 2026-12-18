@@ -5,9 +5,6 @@ use super::edit::{Clipboard, Setting};
 const MATCH_ALL: &str = "MATCH ALL";
 const RACK: &str = "RACK";
 const BACK_TO_ONE: &str = "BACK TO 1";
-const FLATTEN: &str = "FLATTEN";
-const COPIED: &str = "EFFECTS SPLIT";
-const MUTED: &str = "PRINTED MUTED";
 
 impl App {
     pub(super) fn flatten(&mut self, host: Host, row: usize) {
@@ -18,20 +15,7 @@ impl App {
             return;
         };
         let sent = audio::sent(&self.project);
-        let name = self.project.tracks[index].name.clone();
-        let held = self.held_strip();
-        match flatten::row(&mut self.project, index, row, &sent) {
-            flatten::Flattened::Split { removed, copied, muted } => {
-                self.inserted(index + 1, &[MIDI], 1);
-                let gone: Vec<usize> = (0..RACK_ROWS).rev().filter(|at| removed & (1 << at) != 0).collect();
-                let moved: Vec<Option<usize>> = (0..RACK_ROWS).map(|row| gone.iter().try_fold(row, |row, &at| removed_index(row, at))).collect();
-                self.rows_removed(host, &moved, held);
-                self.select(index + 1);
-                let reason = if muted { Some(MUTED) } else if copied { Some(COPIED) } else { None };
-                self.notice = reason.map(|reason| Notice { band: FLATTEN, name, reason });
-            }
-            flatten::Flattened::Printed | flatten::Flattened::Nothing => {}
-        }
+        flatten::row(&mut self.project, index, row, &sent);
     }
 
     pub(super) fn match_all(&mut self, host: Host, row: usize) {

@@ -51,6 +51,7 @@ pub(crate) fn description(kind: Kind, key: &str) -> Option<&'static str> {
         (Kind::FlangerN, "spread") => "right LFO phase ahead of the left; 1 is half a cycle, 180°, and 0 sweeps both alike",
         (Kind::FlangerN, "lowCutHz") => "high-pass on the delay line's input at lowCutSlopeDb, keeping lows out of the delayed sound and every pass of the feedback while the dry plays them at full level; 20 is off, the filter then out of the path",
         (Kind::FlangerN, "highCutHz") => "low-pass on the delay line's input at highCutSlopeDb, darkening the delayed sound and every pass of the feedback; 20000 is off, the filter then out of the path",
+        (Kind::FlangerN, "thruZero") => "thru-zero flanging: notch or peak holds the whole dry sound back 15 ms, which the row then reports as latency, and sweeps the copy from depth times centerMs ahead of it to as far behind, passing through it where the sweep is midway; notch subtracts the copy, cancelling there, peak adds it; the feedback keeps its own delay and tone; off is the plain flanger with no latency; takes no lane",
         (Kind::Gate, "flip") => "invert gate: open below thresholdDb",
         (Kind::Gate, "returnDb") => "closing threshold offset below thresholdDb",
         (Kind::Gate, "releaseMs") => "closing time after holdMs",

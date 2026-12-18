@@ -59,7 +59,7 @@ pub use delay::{Delay, DelayMode};
 pub use eq::{BandPass, Channel, Eq, EqBand, PassBand, Shape};
 pub use filter::Filter;
 pub use flanger::{Flanger, FlangerMode, FlangerShape, FlangerStage};
-pub use flanger_n::FlangerN;
+pub use flanger_n::{FlangerN, ThruZero};
 pub use freak::{BandStereo, Curve, DetectMode, DetectSlope, DetectStereo, FLIP_LABELS, Freak, FreakSlope, RippleShape};
 pub use gate::Gate;
 pub use parallel::{Chain, Parallel};
@@ -191,6 +191,7 @@ impl Params {
             Params::Freak(p) => p.latency(sample_rate),
             Params::Chorus(p) => p.latency(sample_rate),
             Params::Flanger(p) => p.latency(sample_rate),
+            Params::FlangerN(p) => p.latency(sample_rate),
             Params::Phaser(p) => p.latency(sample_rate),
             Params::PhaserN(p) => p.latency(sample_rate),
             Params::Parallel(p) => p.latency(sample_rate),
@@ -205,6 +206,7 @@ impl Params {
             Params::Freak(p) if p.slope == FreakSlope::Linear && p.count() > 1 && !at((freak::SUB_CUT.band, freak::SUB_CUT.name)) && !at(("MASTER", "SUB CUT SLOPE")) => sdk::dsp::crossover::half(sample_rate),
             Params::Chorus(p) => p.latency(sample_rate),
             Params::Flanger(p) => p.latency(sample_rate),
+            Params::FlangerN(p) => p.depth_of(name, sample_rate),
             Params::Phaser(p) => p.latency(sample_rate),
             Params::PhaserN(p) => p.latency(sample_rate),
             Params::Parallel(_) if matches!(name, "OUTPUT" | "WET" | "LEVEL") => usize::MAX,
@@ -229,7 +231,8 @@ impl Kind {
             Kind::Freak => split + HALFBAND_LATENCY * Freak::MAX_TIMES,
             Kind::Chorus | Kind::Flanger | Kind::Phaser | Kind::PhaserN => split,
             Kind::Parallel => split + Parallel::longest(sample_rate),
-            Kind::ChorusN | Kind::Delay | Kind::Eq | Kind::Filter | Kind::FlangerN | Kind::VolumeLfo | Kind::Repeat | Kind::Reverb | Kind::Transient => 0,
+            Kind::FlangerN => FlangerN::held_back(sample_rate),
+            Kind::ChorusN | Kind::Delay | Kind::Eq | Kind::Filter | Kind::VolumeLfo | Kind::Repeat | Kind::Reverb | Kind::Transient => 0,
         }
     }
 }

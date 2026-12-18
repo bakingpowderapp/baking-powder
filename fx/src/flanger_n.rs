@@ -1,5 +1,5 @@
 use crate::lfo_shape::{Join, begun, turns};
-use crate::params;
+use crate::params::{self, ThruZero};
 use crate::silence::Silence;
 use crate::{Clock, Unit};
 use sdk::dsp::cut::{Corner, Cut, Split, Warped};
@@ -23,6 +23,8 @@ struct Knobs {
     feedback: f32,
     low_cut: Corner,
     high_cut: Corner,
+    thru_zero: f64,
+    peak: f64,
 }
 
 impl Knobs {
@@ -35,6 +37,8 @@ impl Knobs {
             feedback: loop_gain(p.feedback, sample_rate),
             low_cut: Corner::low(p.low_cut_hz, p.low_cut_slope),
             high_cut: Corner::high(p.high_cut_hz, p.high_cut_slope),
+            thru_zero: if p.thru_zero == ThruZero::Off { 0.0 } else { 1.0 },
+            peak: if p.thru_zero == ThruZero::Notch { 0.0 } else { 1.0 },
         }
     }
 
@@ -47,10 +51,16 @@ impl Knobs {
         self.feedback = settle(self.feedback, target.feedback, b);
         self.low_cut.glide(&target.low_cut, a);
         self.high_cut.glide(&target.high_cut, a);
+        self.thru_zero += (target.thru_zero - self.thru_zero).clamp(-a, a);
+        self.peak += (target.peak - self.peak).clamp(-a, a);
     }
 
     fn cuts(&self, sample_rate: f64) -> Cuts {
         Cuts { low: self.low_cut.warped(sample_rate), high: self.high_cut.warped(sample_rate) }
+    }
+
+    fn crossing(&self, held_back: usize, farthest: f64) -> Crossing {
+        Crossing { share: eased(self.thru_zero) as f32, sign: (2.0 * eased(self.peak) - 1.0) as f32, ahead: held_back as f64 - self.center, held_back, farthest }
     }
 
     fn delay(&self, lfo: f64, longest: f64) -> f64 {
@@ -63,6 +73,19 @@ impl Knobs {
 struct Cuts {
     low: Warped,
     high: Warped,
+}
+
+#[derive(Clone, Copy)]
+struct Crossing {
+    share: f32,
+    sign: f32,
+    ahead: f64,
+    held_back: usize,
+    farthest: f64,
+}
+
+fn eased(u: f64) -> f64 {
+    u * u * (3.0 - 2.0 * u)
 }
 
 fn loop_gain(feedback: f64, sample_rate: f64) -> f32 {
@@ -99,6 +122,10 @@ struct Channel {
     ring: Ring,
     reading: Option<f64>,
     allpass: f32,
+    copy_reading: Option<f64>,
+    copy_allpass: f32,
+    held_lows: Ring,
+    held_highs: Ring,
     dc: DcBlock,
     high_cut: Cut,
     split: Split,
@@ -107,14 +134,31 @@ struct Channel {
 }
 
 impl Channel {
-    fn new(samples: usize) -> Channel {
-        Channel { ring: Ring::new(samples), reading: None, allpass: 0.0, dc: DcBlock::default(), high_cut: Cut::HIGH, split: Split::default(), loop_split: Split::default(), broken: false }
+    fn new(samples: usize, held_back: usize) -> Channel {
+        Channel {
+            ring: Ring::new(samples),
+            reading: None,
+            allpass: 0.0,
+            copy_reading: None,
+            copy_allpass: 0.0,
+            held_lows: Ring::new(held_back + 1),
+            held_highs: Ring::new(held_back + 1),
+            dc: DcBlock::default(),
+            high_cut: Cut::HIGH,
+            split: Split::default(),
+            loop_split: Split::default(),
+            broken: false,
+        }
     }
 
     fn flush(&mut self) {
         self.ring.clear();
         self.reading = None;
         self.allpass = 0.0;
+        self.copy_reading = None;
+        self.copy_allpass = 0.0;
+        self.held_lows.clear();
+        self.held_highs.clear();
         self.dc = DcBlock::default();
         self.high_cut = Cut::HIGH;
         self.split = Split::default();
@@ -128,9 +172,17 @@ impl Channel {
         reading
     }
 
-    fn tick(&mut self, x: f32, delay: f64, knobs: &Knobs, cuts: &Cuts, dc_pole: f32, tickle: f32) -> [f32; 2] {
+    fn read_copy(&mut self, to: f64) -> f64 {
+        let reading = self.copy_reading.map_or(to, |from| slewed(from, to));
+        self.copy_reading = Some(reading);
+        reading
+    }
+
+    fn tick(&mut self, x: f32, delay: f64, knobs: &Knobs, cuts: &Cuts, crossing: &Crossing, dc_pole: f32, tickle: f32) -> [f32; 2] {
         let at = self.read(delay);
         let delayed = allpass_read(&self.ring, at, &mut self.allpass);
+        let copy_at = self.read_copy((at + crossing.ahead).clamp(MIN_READ_DELAY, crossing.farthest));
+        let copy = allpass_read(&self.ring, copy_at, &mut self.copy_allpass);
         let fed = x + knobs.feedback * self.dc.tick(delayed, dc_pole);
         let darkened = self.high_cut.tick(f64::from(fed), &cuts.high);
         let looped = self.loop_split.tick(darkened, &cuts.low).highs as f32 + tickle;
@@ -139,7 +191,15 @@ impl Channel {
         self.ring.push(stored);
         let bands = self.split.tick(f64::from(x), &cuts.low);
         let (lows, highs) = (bands.lows as f32, bands.highs as f32);
-        [lows + 0.5 * (highs + delayed), lows + highs]
+        let (held_lows, held_highs) = (self.held_lows.tap(crossing.held_back), self.held_highs.tap(crossing.held_back));
+        self.held_lows.push(lows);
+        self.held_highs.push(highs);
+        let plain = [lows + 0.5 * (highs + delayed), lows + highs];
+        if crossing.share == 0.0 {
+            return plain;
+        }
+        let crossed = [held_lows + 0.5 * (held_highs + crossing.sign * copy), held_lows + held_highs];
+        [plain[0] + crossing.share * (crossed[0] - plain[0]), plain[1] + crossing.share * (crossed[1] - plain[1])]
     }
 }
 
@@ -147,6 +207,8 @@ pub struct FlangerN {
     sample_rate: f64,
     glide: f64,
     longest: f64,
+    held_back: usize,
+    farthest: f64,
     dc_pole: f32,
     left: Channel,
     right: Channel,
@@ -164,14 +226,17 @@ impl Unit for FlangerN {
 
     fn new(sample_rate: f64, _: usize) -> FlangerN {
         let longest = 2.0 * params::FlangerN::MAX_CENTER_MS * 0.001 * sample_rate;
-        let samples = longest.ceil() as usize + READ_PAD;
+        let held_back = params::FlangerN::held_back(sample_rate);
+        let samples = (longest.ceil() as usize).max(2 * held_back) + READ_PAD;
         FlangerN {
             sample_rate,
             glide: dsp::smoothing(GLIDE_SECONDS, sample_rate),
             longest,
+            held_back,
+            farthest: 2.0 * held_back as f64 - MIN_READ_DELAY,
             dc_pole: dsp::lp_coeff(LOOP_DC_HZ, sample_rate),
-            left: Channel::new(samples),
-            right: Channel::new(samples),
+            left: Channel::new(samples, held_back),
+            right: Channel::new(samples, held_back),
             knobs: None,
             phase: None,
             join: Join::default(),
@@ -213,7 +278,7 @@ impl Unit for FlangerN {
         };
         self.joining = false;
         let wet = wet.clamp(0.0, 1.0);
-        let (glide, longest, dc_pole) = (self.glide, self.longest, self.dc_pole);
+        let (glide, longest, held_back, farthest, dc_pole) = (self.glide, self.longest, self.held_back, self.farthest, self.dc_pole);
         let mut tickle = self.tickle;
         for (xl, xr) in l.iter_mut().zip(r.iter_mut()) {
             tickle = -tickle;
@@ -222,8 +287,9 @@ impl Unit for FlangerN {
             let (lfo_l, lfo_r) = (smoothed(swept), smoothed(swept + 0.5 * knobs.spread));
             phase = dsp::wrap(phase + knobs.rate / sr);
             let cuts = knobs.cuts(sr);
-            let [flanged_l, dry_l] = self.left.tick(*xl, knobs.delay(lfo_l, longest), &knobs, &cuts, dc_pole, tickle);
-            let [flanged_r, dry_r] = self.right.tick(*xr, knobs.delay(lfo_r, longest), &knobs, &cuts, dc_pole, tickle);
+            let crossing = knobs.crossing(held_back, farthest);
+            let [flanged_l, dry_l] = self.left.tick(*xl, knobs.delay(lfo_l, longest), &knobs, &cuts, &crossing, dc_pole, tickle);
+            let [flanged_r, dry_r] = self.right.tick(*xr, knobs.delay(lfo_r, longest), &knobs, &cuts, &crossing, dc_pole, tickle);
             let mix = self.mix.tick(wet);
             [*xl, *xr] = [dry_l + mix * (flanged_l - dry_l), dry_r + mix * (flanged_r - dry_r)];
         }

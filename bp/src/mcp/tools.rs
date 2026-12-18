@@ -205,12 +205,19 @@ fn read(host: &mut dyn Host, args: &Json) -> Result<(String, Option<String>), St
         let (text, beside) = whole(document, &steps, beside, outline, notes);
         return Ok((text, marked(beside, &hidden)));
     }
+    let manual = host.manual();
+    path::opened(&mut document, &steps, false, &manual)?;
     if past_list(&document, &steps) {
         return Err(path::missing(&document, &steps));
     }
-    let manual = host.manual();
-    let line = path::manual_for(&manual, &document, &steps).ok_or_else(|| path::missing(&document, &steps))?;
     let mut fields = vec![("path", Json::String(at.clone())), ("stored", Json::Bool(false)), ("revision", Json::Number(revision as f64))];
+    if let Some(default) = path::locate(&document, &steps).filter(|held| !matches!(held, Json::Object(_) | Json::Array(_))) {
+        let list = steps.split_last().and_then(|(_, list)| path::manual_for(&manual, &document, list)).and_then(Json::as_str).unwrap_or_default();
+        fields.push(("default", default.clone()));
+        fields.push(("about", Json::String(String::from(list))));
+        return Ok((object(fields).write(), None));
+    }
+    let line = path::manual_for(&manual, &document, &steps).ok_or_else(|| path::missing(&document, &steps))?;
     match line {
         Json::String(line) => {
             if let Some(default) = default_in(line) {
@@ -260,9 +267,12 @@ fn past_list(document: &Json, steps: &[String]) -> bool {
 }
 
 fn default_in(line: &str) -> Option<Json> {
+    if let Some(numbers) = path::listed_numbers(line) {
+        return Some(Json::Array(numbers));
+    }
     let (_, rest) = line.split_once("default ")?;
     let said = rest.split([':', ';']).next()?.trim();
-    let one = match said {
+    Some(match said {
         "" => return None,
         several if several.contains([',', '(']) => return None,
         "true" => Json::Bool(true),
@@ -270,11 +280,6 @@ fn default_in(line: &str) -> Option<Json> {
         EMPTY => Json::String(String::new()),
         word if line.starts_with(TEXT) => Json::String(String::from(word)),
         token => token.parse::<f64>().map_or_else(|_| Json::String(String::from(token)), Json::Number),
-    };
-    let mut words = line.split_whitespace();
-    Some(match (words.next().and_then(|count| count.parse::<usize>().ok()), words.next()) {
-        (Some(count), Some("numbers")) => Json::Array(vec![one; count]),
-        _ => one,
     })
 }
 

@@ -209,7 +209,7 @@ pub(super) fn poured(sent: &mut Json, steps: &mut Vec<String>, next: &mut Json, 
     let appended = alone && path::locate(next, steps).is_none();
     let mut scratch = next.clone();
     if !alone {
-        path::opened(&mut scratch, steps, manual);
+        path::opened(&mut scratch, steps, *sent == Json::Null, manual)?;
         path::place(&mut scratch, steps, sent.clone())?;
     }
     if let Some(over) = overfull(&scratch) {

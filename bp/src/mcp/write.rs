@@ -583,7 +583,7 @@ fn applied(host: &mut dyn Host, args: &Json) -> Result<String, String> {
             notes::patterned(&mut edit.sent, &edit.steps, &next, &mut patterns)?;
             let marked = pending(&*host, (&shelves, &base), &mut edit.sent, edit.steps.last().is_some_and(|step| step == "wave"), preview, &mut waves)?;
             if !edit.steps.is_empty() {
-                path::opened(&mut next, &edit.steps, &manual);
+                path::opened(&mut next, &edit.steps, edit.sent == Json::Null, &manual)?;
                 numbering.follow(&edit, &next);
                 ledger.follow(&edit, &next, midi.as_deref());
                 path::place(&mut next, &edit.steps, edit.sent.clone())?;
@@ -783,16 +783,7 @@ fn differing(meant: Meant, kept: &Json, manual: &Json, (racks, clips, inner): (&
             continue;
         }
         seen.push(steps.clone());
-        let (meant, landed) = (path::locate(asked, &steps), path::locate(kept, &steps));
-        match (path::manual_at(manual, kept, &steps), meant) {
-            (_, None) => {
-                if let Some(still) = landed {
-                    lines.push(format!("{}: removal kept {}", path::joined(&steps), path::short(still)));
-                }
-            }
-            (Some(None), Some(_)) if landed.is_none() => lines.push(format!("{}: not a key here, so it does nothing", path::joined(&steps))),
-            (guide, Some(meant)) => path::differences(meant, landed, guide.flatten(), &path::joined(&steps), &own, &mut lines),
-        }
+        kept_lines(path::locate(asked, &steps), kept, &steps, manual, &own, &mut lines);
     }
     for at in as_sent.iter().filter_map(|at| racks.landed(at).and_then(|at| clips.landed(&at)).and_then(|at| inner.landed(&at))) {
         if seen.iter().any(|steps| at.starts_with(steps) || steps.starts_with(&at)) {
@@ -804,6 +795,20 @@ fn differing(meant: Meant, kept: &Json, manual: &Json, (racks, clips, inner): (&
         }
     }
     lines.iter().enumerate().filter(|(index, line)| !lines[..*index].contains(line) && !explained(line)).map(|(_, line)| line.clone()).collect()
+}
+
+fn kept_lines<'a>(meant: Option<&Json>, kept: &Json, steps: &[String], manual: &Json, own: &dyn Fn(&str) -> Option<&'a Json>, lines: &mut Vec<String>) {
+    let at = path::joined(steps);
+    let Some(meant) = meant else {
+        lines.extend(path::locate(kept, steps).map(|still| format!("{at}: removal kept {}", path::short(still))));
+        return;
+    };
+    let defaulted = path::defaulted(kept, steps, manual);
+    let landed = path::locate(&defaulted, steps);
+    match path::manual_at(manual, &defaulted, steps) {
+        Some(None) if landed.is_none() => lines.push(format!("{at}: not a key here, so it does nothing")),
+        guide => path::differences(meant, landed, guide.flatten(), &at, own, lines),
+    }
 }
 
 struct Racks {
@@ -966,12 +971,8 @@ impl Ledger {
             let Some(steps) = racks.landed(&at).and_then(|at| clips.landed(&at)).and_then(|at| inner.landed(&at)).filter(|steps| !seen.contains(steps)) else {
                 continue;
             };
-            let (meant, landed, mut lines) = (path::locate(&asked, &steps), path::locate(&kept, &steps), Vec::new());
-            match (path::manual_at(manual, &kept, &steps), meant) {
-                (_, None) => lines.extend(landed.map(|still| format!("{}: removal kept {}", path::joined(&steps), path::short(still)))),
-                (Some(None), Some(_)) if landed.is_none() => lines.push(format!("{}: not a key here, so it does nothing", path::joined(&steps))),
-                (guide, Some(meant)) => path::differences(meant, landed, guide.flatten(), &path::joined(&steps), &own, &mut lines),
-            }
+            let mut lines = Vec::new();
+            kept_lines(path::locate(&asked, &steps), &kept, &steps, manual, &own, &mut lines);
             let explained = |line: &String| explaining.iter().any(|at| line.strip_prefix(at.as_str()).is_some_and(|rest| rest.starts_with([' ', ':', '/'])));
             let anchor = path::joined(&steps);
             for line in lines.into_iter().filter(|line| !explained(line)) {
@@ -2052,7 +2053,7 @@ fn replayed(then: &Json, edits: &[Edit], typed: &[Json], again: &[Option<Vec<Str
         if steps.is_empty() {
             was = sent;
         } else {
-            path::opened(&mut was, &steps, manual);
+            path::opened(&mut was, &steps, sent == Json::Null, manual)?;
             path::place(&mut was, &steps, sent)?;
         }
     }

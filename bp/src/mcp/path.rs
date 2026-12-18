@@ -3,6 +3,7 @@ use crate::project::{Row, TRACKS, is_track_id};
 use crate::theory::pitch_class_name;
 use sdk::json::{self, Json, tidy};
 use sdk::schema::{EMPTY, TEXT};
+use std::borrow::Cow;
 use std::rc::Rc;
 
 const FOLDED: &str = "folded ";
@@ -24,6 +25,7 @@ const RETURNS: &str = "returns";
 const MASTER: &str = "master";
 const LANES: [&str; 2] = ["curves", "lfos"];
 const ROW: &str = "row";
+const NUMBERS: &str = "numbers";
 
 pub(super) fn steps(path: &str) -> Vec<String> {
     path.split(['/', '.', '[', ']']).filter(|step| !step.is_empty()).map(String::from).collect()
@@ -203,17 +205,91 @@ fn place_from(json: &mut Json, steps: &[String], value: Json, walked: &mut Vec<S
     }
 }
 
-pub(super) fn opened(document: &mut Json, steps: &[String], manual: &Json) {
+pub(super) fn opened(document: &mut Json, steps: &[String], removing: bool, manual: &Json) -> Result<(), String> {
     for index in 0..steps.len().saturating_sub(1) {
-        let (parent, key) = (&steps[..index], &steps[index]);
+        let (parent, key, next) = (&steps[..index], &steps[index], &steps[index + 1]);
         let absent = matches!(locate(document, parent), Some(Json::Object(fields)) if !fields.iter().any(|(known, _)| known == key));
-        if !absent || !matches!(manual_at(manual, document, &steps[..=index]), Some(Some(_))) {
-            continue;
+        if absent && matches!(manual_at(manual, document, &steps[..=index]), Some(Some(_))) {
+            let empty = if next.parse::<usize>().is_ok() { Json::Array(Vec::new()) } else { Json::Object(Vec::new()) };
+            if place(document, &steps[..=index], empty).is_err() {
+                return Ok(());
+            }
         }
-        let empty = if steps[index + 1].parse::<usize>().is_ok() { Json::Array(Vec::new()) } else { Json::Object(Vec::new()) };
-        if place(document, &steps[..=index], empty).is_err() {
-            return;
+        if let Ok(at) = next.parse::<usize>() {
+            filled(document, &steps[..=index], at, removing && index + 2 == steps.len(), manual)?;
         }
+    }
+    Ok(())
+}
+
+fn filled(document: &mut Json, list: &[String], at: usize, removing: bool, manual: &Json) -> Result<(), String> {
+    let Some(Some(entry)) = manual_at(manual, document, list) else {
+        return Ok(());
+    };
+    let Some(length) = list_length(entry) else {
+        return Ok(());
+    };
+    let here = joined(list);
+    let held = format!("{here} holds a set {}", counted(length, "item"));
+    if at >= length {
+        return Err(format!("{held}, {here}/0 to {here}/{}; none at {at}", length - 1));
+    }
+    let defaults = list_defaults(entry).unwrap_or_default();
+    if removing {
+        let instead = defaults.get(at).map_or_else(String::new, |item| format!("; write {} there to reset it", item.write()));
+        return Err(format!("{held}, so null at {here}/{at} takes none away{instead}"));
+    }
+    if let Some(Json::Array(items)) = locate_mut(document, list) {
+        let kept = items.len();
+        items.extend(defaults.into_iter().skip(kept).take((at + 1).saturating_sub(kept)));
+    }
+    Ok(())
+}
+
+pub(super) fn defaulted<'a>(document: &'a Json, steps: &[String], manual: &Json) -> Cow<'a, Json> {
+    if locate(document, steps).is_some() {
+        return Cow::Borrowed(document);
+    }
+    let mut defaulted = document.clone();
+    match opened(&mut defaulted, steps, false, manual) {
+        Ok(()) => Cow::Owned(defaulted),
+        Err(_) => Cow::Borrowed(document),
+    }
+}
+
+fn list_length(entry: &Json) -> Option<usize> {
+    match entry {
+        Json::Array(shapes) => set_count(shapes.first()?.as_str()?),
+        Json::String(line) => numbers_count(line),
+        _ => None,
+    }
+}
+
+fn list_defaults(entry: &Json) -> Option<Vec<Json>> {
+    match entry {
+        Json::Array(_) => list_length(entry).map(|length| vec![Json::Object(Vec::new()); length]),
+        Json::String(line) => listed_numbers(line),
+        _ => None,
+    }
+}
+
+fn set_count(about: &str) -> Option<usize> {
+    let mut words = about.split_whitespace();
+    let count = words.next()?.parse().ok()?;
+    words.next().filter(|word| *word != "to").map(|_| count)
+}
+
+fn numbers_count(line: &str) -> Option<usize> {
+    line.split_whitespace().nth(1).filter(|word| *word == NUMBERS).and_then(|_| set_count(line))
+}
+
+pub(super) fn listed_numbers(line: &str) -> Option<Vec<Json>> {
+    let count = numbers_count(line)?;
+    let said = line.split_once("default ")?.1.split([':', ';']).next()?;
+    let numbers = said.split(',').map(|number| number.trim().parse::<f64>().ok().map(Json::Number)).collect::<Option<Vec<Json>>>()?;
+    match numbers.as_slice() {
+        [one] => Some(vec![one.clone(); count]),
+        _ => (numbers.len() == count).then_some(numbers),
     }
 }
 
@@ -436,15 +512,18 @@ pub(super) fn differences<'a>(sent: &Json, kept: Option<&Json>, manual: Option<&
                 }
             }
         }
-        (Json::Array(items), None) => {
-            let mut inner = Vec::new();
-            for (index, item) in items.iter().enumerate() {
-                differences(item, None, item_manual(manual, item), &format!("{at}/{index}"), own, &mut inner);
+        (Json::Array(items), None) => match manual.and_then(Json::as_str).and_then(listed_numbers) {
+            Some(defaults) => differences(sent, Some(&Json::Array(defaults)), manual, at, own, out),
+            None => {
+                let mut inner = Vec::new();
+                for (index, item) in items.iter().enumerate() {
+                    differences(item, None, item_manual(manual, item), &format!("{at}/{index}"), own, &mut inner);
+                }
+                if !inner.is_empty() {
+                    out.push(format!("{here}: {}, none kept", listed(items)));
+                }
             }
-            if !inner.is_empty() {
-                out.push(format!("{here}: {}, none kept", listed(items)));
-            }
-        }
+        },
         (Json::Array(items), Some(Json::Array(others))) => {
             if items.len() != others.len() {
                 out.push(format!("{here}: {}, {} kept", listed(items), others.len()));

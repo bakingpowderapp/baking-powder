@@ -1,7 +1,7 @@
 use super::{Insert, Line, RowLag};
 use sdk::dsp::{Fade, Shift, blend};
 
-const FADE_SECONDS: f64 = 0.02;
+pub(super) const FADE_SECONDS: f64 = 0.02;
 
 pub(crate) const LEAVERS: usize = 8;
 

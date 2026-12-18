@@ -7,7 +7,7 @@ mod pool;
 mod stream;
 
 pub(super) use engage::{Closing, Engage, Leaver, Leavers, leavers_compact, leavers_inserted, leavers_join, leavers_moved, leavers_rank, leavers_removed};
-use engage::no_leavers;
+use engage::{FADE_SECONDS, no_leavers};
 pub use pool::{Demote, Workers};
 pub(super) use pass::{band_off, banded, each_midi, each_runner, each_struck, forget_onsets, restart_rows, retime_onsets, run_rows};
 use pass::run_twin;
@@ -489,6 +489,26 @@ pub(super) fn shaped(regions: &[Region], smear: f64, frame: f64) -> f32 {
     (kept / smear) as f32
 }
 
+fn pour_heard(level: &Glide, heard: &mut Option<Fade>, holds: bool, sample_rate: f64, l: &[f32], r: &[f32], into_l: &mut [f32], into_r: &mut [f32]) {
+    let fade = heard.get_or_insert_with(|| {
+        let mut fade = Fade::new(FADE_SECONDS, sample_rate);
+        fade.settle(holds);
+        fade
+    });
+    if fade.done(holds) {
+        if holds {
+            pour_core(level, l, r, into_l, into_r);
+        }
+        return;
+    }
+    let n = into_l.len().min(into_r.len());
+    for i in 0..n {
+        let gain = level.sweep.at(i) * fade.tick(holds) as f32;
+        into_l[i] += l[i] * gain;
+        into_r[i] += r[i] * gain;
+    }
+}
+
 fn pour_core(level: &Glide, l: &[f32], r: &[f32], into_l: &mut [f32], into_r: &mut [f32]) {
     let n = into_l.len().min(into_r.len());
     if let Some(level) = level.steady() {
@@ -767,18 +787,20 @@ impl Table {
             let Some(insert) = row.as_ref() else {
                 break;
             };
-            let Insert::Core { level, l, r, pass, .. } = insert else {
+            let Insert::Core { level, heard, l, r, pass, .. } = insert else {
                 continue;
             };
-            let sounding = *pass == d.generation && core_solo.is_none_or(|solo| solo.holds(position));
+            let rendered = *pass == d.generation;
+            let holds = core_solo.is_none_or(|solo| solo.holds(position));
+            let mut heard = if twin { None } else { *heard };
             let line = plan.as_deref_mut().and_then(|plan| plan.rows.get_mut(position)).map(|row| if twin { &mut row.twin_pre } else { &mut row.pre }).filter(|line| line.offset > 0);
             match line {
                 Some(line) => {
                     let (aside_l, aside_r) = (&mut aside_l[..n], &mut aside_r[..n]);
                     aside_l.fill(0.0);
                     aside_r.fill(0.0);
-                    if sounding {
-                        pour_core(level, l, r, aside_l, aside_r);
+                    if rendered {
+                        pour_heard(level, &mut heard, holds, d.clock.sample_rate, l, r, aside_l, aside_r);
                     }
                     line.apply(aside_l, aside_r);
                     for i in 0..n {
@@ -786,7 +808,7 @@ impl Table {
                         pre_r[i] += aside_r[i];
                     }
                 }
-                None if sounding => pour_core(level, l, r, pre_l, pre_r),
+                None if rendered => pour_heard(level, &mut heard, holds, d.clock.sample_rate, l, r, pre_l, pre_r),
                 None => {}
             }
         }

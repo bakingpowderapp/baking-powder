@@ -143,7 +143,7 @@ fn apply(pass: &Pass, insert: &mut Insert, position: usize, l: &mut [f32], r: &m
     let upstream = lag.upstream;
     match insert {
         Insert::Midi { runner, .. } => gauge.store(step_gauge(runner.playing()), Ordering::Relaxed),
-        Insert::Core { layer, core, stream, l: core_l, r: core_r, pass: rendered, level } => {
+        Insert::Core { layer, core, stream, l: core_l, r: core_r, pass: rendered, level, .. } => {
             if !stamped {
                 stream.play(core.as_mut(), lane_of(layer, pass.host.track().unwrap_or(TRACKS) * RACK_ROWS + position), layer.leaving(), &mut core_l[..n], &mut core_r[..n], d);
                 level.aim(layer.level as f32, n, d.clock.sample_rate);
@@ -153,25 +153,23 @@ fn apply(pass: &Pass, insert: &mut Insert, position: usize, l: &mut [f32], r: &m
         }
         Insert::Bus { master, .. } => gauges.restart(position, *master),
         Insert::Effect { slot, unit, vision, capture, warm, engage, .. } => {
+            let effects = pass.solo.is_none_or(|solo| solo.effects);
+            let resting = slot.bypass || !band;
+            let latency = if effects || resting { lag.latency } else { 0 };
             if !band && !engage.sounding() {
-                engage.begin(false, lag.latency, l, r);
+                engage.begin(false, latency, l, r);
                 engage.end(l, r);
                 return false;
             }
             if let Some(capture) = capture {
                 capture.record(l, r);
             }
-            let effects = pass.solo.is_none_or(|solo| solo.effects);
-            let heard = !slot.bypass && effects && band;
-            let through = effects || slot.bypass;
+            let heard = !resting && effects;
             let tap = tap_for(pass.meters, &d.targets, pass.host.insert(position));
             if let Some(tap) = tap {
                 tap.write_pre(l, r);
             }
-            if !effects {
-                engage.settle(!slot.bypass && band);
-            }
-            if through && engage.begin(!slot.bypass && band, lag.latency, l, r) {
+            if engage.begin(heard, latency, l, r) {
                 let clock = d.behind(upstream, pass.segments);
                 let routed = chain.is_some();
                 match (chain, pass.measured.filter(|_| slot.kind().meters_reduction())) {
@@ -193,9 +191,7 @@ fn apply(pass: &Pass, insert: &mut Insert, position: usize, l: &mut [f32], r: &m
                 }
                 warm.apply(l, r);
             }
-            if through {
-                engage.end(l, r);
-            }
+            engage.end(l, r);
             if let Some(tap) = tap {
                 tap.write_post(l, r);
                 if let Some(curve) = unit.curve() {
@@ -271,10 +267,6 @@ fn fade_out(pass: &Pass, leaver: &mut Leaver, l: &mut [f32], r: &mut [f32]) {
     let Insert::Effect { slot, unit, vision, warm, engage, .. } = &mut leaver.insert else {
         return;
     };
-    if pass.solo.is_some_and(|solo| !solo.effects) {
-        engage.settle(false);
-        return;
-    }
     if engage.begin(false, 0, l, r) {
         let clock = pass.d.behind(leaver.lag.upstream, pass.segments);
         unit.process(l, r, slot, &clock);
@@ -420,14 +412,15 @@ pub(super) fn run_twin(rows: &Rows, leaving: &Mutex<Leavers>, pass: &Pass, l: &m
     whole
 }
 
-fn pour(pass: &Pass, insert: &Insert, position: usize, l: &mut [f32], r: &mut [f32]) {
-    let Insert::Core { level, l: core_l, r: core_r, pass: rendered, .. } = insert else {
+fn pour(pass: &Pass, insert: &mut Insert, position: usize, l: &mut [f32], r: &mut [f32]) {
+    let Insert::Core { level, heard, l: core_l, r: core_r, pass: rendered, .. } = insert else {
         return;
     };
-    if *rendered != pass.d.generation || pass.solo.is_some_and(|solo| !solo.holds(position)) {
+    if *rendered != pass.d.generation {
         return;
     }
-    pour_core(level, core_l, core_r, l, r);
+    let holds = pass.solo.is_none_or(|solo| solo.holds(position));
+    pour_heard(level, heard, holds, pass.d.clock.sample_rate, core_l, core_r, l, r);
 }
 
 pub(in crate::audio) fn run_rows(rows: &Rows, leaving: &Mutex<Leavers>, host: Host, l: &mut [f32], r: &mut [f32], meters: &Meters, d: &Dispatch, lags: &Lags, segments: &Segments, measured: Option<(i64, i64)>) {
@@ -607,19 +600,25 @@ pub(in crate::audio) fn each_runner(table: &Table, count: usize, track: usize, m
     }
 }
 
-pub(in crate::audio) fn restart_rows(rows: &Rows, cold: bool) {
+pub(in crate::audio) fn restart_rows(rows: &Rows, cold: bool, effects: bool) {
     for (index, row) in rows.iter().enumerate() {
         let quiet = cold && band_off(rows, index);
-        if let Some(mut row) = grab(row)
-            && let Some(Insert::Effect { slot, unit, warm, engage, twin, .. }) = row.as_mut()
+        let Some(mut row) = grab(row) else {
+            continue;
+        };
+        if let Some(Insert::Core { heard, .. }) = row.as_mut()
+            && cold
         {
+            *heard = None;
+        }
+        if let Some(Insert::Effect { slot, unit, warm, engage, twin, .. }) = row.as_mut() {
             unit.restart();
             if let Some(twin) = twin.as_deref_mut() {
                 twin.unit.restart();
             }
             if cold {
                 *warm = Warm::SETTLED;
-                engage.reset(!slot.bypass && !quiet);
+                engage.reset(!slot.bypass && !quiet && effects);
                 if let Some(twin) = twin.as_deref_mut() {
                     twin.warm = Warm::SETTLED;
                     twin.engage.reset(!slot.bypass && !quiet);

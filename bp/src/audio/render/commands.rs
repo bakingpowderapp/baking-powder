@@ -359,12 +359,13 @@ impl Renderer {
             self.let_go(true);
         }
         for cell in self.table.tracks.iter().take(self.count) {
-            restart_rows(&cell.rows, cold);
+            let effects = peek(&cell.strip).and_then(|strip| strip.core_solo).is_none_or(|solo| solo.effects);
+            restart_rows(&cell.rows, cold, effects);
         }
         for cell in &self.table.sends {
-            restart_rows(&cell.rows, cold);
+            restart_rows(&cell.rows, cold, true);
         }
-        restart_rows(&self.table.master, cold);
+        restart_rows(&self.table.master, cold, true);
         if self.playing {
             self.tail = Some(Outgoing::on(self.line().transport()));
         }
@@ -641,7 +642,8 @@ impl Renderer {
     }
 
     fn forget(&self, host: Host, index: usize) {
-        let quieting = self.table.rows(host).is_some_and(|rows| band_off(rows, index));
+        let hushed = host.track().and_then(|track| self.table.tracks.get(track)).and_then(|cell| peek(&cell.strip).and_then(|strip| strip.core_solo)).is_some_and(|solo| !solo.effects);
+        let quieting = hushed || self.table.rows(host).is_some_and(|rows| band_off(rows, index));
         let stale = match self.row(host, index).as_deref_mut() {
             Some(Some(Insert::Effect { slot, vision, engage, twin, .. })) => {
                 let fades = |engage: &Engage| (slot.bypass || quieting) && engage.sounding();

@@ -101,7 +101,7 @@ pub(super) fn moved_by(map: &[Option<usize>], moving: &[usize], word: &str) -> O
     (!said.is_empty()).then(|| said.join(", "))
 }
 
-fn and_joined(said: &[String]) -> String {
+pub(super) fn and_joined(said: &[String]) -> String {
     match said.split_last() {
         Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
         _ => said.concat(),

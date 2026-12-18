@@ -1,4 +1,4 @@
-use super::{Aim, Automation, Host, Project, Row, room, taken};
+use super::{Aim, Automation, Curve, Host, LaneLfo, Project, Row, moved_lfos, room, taken};
 use fx::Slot;
 use fx::params::Parallel;
 use std::ops::Range;
@@ -13,6 +13,37 @@ pub struct Handed {
     pub lanes: Automation,
     pub carried: bool,
     pub unwired: usize,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct Copied {
+    pub row: Row,
+    pub curves: Vec<Curve>,
+    pub lfos: Vec<LaneLfo>,
+}
+
+impl Copied {
+    pub fn lanes_at(&self, at: usize) -> (Vec<Curve>, Vec<LaneLfo>) {
+        let here = |_| Some(at);
+        (self.curves.iter().cloned().filter_map(|mut curve| curve.aim.remap(&here).then_some(curve)).collect(), moved_lfos(self.lfos.clone(), here))
+    }
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct CopiedRows {
+    pub rows: Vec<usize>,
+    pub joined: Vec<Option<usize>>,
+    pub landed: Range<usize>,
+    pub lanes: Automation,
+    pub carried: bool,
+    pub unwired: usize,
+}
+
+fn held_rows(rack: &[Row], rows: &[usize]) -> Vec<usize> {
+    let mut held: Vec<usize> = rows.iter().filter(|&&row| row < rack.len()).flat_map(|&row| group(rack, row)).collect();
+    held.sort_unstable();
+    held.dedup();
+    held
 }
 
 impl Row {
@@ -357,6 +388,72 @@ impl Project {
             owner.settle();
         }
         Some(Handed { left, joined, landed, lanes, carried, unwired })
+    }
+
+    pub fn copied_row(&self, host: Host, index: usize) -> Option<Copied> {
+        let row = *self.rack(host).get(index)?;
+        let lanes = self.automation(host);
+        let curves = lanes.curves.iter().filter(|curve| curve.aim.row() == Some(index)).cloned().collect();
+        let lfos = lanes.lfos.iter().filter(|lfo| lfo.aim.row() == Some(index)).cloned().collect();
+        Some(Copied { row, curves, lfos })
+    }
+
+    pub fn copied_rows(&self, host: Host, rows: &[usize]) -> Vec<Copied> {
+        held_rows(self.rack(host), rows).into_iter().filter_map(|index| self.copied_row(host, index)).collect()
+    }
+
+    pub fn copy_of(&self, host: Host, copied: &Copied) -> Row {
+        self.signalled_on(host, copied.row).unseeded()
+    }
+
+    pub fn carry_lanes(&mut self, host: Host, at: usize, copied: &Copied) {
+        let (curves, lfos) = copied.lanes_at(at);
+        let owner = self.automation_mut(host);
+        owner.clear_row(at);
+        owner.curves.extend(curves);
+        owner.lfos.extend(lfos);
+        owner.settle();
+    }
+
+    pub fn carry_copies<'a>(&mut self, host: Host, landed: impl IntoIterator<Item = usize>, copies: impl IntoIterator<Item = &'a Copied>) {
+        if self.lock {
+            return;
+        }
+        for (at, copied) in landed.into_iter().zip(copies) {
+            self.carry_lanes(host, at, copied);
+        }
+    }
+
+    pub fn effect_rows(&self, host: Host, rows: &[usize]) -> Vec<usize> {
+        let rack = self.rack(host);
+        rows.iter().copied().filter(|&row| rack.get(row).is_some_and(Row::is_effect)).collect()
+    }
+
+    pub fn copyable(&self, from: Host, rows: &[usize], to: Host) -> bool {
+        if from == to || !self.hosts_here(from) || !self.hosts_here(to) {
+            return false;
+        }
+        let rack = self.rack(from);
+        let held = held_rows(rack, &self.effect_rows(from, rows));
+        let holds = |row: &usize| rack[*row].row_kind().is_some_and(|kind| self.cores(to).holds(kind, false));
+        !held.is_empty() && held.iter().all(holds) && held.iter().map(|&row| rack[row].times()).sum::<usize>() <= room(self.rack(to))
+    }
+
+    pub fn copy_rows(&mut self, from: Host, rows: &[usize], to: Host) -> Option<CopiedRows> {
+        if !self.copyable(from, rows, to) {
+            return None;
+        }
+        let held = held_rows(self.rack(from), &self.effect_rows(from, rows));
+        let copies: Vec<Copied> = held.iter().filter_map(|&row| self.copied_row(from, row)).collect();
+        let wired: Vec<Row> = copies.iter().map(|copied| self.copy_of(to, copied)).collect();
+        let unwired = copies.iter().zip(&wired).filter(|(copied, now)| copied.row != **now).count();
+        let target = self.rack(to);
+        let at = target.len() - usize::from(target.last().is_some_and(Row::is_bus));
+        let (joined, landed) = self.insert_rows(to, at, wired);
+        self.carry_copies(to, landed.clone(), &copies);
+        let placed: Vec<(Vec<Curve>, Vec<LaneLfo>)> = landed.clone().zip(&copies).map(|(at, copied)| copied.lanes_at(at)).collect();
+        let lanes = Automation { curves: placed.iter().flat_map(|(curves, _)| curves.iter().cloned()).collect(), lfos: placed.into_iter().flat_map(|(_, lfos)| lfos).collect() };
+        Some(CopiedRows { rows: held, joined, landed, lanes, carried: !self.lock, unwired })
     }
 
     pub fn replace_group(&mut self, host: Host, index: usize, mut new: Vec<Row>) -> Vec<Option<usize>> {

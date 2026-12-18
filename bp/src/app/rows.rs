@@ -1,6 +1,6 @@
 use super::*;
 use super::automation::Armed;
-use super::edit::{Clipboard, Copied, Setting};
+use super::edit::{Clipboard, Setting};
 
 const MATCH_ALL: &str = "MATCH ALL";
 const RACK: &str = "RACK";
@@ -8,11 +8,6 @@ const BACK_TO_ONE: &str = "BACK TO 1";
 const FLATTEN: &str = "FLATTEN";
 const COPIED: &str = "EFFECTS SPLIT";
 const MUTED: &str = "PRINTED MUTED";
-
-fn lanes_at(copied: &Copied, at: usize) -> (Vec<Curve>, Vec<LaneLfo>) {
-    let here = |_| Some(at);
-    (copied.curves.iter().cloned().filter_map(|mut curve| curve.aim.remap(&here).then_some(curve)).collect(), moved_lfos(copied.lfos.clone(), here))
-}
 
 impl App {
     pub(super) fn flatten(&mut self, host: Host, row: usize) {
@@ -131,23 +126,23 @@ impl App {
                     }
                     return;
                 }
-                let copied: Vec<Copied> = if self.project.lock { Vec::new() } else { held.filter_map(|row| self.copied_row(host, row)).collect() };
+                let copied: Vec<Copied> = if self.project.lock { Vec::new() } else { held.filter_map(|row| self.project.copied_row(host, row)).collect() };
                 self.rack_action(Action::Remove(slot));
                 let landed = Host::Send(send);
                 let at = self.project.rack(landed).len();
                 self.project.automation_mut(landed).keep_rows(at);
                 self.project.rack_mut(landed).extend(rows);
                 for (offset, copied) in copied.iter().enumerate() {
-                    self.carry_lanes(landed, at + offset, copied);
+                    self.project.carry_lanes(landed, at + offset, copied);
                 }
             }
-            Action::Hand(row, track) => {
-                let (head, held) = (self.open_head(), self.held_strip());
-                let Some(handed) = self.project.hand_row(host, row, Host::Track(track)) else {
+            Action::Board(row, track) => {
+                let (to, held, rows) = (Host::Track(track), self.held_strip(), self.carried_rows(row));
+                let Some(copied) = self.project.copy_rows(host, &rows, to) else {
                     return;
                 };
-                self.rows_removed(host, &handed.left, held);
-                self.keep_panel(head, &handed.left);
+                self.grips_moved(to, &|row| copied.joined.get(row).copied().flatten());
+                self.regain_strip(held);
             }
             Action::Mix(row) => {
                 let Some(mixed) = rack[row].mix_aim(row) else {
@@ -257,35 +252,12 @@ impl App {
         if !self.core_shown() {
             return Vec::new();
         }
-        let host = self.host();
-        let rack = self.project.rack(host);
-        let mut rows: Vec<usize> = self.picks().into_iter().filter(|&row| row < rack.len()).flat_map(|row| group(rack, row)).collect();
-        rows.sort_unstable();
-        rows.dedup();
-        rows.into_iter().filter_map(|index| self.copied_row(host, index)).collect()
-    }
-
-    fn copied_row(&self, host: Host, index: usize) -> Option<Copied> {
-        let row = *self.project.rack(host).get(index)?;
-        let lanes = self.project.automation(host);
-        let curves = lanes.curves.iter().filter(|curve| curve.aim.row() == Some(index)).cloned().collect();
-        let lfos = lanes.lfos.iter().filter(|lfo| lfo.aim.row() == Some(index)).cloned().collect();
-        Some(Copied { row, curves, lfos })
-    }
-
-    pub(super) fn carry_lanes(&mut self, host: Host, at: usize, copied: &Copied) {
-        let (owner, (curves, lfos)) = (self.project.automation_mut(host), lanes_at(copied, at));
-        owner.clear_row(at);
-        owner.curves.extend(curves);
-        owner.lfos.extend(lfos);
-        owner.settle();
+        self.project.copied_rows(self.host(), &self.picks())
     }
 
     pub(super) fn carry_pasted(&mut self, host: Host, pasted: &[usize], kept: &[&Copied]) {
         let held = self.held_strip();
-        for (at, copied) in pasted.iter().zip(kept) {
-            self.carry_lanes(host, *at, copied);
-        }
+        self.project.carry_copies(host, pasted.iter().copied(), kept.iter().copied());
         self.regain_strip(held);
     }
 
@@ -342,7 +314,7 @@ impl App {
         }
         let master = over.map(|at| self.overwrite(host, kept.remove(at), carry));
         let here = song == self.disk.song;
-        let signalled: Vec<Row> = kept.iter().map(|copied| if here { self.project.signalled_on(host, copied.row) } else { copied.row.renumbered(|_| None) }).collect();
+        let signalled: Vec<Row> = kept.iter().map(|copied| if here { self.project.copy_of(host, copied) } else { copied.row.renumbered(|_| None) }).collect();
         let mut pasted = if signalled.is_empty() { Vec::new() } else { self.land_rows(signalled) };
         if carry {
             self.carry_pasted(host, &pasted, &kept);
@@ -362,10 +334,10 @@ impl App {
     }
 
     fn overwrites(&self, host: Host, copied: &Copied, carry: bool) -> bool {
-        let Some(held) = self.copied_row(host, 0).filter(|held| held.row.is_midi() && self.rack.picked().contains(&0)) else {
+        let Some(held) = self.project.copied_row(host, 0).filter(|held| held.row.is_midi() && self.rack.picked().contains(&0)) else {
             return false;
         };
-        let (curves, lfos) = lanes_at(copied, 0);
+        let (curves, lfos) = copied.lanes_at(0);
         held.row != copied.row || (carry && (held.curves != curves || held.lfos != lfos))
     }
 
@@ -376,7 +348,7 @@ impl App {
         self.project.rack_mut(host)[0].set_id(id);
         self.project.automation_mut(host).clear_row(0);
         if carry {
-            self.carry_lanes(host, 0, copied);
+            self.project.carry_lanes(host, 0, copied);
         }
         self.regain_strip(held);
         0

@@ -153,7 +153,7 @@ struct Numbering {
 impl Numbering {
     fn check(&mut self, asked: &Json, at: &[String], pinned: bool, document: &Json) {
         let gap = matches!(asked.get("insert"), Some(Json::Object(_)));
-        let stacked = asked.get("join").and_then(Json::as_array).into_iter().flatten().filter_map(Json::as_str).filter_map(|clip| {
+        let stacked = asked.get("join").and_then(Json::as_array).into_iter().flatten().filter_map(Json::as_str).chain(copy_rows(asked)).filter_map(|clip| {
             let mut steps = path::steps(clip.trim());
             path::pinned(&mut steps, document).ok().map(|pinned| (steps, pinned))
         });
@@ -518,6 +518,13 @@ fn applied(host: &mut dyn Host, args: &Json) -> Result<String, String> {
             unnamed.extend(moved.seated(&at, &next, &current));
             unnamed.extend(lane_rows(asked, &at).iter().filter_map(|row| moved.seated(row, &next, &current)));
             occupants.extend(indexed(asked, &at).into_iter().filter_map(|track| moved.pointed(track, &next, &current)));
+            for row in copy_rows(asked) {
+                let mut row = path::steps(row.trim());
+                let named = path::pinned(&mut row, &next).unwrap_or(true);
+                occupants.extend(moved.occupant(&row, &next, &current).filter(|_| !named));
+                unnamed.extend(moved.seated(&row, &next, &current));
+                sources.push(row);
+            }
             let folded = folded_sources(asked, &at);
             unnamed.extend(folded.iter().filter_map(|steps| listed_track(steps)).filter_map(|track| moved.pointed(track, &next, &current)));
             sources.extend(folded);
@@ -1662,12 +1669,15 @@ fn pinned_edit(asked: &Json, at: &[String], document: &Json) -> Result<Json, Str
     let track = matches!(at, [tracks, _] if tracks == "tracks");
     for (key, value) in fields.iter_mut() {
         match (key.as_str(), value) {
-            ("join", Json::Array(clips)) => {
-                for clip in clips {
-                    if let Json::String(named) = clip {
+            ("join" | "copy", Json::Array(items)) => {
+                for item in items {
+                    if let Json::String(named) = item {
                         *named = path::joined(&tools::song_steps(document, named)?);
                     }
                 }
+            }
+            ("copy", Json::String(row)) => {
+                *row = path::joined(&tools::song_steps(document, row)?);
             }
             ("move", moved @ Json::String(_)) => {
                 *moved = match path::track_named(document, moved) {
@@ -1687,6 +1697,14 @@ fn pinned_edit(asked: &Json, at: &[String], document: &Json) -> Result<Json, Str
         }
     }
     Ok(pinned)
+}
+
+fn copy_rows(asked: &Json) -> Vec<&str> {
+    match asked.get("copy") {
+        Some(Json::String(row)) => vec![row.as_str()],
+        Some(Json::Array(rows)) => rows.iter().filter_map(Json::as_str).collect(),
+        _ => Vec::new(),
+    }
 }
 
 fn values_of(asked: &Json) -> impl Iterator<Item = &Json> {
@@ -2642,6 +2660,11 @@ fn edit(host: &dyn Host, args: &Json, steps: Vec<String>, document: &Json, missi
         && let Some(Json::Array(clips)) = args.get("join")
     {
         return arrange::reclipped(document, |document| arrange::stacked_clips(clips, document, &steps, host, bounces));
+    }
+    if operation == "copy"
+        && let Some(given @ (Json::String(_) | Json::Array(_))) = args.get("copy")
+    {
+        return arrange::rows_copied(given, document, &steps);
     }
     if let Some(verb) = arrange::verb(operation) {
         return arrange::reclipped(document, |document| arrange::arranged(verb, args, document, &steps, host, bounces));

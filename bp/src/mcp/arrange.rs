@@ -16,6 +16,7 @@ const MOST_MATCHED: usize = 12;
 const STACKS: &str = "join takes beats, or a list of clip paths like tracks/0/clips/2";
 const CLIP_TAG: char = '\u{1}';
 const LOCKED: &str = "automation left where it was, as automationLock is on";
+const COPY_ROWS: &str = "copy at a rack, as tracks/1/rack, takes a row of another rack as a string, as tracks/0/rack/2, or a list of rows of one rack, as [\"tracks/0/rack/2\", \"tracks/0/rack/4\"]";
 
 #[derive(Clone, Copy)]
 pub(super) enum Verb {
@@ -743,7 +744,7 @@ fn handed_row(document: &Json, steps: &[String], target_steps: &[String]) -> Res
         return owned(&project, owner, format!("{} already sits in {target}: nothing moved; a whole number as move takes it to that row of its own rack", capitalized(&what)), None).map(|edits| renumbering(edits, list_steps, shifts));
     }
     if !rack[from].is_effect() {
-        return Err(format!("{at} is a {} row, and only an effect row moves to another rack, as dragging a row's grip onto a track does in the app", presets::kind_of(&rack[from]).unwrap_or_default()));
+        return Err(format!("{at} is a {} row, and only an effect row moves to another rack, as only effect rows copy there", presets::kind_of(&rack[from]).unwrap_or_default()));
     }
     let short = (taken(project.rack(to)) + taken(&rack[group(&rack, from)])).saturating_sub(RACK_ROWS);
     if short > 0 {
@@ -769,6 +770,69 @@ fn handed_row(document: &Json, steps: &[String], target_steps: &[String]) -> Res
     let to_shifts = to_numbered.shifts(&handed.joined, after.len());
     let joined = owned(&project, to_owner, did, None).map(|edits| to_named.handed(renumbering(edits, target_steps, to_shifts), &to_lanes, &[], &handed.joined))?;
     Ok(left.into_iter().chain(joined).collect())
+}
+
+pub(super) fn rows_copied(given: &Json, document: &Json, steps: &[String]) -> Result<Vec<Edit>, String> {
+    let target = path::joined(steps);
+    let mut project = Project::from_json(document).ok_or("The document would not read as a project")?;
+    let (to, to_owner) = rack_at(steps).ok_or_else(|| format!("copy with a row path takes a rack as path, as tracks/1/rack, returns/0/rack or master/rack, and {target} is none; a copy of beats takes a number"))?;
+    if !project.hosts_here(to) {
+        return Err(format!("No track at {}: the project has {}", path::joined(to_owner), counted(project.tracks.len(), "track")));
+    }
+    let named: Vec<Vec<String>> = match given {
+        Json::String(row) => vec![path::steps(row)],
+        Json::Array(rows) if !rows.is_empty() => rows.iter().map(|row| row.as_str().map(path::steps).ok_or(COPY_ROWS)).collect::<Result<_, _>>()?,
+        _ => return Err(String::from(COPY_ROWS)),
+    };
+    let first = &named[0];
+    let (from, _) = rack_of(&project, first).ok_or_else(|| format!("{COPY_ROWS}; {} is no rack row", path::joined(first)))?;
+    let list_steps = &first[..first.len() - 1];
+    let list = path::joined(list_steps);
+    if let Some(other) = named.iter().find(|row| row.split_last().is_none_or(|(_, rack)| rack != list_steps)) {
+        return Err(format!("copy takes rows of one rack, as rows are picked in one rack in the app; {} is no row of {list}", path::joined(other)));
+    }
+    let entries = path::locate(document, list_steps).and_then(Json::as_array).unwrap_or(&[]);
+    let numbered = bands::Written::of(&project, from, entries);
+    let rows = named.iter().map(|row| row.last().and_then(|at| at.parse::<usize>().ok()).and_then(|written| numbered.at(written)).ok_or_else(|| format!("No row at {}: the rack has {}", path::joined(row), counted(entries.len(), "row")))).collect::<Result<Vec<usize>, String>>()?;
+    if from == to {
+        return Err(format!("{target} is the rack those rows sit in, and copy takes rows to another rack, as dragging a row's grip onto its own track shows no mark; insert a row read there to add one beside it"));
+    }
+    let rack = project.rack(from).clone();
+    let mut effects = project.effect_rows(from, &rows);
+    effects.sort_unstable();
+    effects.dedup();
+    let mut left: Vec<usize> = rows.iter().copied().filter(|row| !effects.contains(row)).collect();
+    left.sort_unstable();
+    left.dedup();
+    let spoken = |rows: &[usize]| bands::and_joined(&rows.iter().map(|&row| format!("the {} row at {}", presets::kind_of(&rack[row]).unwrap_or_default(), numbered.spot(&rack, &list, row))).collect::<Vec<String>>());
+    if effects.is_empty() {
+        return Err(format!("{} {}, and only effect rows copy to another rack, as dragging a row's grip onto a track does in the app", spoken(&left), if left.len() == 1 { "is no effect row" } else { "are no effect rows" }));
+    }
+    let tops: Vec<usize> = effects.iter().copied().filter(|&row| !effects.iter().any(|&head| head != row && group(&rack, head).contains(&row))).collect();
+    let what = bands::and_joined(&tops.iter().map(|&row| format!("{} at {}", bands::named(&rack, row), numbered.spot(&rack, &list, row))).collect::<Vec<String>>());
+    let need: usize = project.copied_rows(from, &effects).iter().map(|copied| copied.row.times()).sum();
+    let short = (taken(project.rack(to)) + need).saturating_sub(RACK_ROWS);
+    if short > 0 {
+        return Err(format!("{target} has no room for {what}: it would be {}", crowding(short)));
+    }
+    let to_entries = path::locate(document, steps).and_then(Json::as_array).unwrap_or(&[]);
+    let (to_numbered, to_lanes, to_named) = (bands::Written::of(&project, to, to_entries), project.automation(to).clone(), bands::Lanes::of(document, to_owner, &project, to));
+    let copied = project.copy_rows(from, &rows, to).ok_or_else(|| format!("{target} takes none of {what}"))?;
+    let after = project.rack(to).clone();
+    let (start, end) = (copied.landed.start, copied.landed.end);
+    let spot = if end - start == 1 { format!("{target}/{start}") } else { format!("{target}/{start} to {target}/{}", end - 1) };
+    let landing = if end < after.len() { "above its bus row" } else { "last in that rack" };
+    let them = if copied.rows.len() == 1 { "it" } else { "them" };
+    let ids: Vec<String> = after[copied.landed.clone()].iter().map(|row| String::from(row.id().as_str())).collect();
+    let fresh = Some(format!("{} {}", if ids.len() == 1 { "a fresh id" } else { "fresh ids" }, ids.join(", ")));
+    let banded = tops.iter().any(|&row| chained(&rack, row).is_some()).then(|| String::from("a row from a band landing outside every band"));
+    let lanes = lanes_said(copied.lanes.curves.len(), copied.lanes.lfos.len()).map(|lanes| if copied.carried { format!("{lanes} on {them} copied with {them}") } else { format!("{lanes} on {them} left behind, as automationLock is on") });
+    let unwired = tally(copied.unwired, "sourceTrack", &format!(" cleared, as {} would take its own signal or loop back", path::joined(to_owner)));
+    let skipped = (!left.is_empty()).then(|| format!("{} left out, as only effect rows copy to another rack", spoken(&left)));
+    let said = listed([skipped, fresh, banded, lanes, unwired, bands::moved_by(&copied.joined, &[], &format!(" of {target}")), Some(format!("{list} unchanged"))], "nothing else changed");
+    let did = format!("Copied {what} to {spot}, {landing}: {said}");
+    let to_shifts = to_numbered.shifts(&copied.joined, after.len());
+    owned(&project, to_owner, did, None).map(|edits| to_named.handed(renumbering(edits, steps, to_shifts), &to_lanes, &[], &copied.joined))
 }
 
 fn capitalized(said: &str) -> String {

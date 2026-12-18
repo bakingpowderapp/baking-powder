@@ -1,7 +1,7 @@
 use super::*;
 use super::automation::Armed;
 use super::draw_generator::readings;
-use super::edit::{Clipboard, Copied};
+use super::edit::Clipboard;
 use crate::project::{EFFECTS_ONLY, band_rows, chained};
 use crate::rack::{Bound, Listing};
 use std::ops::Range;
@@ -324,8 +324,13 @@ impl App {
         if self.browser_big() || !self.track_viewport().contains(x, y) {
             return None;
         }
-        let host = self.host();
-        Some(self.track_under(x, y).filter(|&track| self.project.hands(host, row, Host::Track(track))).map_or(Bound::Away, Bound::Track))
+        let (host, rows) = (self.host(), self.carried_rows(row));
+        Some(self.track_under(x, y).filter(|&track| self.project.copyable(host, &rows, Host::Track(track))).map_or(Bound::Away, Bound::Track))
+    }
+
+    pub(super) fn carried_rows(&self, row: usize) -> Vec<usize> {
+        let picks = self.picks();
+        if picks.contains(&row) { picks } else { vec![row] }
     }
 
     pub(super) fn boarding(&self) -> Option<usize> {
@@ -496,7 +501,7 @@ impl App {
             self.notice = Some(Notice { band: PASTE, name: format!("{} LEFT OUT", counted(left as i32, ROW)), reason: EFFECTS_ONLY });
         }
         let here = song == self.disk.song;
-        let signalled: Vec<Row> = kept.iter().map(|copied| if here { self.project.signalled_on(host, copied.row) } else { copied.row.renumbered(|_| None) }).collect();
+        let signalled: Vec<Row> = kept.iter().map(|copied| if here { self.project.copy_of(host, copied) } else { copied.row.renumbered(|_| None) }).collect();
         let pasted = self.land_band(head, band, signalled);
         if !self.project.lock {
             self.carry_pasted(host, &pasted, &kept);

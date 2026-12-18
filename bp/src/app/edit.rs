@@ -88,13 +88,6 @@ impl Clipboard {
 }
 
 #[derive(Clone)]
-pub(super) struct Copied {
-    pub(super) row: Row,
-    pub(super) curves: Vec<Curve>,
-    pub(super) lfos: Vec<LaneLfo>,
-}
-
-#[derive(Clone)]
 pub(super) struct Setting {
     pub(super) band: &'static str,
     pub(super) param: &'static str,

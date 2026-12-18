@@ -151,7 +151,7 @@ pub enum Action {
     Remove(usize),
     RemovePicked,
     Land(usize),
-    Hand(usize, usize),
+    Board(usize, usize),
     Solo(usize),
     Times(usize),
 }
@@ -771,7 +771,7 @@ impl Rack {
                 return (true, None);
             }
             match grip.bound {
-                Bound::Track(track) => return (true, Some(Action::Hand(grip.row, track))),
+                Bound::Track(track) => return (true, Some(Action::Board(grip.row, track))),
                 Bound::Away => return (true, None),
                 Bound::Send | Bound::Column => return (true, Some(Action::Land(grip.row))),
                 Bound::Here => {}
@@ -822,12 +822,12 @@ impl Rack {
         let idle = idle_rows(rows);
         let lifted = self.lifting().filter(|grip| grip.armed);
         let bound = lifted.map_or(Bound::Here, |grip| grip.bound);
-        let away = bound == Bound::Away;
-        let landing = !matches!(bound, Bound::Here | Bound::Away);
+        let staying = matches!(bound, Bound::Away | Bound::Track(_));
+        let landing = matches!(bound, Bound::Send | Bound::Column);
         let discarding = bound == Bound::Here && lifted.is_some_and(|grip| grip.removable && self.discards(grip.at.0, grip.at.1));
         let leaving = landing || discarding;
         let mut order: Vec<usize> = self.listed.clone();
-        if let Some(grip) = lifted.filter(|_| !away) {
+        if let Some(grip) = lifted.filter(|_| !staying) {
             if discarding && self.grouped(grip.row) {
                 order.retain(|&row| !(self.grouped(row) && removable(rows, row, offer, self.cores)));
             } else {
@@ -887,7 +887,7 @@ impl Rack {
             }
         }
         let floating = match lifted {
-            Some(grip) if !leaving && !away => Some((grip.row, grip.at.1 - grip.grab)),
+            Some(grip) if !leaving && !staying => Some((grip.row, grip.at.1 - grip.grab)),
             Some(grip) if bound != Bound::Column => {
                 list.frame(self.row_rect(grip.at.1 - grip.grab), FRAME, Tone::Ink25);
                 None

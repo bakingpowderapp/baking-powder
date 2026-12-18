@@ -235,17 +235,14 @@ impl PhaserNEngine {
             return;
         }
         let count = p.stage_count();
-        if count != self.circuit.count {
-            self.outgoing = self.circuit;
-            self.circuit.rewire(count);
-            self.fade_left = self.fade_len;
-        }
         let target = Knobs::of(p, clock);
         let mut knobs = self.knobs.unwrap_or(target);
-        if self.restarting {
+        let joins = self.joining && self.knobs.is_some();
+        let waits = joins && self.fade_left > 0;
+        if self.restarting && !waits {
             self.restarting = false;
             let (_, phase) = begun(0.0, turns(clock, p.sync, p.division, target.rate));
-            if self.joining && self.knobs.is_some() && self.fade_left == 0 {
+            if joins {
                 self.outgoing = self.circuit;
                 self.fade_left = self.fade_len;
             } else {
@@ -253,14 +250,20 @@ impl PhaserNEngine {
             }
             self.circuit.phase = phase;
         }
-        self.joining = false;
+        self.joining &= self.restarting;
         for (l, r) in l.iter_mut().zip(r.iter_mut()) {
             let dry = [f64::from(*l), f64::from(*r)];
             let (bands, cuts) = self.parted(dry, &aim);
             if self.resting(wet) {
                 self.restarting = true;
+                self.joining = false;
                 [*l, *r] = summed(bands);
                 continue;
+            }
+            if self.fade_left == 0 && !self.restarting && count != self.circuit.count {
+                self.outgoing = self.circuit;
+                self.circuit.rewire(count);
+                self.fade_left = self.fade_len;
             }
             self.tickle = -self.tickle;
             knobs.approach(&target, self.glide);

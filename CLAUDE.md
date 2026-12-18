@@ -7,11 +7,11 @@ A multi-platform DAW in Rust. Every rule here is 35 words at most.
 1. Writing and pushing code is the central focus: commit and push every time you finish, even untested. Unless the owner asks, no tests, proofs, renders, screenshots, health checks or notes.
 2. Before pushing, run only `cargo check`; push nothing that fails it, so parallel agents never inherit a broken tree.
 3. Spawn subagents instead of doing the work yourself, one agent per task, on the latest Opus at xhigh effort, so each stays focused, works faster, and the overseer keeps its context for long conversations.
-4. Run the test suite only when the owner asks for changes or a suite fix. When asked for tests, write many that define the feature, run only those, and make every probe one of them.
+4. Run the test suite only when the owner asks for changes or a suite fix. When asked for tests, write tests that define the feature, run only those.
 5. Don't edit this file unless the owner asks; flag ideas instead.
 6. This repo is public. Before committing, check the diff and message for anything sensitive: the owner's song names, personal names, emails, keys, home folder paths. If found, don't commit; flag it to the owner.
 7. Replies are short and plain, and end with a numbered list of next steps or questions, 25 words each.
-8. When a segment of work is done and pushed, remove the worktrees, branches, stashes and scratch folders it made; keep anything holding unpushed work, and ask.
+8. When a segment of work is done and pushed, remove the worktrees, branches, stashes and scratch folders it made. Basically clean up after yourself. 
 
 ## Code
 
@@ -30,35 +30,34 @@ A multi-platform DAW in Rust. Every rule here is 35 words at most.
 
 16. Playback must be flawless; live playing and recording are low priority.
 17. Audio quality is more important than CPU cost.
-18. No effect runs away: at any setting, an input at or below full scale never grows into unbounded or extreme level. Hard pushing and clipping a few dB over are fine.
-19. Sound targets 48 kHz, 24-bit: playback, stored sounds and export. Keep full depth everywhere; higher sample rates aren't a goal.
+18. Sound targets 48 kHz, 24-bit: playback, stored sounds and export. Keep full depth everywhere; higher sample rates aren't a goal.
 
 ## Text
 
-20. Preset descriptions: twelve words at most, what the sound is.
+19. Preset descriptions: twelve words at most, what the sound is.
 
 ## Map
 
-21. Nothing outside this tree is this repo's job: never check, read, edit or plan for it unless asked. [index.md](index.md) lists those folders.
+20. Nothing outside this tree is this repo's job: never check, read, edit or plan for it unless asked. [index.md](index.md) lists those folders.
 
 ## Songs
 
-22. A saved song holds every sound it uses, so it opens on any platform without a sample library; disk files never change it.
+21. A saved song holds every sound it uses, so it opens on any platform without a sample library; disk files never change it.
 
 ## Behaviour
 
-23. No sometimes behaviour: an action always works or is never offered.
-24. Controls never wrap: stepping past the first or last value stops there, by arrow, key, wheel or drag. A step that cannot move is not offered.
+22. No sometimes behaviour: an action always works or is never offered.
+23. Controls never wrap: stepping past the first or last value stops there, by arrow, key, wheel or drag. A step that cannot move is not offered.
 
 ## Repos
 
-25. A new repo the owner asks you to push is always created private.
+24. A new repo the owner asks you to push is always created private.
 
 ## MCP
 
-26. Agent tooling stays in `mcp/` and `serve.rs`; agents use the same features people do.
-27. Agents are the MCP's users: act freely on their feedback, and fix every MCP misreport, false warning or silent drop you find rather than leaving it.
+25. Agent tooling stays in `mcp/` and `serve.rs`; agents use the same features people do.
+26. Agents are the MCP's users: act freely on their feedback, and fix every MCP misreport, false warning or silent drop you find rather than leaving it.
 
 ## History
 
-28. [docs/notable-commits.md](docs/notable-commits.md) lists notable commits, including where to restore controls trimmed from Chorus, Flanger and Phaser.
+27. [docs/notable-commits.md](docs/notable-commits.md) lists notable commits if we need to "bring back" anything. 

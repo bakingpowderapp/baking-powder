@@ -713,8 +713,15 @@ impl Face {
         self.drag.map(|drag| drag.cell)
     }
 
-    pub fn hovered_cell(&self) -> Option<usize> {
+    fn hovering(&self) -> Hit {
         match self.hover {
+            Hit::Choice(..) | Hit::Panel if self.panel.is_none() => Hit::Nothing,
+            hit => hit,
+        }
+    }
+
+    pub fn hovered_cell(&self) -> Option<usize> {
+        match self.hovering() {
             Hit::Cell(index) | Hit::End(index, _) | Hit::Choice(index, _) => Some(index),
             Hit::Panel | Hit::Nothing => None,
         }
@@ -1007,7 +1014,7 @@ impl Face {
     }
 
     fn shown(&self) -> Option<(usize, Option<usize>)> {
-        match (self.drag, self.nudged, self.hover) {
+        match (self.drag, self.nudged, self.hovering()) {
             (Some(drag), _, _) => Some((drag.cell, None)),
             (None, Some(index), _) => Some((index, None)),
             (None, None, Hit::Cell(index) | Hit::End(index, _)) => Some((index, None)),

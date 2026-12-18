@@ -460,7 +460,10 @@ fn lane_row(rows: &Rows, aim: &Aim, travel: f64) {
                 runner.stage(row.heard());
             }
         }
-        (Some(Insert::Core { layer, .. }), Aim::Level(_)) => layer.level = travel,
+        (Some(Insert::Core { layer, level, .. }), Aim::Level(_)) => {
+            layer.level = travel;
+            level.land(travel as f32);
+        }
         (Some(Insert::Core { layer, core, .. }), Aim::Knob { band, name, .. }) => {
             if layer.patch.set_travel(band, name, travel) {
                 core.set_params_by_lane(layer.patch);

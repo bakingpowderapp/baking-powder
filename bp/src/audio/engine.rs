@@ -259,6 +259,12 @@ impl Glide {
         }
     }
 
+    pub(super) fn land(&mut self, level: f32) {
+        if level != self.sweep.to {
+            self.sweep.set(level);
+        }
+    }
+
     fn steady(&self) -> Option<f32> {
         (self.sweep.done >= self.sweep.over).then_some(self.sweep.to)
     }

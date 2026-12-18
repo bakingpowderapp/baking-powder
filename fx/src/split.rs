@@ -1,6 +1,6 @@
 use sdk::dsp::crossover::{FirSplit, Line};
 use sdk::dsp::svf::{BiquadCoeffs, StereoBiquad, high_pass, high_pass_6db, low_pass, low_pass_6db};
-use sdk::dsp::{Fade, smoothing};
+use sdk::dsp::{Fade, blend, smoothing};
 use crate::params::{FreakSlope, SPLIT_BANDS};
 use std::f64::consts::{FRAC_1_SQRT_2, PI};
 
@@ -129,14 +129,24 @@ fn fir_bands(windows: [&[f32]; 2], count: usize, fir: &FirSplit) -> [[f32; 2]; B
     std::array::from_fn(|b| [split[0][b], split[1][b]])
 }
 
+fn eased_bands(windows: [&[f32]; 2], count: usize, fir: &FirSplit, was: Option<(&FirSplit, f32)>) -> [[f32; 2]; BANDS] {
+    let now = fir_bands(windows, count, fir);
+    match was {
+        Some((was, share)) => {
+            let before = fir_bands(windows, count, was);
+            std::array::from_fn(|b| std::array::from_fn(|side| blend(before[b][side], now[b][side], share)))
+        }
+        None => now,
+    }
+}
+
 impl Crossover {
     pub(crate) fn new(fir: &FirSplit, sample_rate: f64) -> Crossover {
         let warm = (WARM_SECONDS * sample_rate).round() as usize;
         Crossover { stages: Stages::default(), line: std::array::from_fn(|_| Line::new(fir.taps())), leaving: None, warm, fade: Fade::new(FADE_SECONDS, sample_rate), linear: None, turn: Fade::new(LINEAR_SECONDS, sample_rate) }
     }
 
-    fn split(&mut self, x: [f32; 2], tickle: f32, count: usize, run: usize, f: &Filters, fir: &FirSplit) -> [[f32; 2]; BANDS] {
-        let fed = [x[0] + tickle, x[1] + tickle];
+    fn split(&mut self, fed: [f32; 2], count: usize, run: usize, f: &Filters, fir: &FirSplit, was: Option<(&FirSplit, f32)>) -> [[f32; 2]; BANDS] {
         let live = self.heard(fed.map(f64::from), count, run, f);
         let [line_l, line_r] = &mut self.line;
         let windows = [line_l.push(fed[0]), line_r.push(fed[1])];
@@ -147,10 +157,10 @@ impl Crossover {
             linear
         });
         if linear.done(f.linear) {
-            return if f.linear { fir_bands(windows, count, fir) } else { live.map(|band| band.map(|y| y as f32)) };
+            return if f.linear { eased_bands(windows, count, fir, was) } else { live.map(|band| band.map(|y| y as f32)) };
         }
         let share = linear.tick(f.linear);
-        let phased = fir_bands(windows, count, fir);
+        let phased = eased_bands(windows, count, fir, was);
         std::array::from_fn(|b| std::array::from_fn(|side| (live[b][side] + share * (f64::from(phased[b][side]) - live[b][side])) as f32))
     }
 
@@ -322,6 +332,8 @@ pub(crate) struct Split {
     count: usize,
     crossover: Crossover,
     fir: FirSplit,
+    fir_was: FirSplit,
+    easing: usize,
     until_hop: usize,
     held_hz: Option<[f64; SPLITS]>,
     bands: [[Vec<f32>; 2]; BANDS],
@@ -339,7 +351,9 @@ impl Split {
             filters_settled_for: None,
             count: 0,
             crossover: Crossover::new(&fir, sample_rate),
+            fir_was: fir.clone(),
             fir,
+            easing: 0,
             until_hop: 0,
             held_hz: None,
             bands: std::array::from_fn(|_| std::array::from_fn(|_| vec![0.0; room])),
@@ -357,6 +371,7 @@ impl Split {
 
     pub(crate) fn restart(&mut self) {
         self.crossover.rest();
+        self.easing = 0;
         self.until_hop = 0;
         self.held_hz = None;
     }
@@ -403,6 +418,7 @@ impl Split {
                 self.crossover.warm([*x, *y], tickle, run, &design);
             }
             self.tickle = tickle;
+            self.easing = 0;
             self.filters = Some(design);
             self.filters_settled_for = Some(voicing);
             return;
@@ -412,14 +428,20 @@ impl Split {
         let filters_move = self.filters_settled_for != Some(voicing) && !filters.still(&design, glide);
         if let Some(hz) = self.held_hz
             && (filters.linear || design.linear)
+            && self.fir.differs(&hz[..count - 1])
         {
+            self.easing = 0;
             self.fir.design(&hz[..count - 1]);
         }
         let mut tickle = self.tickle;
         for i in 0..n {
             if self.until_hop == 0 {
                 self.held_hz = Some(filters.hz);
-                if filters.linear || design.linear {
+                if (filters.linear || design.linear) && self.fir.differs(&filters.hz[..count - 1]) {
+                    if filters.linear {
+                        std::mem::swap(&mut self.fir, &mut self.fir_was);
+                        self.easing = HOP;
+                    }
                     self.fir.design(&filters.hz[..count - 1]);
                 }
                 self.until_hop = HOP;
@@ -429,7 +451,13 @@ impl Split {
                 self.crossover.ease(&mut filters, &design, glide, true);
             }
             tickle = -tickle;
-            let split = self.crossover.split([l[i], r[i]], tickle, count, run, &filters, &self.fir);
+            let was = if self.easing > 0 {
+                self.easing -= 1;
+                Some((&self.fir_was, 1.0 - self.easing as f32 / HOP as f32))
+            } else {
+                None
+            };
+            let split = self.crossover.split([l[i] + tickle, r[i] + tickle], count, run, &filters, &self.fir, was);
             for (signal, split) in self.bands.iter_mut().zip(split).take(count) {
                 signal[0][i] = split[0];
                 signal[1][i] = split[1];

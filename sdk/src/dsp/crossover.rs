@@ -46,17 +46,17 @@ impl FirSplit {
         self.half
     }
 
+    pub fn differs(&self, hz: &[f64]) -> bool {
+        let (apart, splits) = apart(hz);
+        !apart[..splits].iter().zip(&self.hz).all(|(want, have)| (want - have).abs() <= SETTLED * want)
+    }
+
     pub fn design(&mut self, hz: &[f64]) {
-        let splits = hz.len().min(MAX_SPLITS);
-        let mut apart = [0.0; MAX_SPLITS];
-        apart[..splits].copy_from_slice(&hz[..splits]);
-        for s in 1..splits {
-            apart[s] = apart[s].max(apart[s - 1] * APART);
-        }
-        let hz = &apart[..splits];
-        if hz.iter().zip(&self.hz).all(|(want, have)| (want - have).abs() <= SETTLED * want) {
+        if !self.differs(hz) {
             return;
         }
+        let (apart, splits) = apart(hz);
+        let hz = &apart[..splits];
         self.hz[..splits].copy_from_slice(hz);
         self.hz[splits..].fill(0.0);
         let (half, len, sr) = (self.half, self.len, self.sample_rate);
@@ -110,6 +110,16 @@ impl FirSplit {
             bands[SPLITS] = rest;
         }
     }
+}
+
+fn apart(hz: &[f64]) -> ([f64; MAX_SPLITS], usize) {
+    let splits = hz.len().min(MAX_SPLITS);
+    let mut apart = [0.0; MAX_SPLITS];
+    apart[..splits].copy_from_slice(&hz[..splits]);
+    for s in 1..splits {
+        apart[s] = apart[s].max(apart[s - 1] * APART);
+    }
+    (apart, splits)
 }
 
 fn dots<const T: usize, const W: usize>(taps: [&[f32]; T], windows: [&[f32]; W]) -> [[f32; T]; W] {

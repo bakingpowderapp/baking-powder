@@ -71,7 +71,7 @@ pub trait Faced {
 
     fn moved(&mut self, face: &mut Face, x: i32, y: i32) -> bool;
 
-    fn wheel(&mut self, face: &mut Face, x: i32, y: i32, dy: i32, coarse: bool, bpm: f64) -> bool;
+    fn wheel(&mut self, face: &mut Face, x: i32, y: i32, turn: Turn, coarse: bool, bpm: f64) -> bool;
 
     fn up(&mut self, face: &mut Face, x: i32, y: i32) -> bool;
 
@@ -124,7 +124,7 @@ impl Faced for Blank {
         false
     }
 
-    fn wheel(&mut self, _: &mut Face, _: i32, _: i32, _: i32, _: bool, _: f64) -> bool {
+    fn wheel(&mut self, _: &mut Face, _: i32, _: i32, _: Turn, _: bool, _: f64) -> bool {
         false
     }
 
@@ -217,8 +217,8 @@ impl<P: Cells> Faced for P {
         face.moved(x, y, P::READOUT_ROWS, P::CELLS, self)
     }
 
-    fn wheel(&mut self, face: &mut Face, x: i32, y: i32, dy: i32, coarse: bool, bpm: f64) -> bool {
-        face.wheel(x, y, dy, P::READOUT_ROWS, P::CELLS, self, coarse, bpm)
+    fn wheel(&mut self, face: &mut Face, x: i32, y: i32, turn: Turn, coarse: bool, bpm: f64) -> bool {
+        face.wheel(x, y, turn, P::READOUT_ROWS, P::CELLS, self, coarse, bpm)
     }
 
     fn up(&mut self, face: &mut Face, x: i32, y: i32) -> bool {
@@ -332,6 +332,27 @@ pub struct Kept {
     cell: usize,
     tray: Option<usize>,
     entry: Option<Entry>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Turn {
+    Notches(i32),
+    Smooth { travel: i32, per_step: i32 },
+}
+
+impl Turn {
+    fn steps(self, carried: &mut i32) -> i32 {
+        match self {
+            Turn::Notches(notches) => notches,
+            Turn::Smooth { travel, per_step } => {
+                let per_step = per_step.max(1);
+                *carried += travel;
+                let steps = *carried / per_step;
+                *carried -= steps * per_step;
+                steps
+            }
+        }
+    }
 }
 
 pub struct Face {
@@ -769,7 +790,7 @@ impl Face {
         true
     }
 
-    pub fn wheel<P>(&mut self, x: i32, y: i32, dy: i32, rows: i32, cells: &[Cell<P>], patch: &mut P, coarse: bool, bpm: f64) -> bool {
+    pub fn wheel<P>(&mut self, x: i32, y: i32, turn: Turn, rows: i32, cells: &[Cell<P>], patch: &mut P, coarse: bool, bpm: f64) -> bool {
         if self.panel.is_some() || self.drag.is_some() {
             return false;
         }
@@ -783,12 +804,10 @@ impl Face {
         if self.wheel.0 != Some(index) {
             self.wheel = (Some(index), 0);
         }
-        self.wheel.1 += dy;
-        let steps = self.wheel.1 / WHEEL_PX;
+        let steps = turn.steps(&mut self.wheel.1);
         if steps == 0 {
             return false;
         }
-        self.wheel.1 -= steps * WHEEL_PX;
         self.entry = None;
         (0..steps.abs()).fold(false, |turned, _| self.nudge_at(cells, patch, index, steps.signum(), coarse, bpm) | turned)
     }

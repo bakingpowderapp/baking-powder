@@ -61,7 +61,7 @@ impl App {
             }
             Event::MiddleDown { x, y } => self.middle_press(x, y),
             Event::Up { x, y } => self.release(x, y),
-            Event::Scroll { x, y, dx, dy } => self.scroll(x, y, dx, dy),
+            Event::Scroll { x, y, dx, dy, notches } => self.scroll(x, y, dx, dy, notches),
             Event::Modifiers { shift, command } => {
                 self.command = command;
                 self.set_shift(shift)
@@ -150,18 +150,18 @@ impl App {
         self.remember();
     }
 
-    pub(super) fn scroll(&mut self, x: i32, y: i32, dx: i32, dy: i32) -> bool {
+    pub(super) fn scroll(&mut self, x: i32, y: i32, dx: i32, dy: i32, notches: Option<(i32, i32)>) -> bool {
         if self.ask.is_some() || self.disk.exporting.is_some() {
             return false;
         }
-        let changed = self.scrolled(x, y, dx, dy);
+        let changed = self.scrolled(x, y, dx, dy, notches);
         if changed {
             self.rehover(x, y);
         }
         changed
     }
 
-    fn scrolled(&mut self, x: i32, y: i32, dx: i32, dy: i32) -> bool {
+    fn scrolled(&mut self, x: i32, y: i32, dx: i32, dy: i32, notches: Option<(i32, i32)>) -> bool {
         if self.screen == Screen::Settings {
             return self.scroll_settings(x, y, dy);
         }
@@ -180,7 +180,7 @@ impl App {
         if self.core_shown() && self.audition_hover_at(x, y).is_some() {
             return false;
         }
-        if let Some(changed) = self.control_wheel(x, y, dx, dy) {
+        if let Some(changed) = self.control_wheel(x, y, dy, self.wheel_turn(dx, dy, notches)) {
             if changed {
                 self.gesture = self.gesture.filter(|&(_, rest)| rest <= WHEEL_REST);
                 self.finish_step(Some(WHEEL_REST));
@@ -204,12 +204,12 @@ impl App {
         changed
     }
 
-    fn control_wheel(&mut self, x: i32, y: i32, dx: i32, dy: i32) -> Option<bool> {
+    fn control_wheel(&mut self, x: i32, y: i32, dy: i32, turn: Option<face::Turn>) -> Option<bool> {
         if self.core_shown() && (self.face_rect().contains(x, y) || self.over_big(x, y)) {
             let (fx, fy) = self.face_point(x, y);
-            return Some(self.face_wheel(fx, fy, dx, dy));
+            return Some(self.face_wheel(fx, fy, dy, turn));
         }
-        let turn = self.wheel_turn(dx, dy)?;
+        let turn = turn?;
         match self.hover_at(x, y) {
             Hover::Wave => Some(self.file_wheel(x, y, turn)),
             Hover::Lfo(lane) if !self.lfo_face.panel_open() => Some(self.lfo_wheel(lane, x, y, turn)),
@@ -217,8 +217,12 @@ impl App {
         }
     }
 
-    pub(super) fn wheel_turn(&self, dx: i32, dy: i32) -> Option<i32> {
-        let turn = if self.shift && dx.abs() > dy.abs() { dx } else { dy };
+    fn wheel_turn(&self, dx: i32, dy: i32, notches: Option<(i32, i32)>) -> Option<face::Turn> {
+        let leading = |(dx, dy): (i32, i32)| if self.shift && dx.abs() > dy.abs() { dx } else { dy };
+        let turn = match notches {
+            Some(notches) => face::Turn::Notches(leading(notches)),
+            None => face::Turn::Smooth { travel: leading((dx, dy)), per_step: self.settings.scroll_step },
+        };
         (!self.dragging()).then_some(turn)
     }
 

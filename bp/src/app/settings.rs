@@ -8,11 +8,14 @@ const ZOOM_MAX: i32 = 150;
 const ZOOM_STEP: i32 = 5;
 pub(super) const ZOOM_DEFAULT: i32 = 100;
 const PREVIEW_MAX: i32 = 100;
+const SCROLL_STEP_MIN: i32 = 4;
+const SCROLL_STEP_MAX: i32 = 48;
 const BUFFER_LADDER: [u32; 6] = [256, 512, 1024, 2048, 4096, 8192];
 const BUFFER_DEFAULT: u32 = 256;
 const CONTRAST_PX_PER_STEP: i32 = 2;
 const ZOOM_PX_PER_STEP: i32 = 6;
 const PREVIEW_PX_PER_STEP: i32 = 2;
+const SCROLL_STEP_PX_PER_STEP: i32 = 4;
 const BUFFER_PX_PER_STEP: i32 = 20;
 const FOLLOWS: &str = "BPM FOLLOWS PITCH";
 const IGNORES: &str = "BPM IGNORES PITCH";
@@ -85,6 +88,7 @@ remembered!(Settings {
     whole contrast: i32 = CONTRAST_MAX, "contrast", CONTRAST_MIN..=CONTRAST_MAX;
     whole zoom: i32 = ZOOM_DEFAULT, "zoom", ZOOM_MIN..=ZOOM_MAX, |percent| percent / ZOOM_STEP * ZOOM_STEP;
     whole preview: i32 = PREVIEW_MAX, "preview", 0..=PREVIEW_MAX;
+    whole scroll_step: i32 = face::WHEEL_PX, "scrollStep", SCROLL_STEP_MIN..=SCROLL_STEP_MAX;
     whole buffer: u32 = BUFFER_DEFAULT, "buffer", 0..=u32::MAX, |frames| BUFFER_LADDER[buffer_rung(frames)];
     state port_typing: Option<String> = None;
     state zoom_room: (i32, i32) = (ZOOM_DEFAULT, ZOOM_DEFAULT);
@@ -181,7 +185,11 @@ fn served(app: &mut App, flag: fn(&mut Settings) -> &mut bool) -> bool {
     true
 }
 
-const SETTINGS: [Setting; 17] = [
+fn scroll_step_words(app: &App) -> String {
+    format!("{} PX", app.settings.scroll_step)
+}
+
+const SETTINGS: [Setting; 18] = [
     Setting { band: "SCREEN", name: "CONTRAST", widths: &[], look: |app| Look::Meter(format!("{}%", app.settings.contrast), app.settings.contrast as f32 / 100.0, matches!(app.drag, Some(Drag::Contrast(_)))), press: |app, y, reset| {
         if reset { app.settings.contrast = CONTRAST_MAX } else { app.drag = Some(Drag::Contrast(StepDrag { origin_y: y, origin: app.settings.contrast })) }
         true
@@ -224,6 +232,10 @@ const SETTINGS: [Setting; 17] = [
     Setting { band: "ROLL", name: "GHOST NOTES", widths: &[HIDE_GHOSTS, SHOW_GHOSTS], look: |app| Look::Button(words(app.settings.ghost_notes, HIDE_GHOSTS, SHOW_GHOSTS), false), press: |app, _, _| flip(&mut app.settings.ghost_notes), help: |app| (shown(app.settings.ghost_notes), String::from("Show transposed Core oscillator pitches as ghost notes. Drag a ghost to retune its oscillator; press to toggle visibility.")) },
     Setting { band: "RULER", name: "BAR NUMBERS", widths: &[HIDE_NUMBERS, SHOW_NUMBERS], look: |app| Look::Button(words(app.settings.bar_numbers, HIDE_NUMBERS, SHOW_NUMBERS), false), press: |app, _, _| flip(&mut app.settings.bar_numbers), help: |app| (shown(app.settings.bar_numbers), String::from("Show bar numbers on the ruler, every bar when they fit, else every fourth; the ZOOM cell then reads the bar under the mouse. Bar 1 starts at beat 0. Press to toggle.")) },
     Setting { band: "TRACKS", name: "FOLLOW", widths: &[FOLLOW_ON, FOLLOW_OFF], look: |app| Look::Button(words(app.settings.follow, FOLLOW_ON, FOLLOW_OFF), false), press: |app, _, _| flip(&mut app.settings.follow), help: |app| (words(app.settings.follow, "ON", "OFF"), String::from("Toggle automatic paging to follow the playhead.")) },
+    Setting { band: "CONTROLS", name: "SCROLL STEP", widths: &[], look: |app| Look::Meter(scroll_step_words(app), (app.settings.scroll_step - SCROLL_STEP_MIN) as f32 / (SCROLL_STEP_MAX - SCROLL_STEP_MIN) as f32, matches!(app.drag, Some(Drag::ScrollStep(_)))), press: |app, y, reset| {
+        if reset { app.set_scroll_step(face::WHEEL_PX); } else { app.drag = Some(Drag::ScrollStep(StepDrag { origin_y: y, origin: app.settings.scroll_step })) }
+        true
+    }, help: |app| (scroll_step_words(app), format!("Trackpad or smooth mouse scroll travel per control step, {SCROLL_STEP_MIN}-{SCROLL_STEP_MAX} px; smaller is more sensitive. A clicking wheel always takes one step per click. Drag vertically; double-press resets to {}.", face::WHEEL_PX)) },
     Setting { band: "ENGINE", name: "LOAD", widths: &[], look: |app| Look::Gauge(format!("LOAD {}%", load(app)), load(app) as f32 / 100.0), press: |_, _, _| false, help: |app| (format!("{}%", load(app)), format!("Peak-held buffer processing load; below 100% keeps up. {}", app.audio.as_ref().map_or(String::new(), |audio| latency_words(audio.timing())))) },
     Setting { band: "ENGINE", name: "DROPOUTS", widths: &[], look: |app| Look::Readout(dropouts(app)), press: |_, _, _| false, help: |app| (dropouts(app), String::from("Late audio buffers since launch. Increase BUFFER to reduce dropouts.")) },
 ];
@@ -380,6 +392,7 @@ impl App {
                 (travel - held).abs() > pitch / 2 + wobble && self.set_zoom(drag.origin + (travel + pitch / 2).div_euclid(pitch) * ZOOM_STEP)
             }
             Some(Drag::Preview(drag)) => self.set_preview(drag.origin + (drag.origin_y - y) / PREVIEW_PX_PER_STEP),
+            Some(Drag::ScrollStep(drag)) => self.set_scroll_step(drag.origin + (drag.origin_y - y) / SCROLL_STEP_PX_PER_STEP),
             Some(Drag::Buffer(drag)) => {
                 let rung = (buffer_rung(drag.origin) as i32 + (drag.origin_y - y) / BUFFER_PX_PER_STEP).clamp(0, BUFFER_LADDER.len() as i32 - 1);
                 self.set_buffer(BUFFER_LADDER[rung as usize])
@@ -446,6 +459,13 @@ impl App {
         if changed && let Some(audio) = &self.audio {
             audio.preview_gain(level as f32 / PREVIEW_MAX as f32);
         }
+        changed
+    }
+
+    fn set_scroll_step(&mut self, step: i32) -> bool {
+        let step = step.clamp(SCROLL_STEP_MIN, SCROLL_STEP_MAX);
+        let changed = step != self.settings.scroll_step;
+        self.settings.scroll_step = step;
         changed
     }
 

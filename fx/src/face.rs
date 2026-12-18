@@ -144,8 +144,8 @@ impl Faced for Slot {
         each!(&mut self.params, |p| p.moved(face, x, y))
     }
 
-    fn wheel(&mut self, face: &mut Face, x: i32, y: i32, dy: i32, coarse: bool, bpm: f64) -> bool {
-        each!(&mut self.params, |p| p.wheel(face, x, y, dy, coarse, bpm))
+    fn wheel(&mut self, face: &mut Face, x: i32, y: i32, turn: face::Turn, coarse: bool, bpm: f64) -> bool {
+        each!(&mut self.params, |p| p.wheel(face, x, y, turn, coarse, bpm))
     }
 
     fn up(&mut self, face: &mut Face, x: i32, y: i32) -> bool {

@@ -266,11 +266,11 @@ impl App {
         self.project.rack_mut(host)[row].faced_mut().moved(&mut self.face, x, y)
     }
 
-    pub(super) fn face_wheel(&mut self, x: i32, y: i32, dx: i32, dy: i32) -> bool {
+    pub(super) fn face_wheel(&mut self, x: i32, y: i32, dy: i32, turn: Option<face::Turn>) -> bool {
         let Some((host, row)) = self.shown() else {
             return false;
         };
-        let (inner, turn, shift, bpm) = (self.picture_inner(), self.wheel_turn(dx, dy), self.shift, self.project.bpm);
+        let (inner, shift, bpm) = (self.picture_inner(), self.shift, self.project.bpm);
         let entry = &mut self.project.rack_mut(host)[row];
         if turn.is_some_and(|turn| entry.faced_mut().wheel(&mut self.face, x, y, turn, shift, bpm)) {
             return true;

@@ -440,7 +440,12 @@ extern "C" fn scroll_wheel(this: id, _: Sel, event: id) {
     let precise: Bool = msg!(event, c"hasPreciseScrollingDeltas");
     let lens = lens(this);
     let units = |delta: f64| lens.units(if precise != NO { delta } else { delta * WHEEL_LINE_PT }).round() as i32;
-    deliver(this, Event::Scroll { x, y, dx: units(delta_x), dy: units(delta_y) });
+    let notches = (precise == NO).then(|| (notch(delta_x), notch(delta_y)));
+    deliver(this, Event::Scroll { x, y, dx: units(delta_x), dy: units(delta_y), notches });
+}
+
+fn notch(delta: f64) -> i32 {
+    i32::from(delta > 0.0) - i32::from(delta < 0.0)
 }
 
 const MOUSE_ENTERED_AND_EXITED: u64 = 0x01;

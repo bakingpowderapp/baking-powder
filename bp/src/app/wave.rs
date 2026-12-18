@@ -1145,10 +1145,10 @@ impl App {
         self.with_file(|wave_face, file| wave_face.nudge(&FILE_BAND, file, direction, shift, bpm))
     }
 
-    pub(super) fn file_wheel(&mut self, x: i32, y: i32, dy: i32) -> bool {
+    pub(super) fn file_wheel(&mut self, x: i32, y: i32, turn: face::Turn) -> bool {
         let (px, py) = self.wave_point(x, y);
         let (shift, bpm) = (self.shift, self.project.bpm);
-        self.with_file(|wave_face, file| wave_face.wheel(px, py, dy, face::NO_READOUT, &FILE_BAND, file, shift, bpm))
+        self.with_file(|wave_face, file| wave_face.wheel(px, py, turn, face::NO_READOUT, &FILE_BAND, file, shift, bpm))
     }
 
     pub(super) fn head_down(&mut self, x: i32) -> bool {

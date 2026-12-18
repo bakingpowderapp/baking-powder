@@ -43,7 +43,7 @@ impl App {
                 let drag = *drag;
                 self.ghost_moved(drag, x, y)
             }
-            Some(Drag::Contrast(_) | Drag::ScreenZoom(_) | Drag::Preview(_) | Drag::Buffer(_)) => self.settings_drag(y),
+            Some(Drag::Contrast(_) | Drag::ScreenZoom(_) | Drag::Preview(_) | Drag::ScrollStep(_) | Drag::Buffer(_)) => self.settings_drag(y),
             Some(Drag::Tempo(drag)) => {
                 drag.y = y;
                 let steps = f64::from((drag.origin_y - y) / TEMPO_PX_PER_STEP);
@@ -257,7 +257,7 @@ impl App {
             return false;
         };
         match drag {
-            Drag::Contrast(_) | Drag::ScreenZoom(_) | Drag::Preview(_) | Drag::Tempo(_) | Drag::Zoom(_) | Drag::ZoomAt(_) | Drag::Pan(_) | Drag::Volume(_) | Drag::Delay(_) | Drag::Master(_) | Drag::Trim(_) | Drag::Auto { .. } | Drag::Head | Drag::WaveZoom(_) | Drag::WaveZoomAt(_) | Drag::Fade(_) => {}
+            Drag::Contrast(_) | Drag::ScreenZoom(_) | Drag::Preview(_) | Drag::ScrollStep(_) | Drag::Tempo(_) | Drag::Zoom(_) | Drag::ZoomAt(_) | Drag::Pan(_) | Drag::Volume(_) | Drag::Delay(_) | Drag::Master(_) | Drag::Trim(_) | Drag::Auto { .. } | Drag::Head | Drag::WaveZoom(_) | Drag::WaveZoomAt(_) | Drag::Fade(_) => {}
             Drag::Region(drag) => {
                 if !drag.armed {
                     self.mark_start(self.ruler_lane().floored(drag.origin.0).max(0));

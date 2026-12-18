@@ -116,18 +116,13 @@ impl Line {
         r[first..n].copy_from_slice(&self.r[..n - first]);
     }
 
-    pub(crate) fn blend(&self, offset: usize, l: &mut [f32], r: &mut [f32], mut wet: impl FnMut() -> f32) {
-        let n = l.len().min(r.len());
-        let (len, start) = (self.l.len(), self.start(n, offset));
-        for i in 0..n {
-            let gain = wet();
-            let (dry_l, dry_r) = start.map_or((0.0, 0.0), |start| {
-                let at = (start + i) % len;
-                (self.l[at], self.r[at])
-            });
-            l[i] = l[i] * gain + dry_l * (1.0 - gain);
-            r[i] = r[i] * gain + dry_r * (1.0 - gain);
+    pub(crate) fn at(&self, back: usize) -> (f32, f32) {
+        let len = self.l.len();
+        if back == 0 || back > len {
+            return (0.0, 0.0);
         }
+        let at = if self.at >= back { self.at - back } else { self.at + len - back };
+        (self.l[at], self.r[at])
     }
 
     pub(crate) fn delay(&mut self, offset: usize, l: &mut [f32], r: &mut [f32]) {

@@ -472,9 +472,9 @@ impl Insert {
 
     fn enter(&mut self) {
         if let Insert::Effect { engage, twin, .. } = self {
-            engage.settle(false);
+            engage.enter();
             if let Some(twin) = twin {
-                twin.engage.settle(false);
+                twin.engage.enter();
             }
         }
     }

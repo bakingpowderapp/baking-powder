@@ -450,6 +450,13 @@ fn depth(rows: &Rows, aim: &Aim, sample_rate: f64) -> usize {
     }
 }
 
+fn laned(unit: &mut Effect, twin: &mut Option<Box<Twin>>, from: &fx::Slot, to: &fx::Slot) {
+    unit.lane(from, to);
+    if let Some(twin) = twin {
+        twin.unit.lane(from, to);
+    }
+}
+
 fn lane_row(rows: &Rows, aim: &Aim, travel: f64) {
     let Some(mut row) = aim.row().and_then(|at| rows.get(at)).and_then(grab) else {
         return;
@@ -469,9 +476,16 @@ fn lane_row(rows: &Rows, aim: &Aim, travel: f64) {
                 core.set_params_by_lane(layer.patch);
             }
         }
-        (Some(Insert::Effect { slot, .. }), Aim::Wet(_)) => slot.wet = travel,
-        (Some(Insert::Effect { slot, .. }), Aim::Knob { band, name, .. }) => {
-            slot.params.set_travel(band, name, travel);
+        (Some(Insert::Effect { slot, unit, twin, .. }), Aim::Wet(_)) => {
+            let from = *slot;
+            slot.wet = travel;
+            laned(unit, twin, &from, slot);
+        }
+        (Some(Insert::Effect { slot, unit, twin, .. }), Aim::Knob { band, name, .. }) => {
+            let from = *slot;
+            if slot.params.set_travel(band, name, travel) {
+                laned(unit, twin, &from, slot);
+            }
         }
         _ => {}
     }

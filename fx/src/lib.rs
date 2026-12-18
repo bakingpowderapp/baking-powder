@@ -88,6 +88,8 @@ pub trait Unit {
 
     fn restart(&mut self) {}
 
+    fn lane(&mut self, _from: &Self::Params, _to: &Self::Params, _from_wet: f32, _to_wet: f32) {}
+
     fn holding(&self) -> bool {
         false
     }
@@ -277,6 +279,13 @@ macro_rules! effects {
             pub fn restart(&mut self) {
                 match self {
                     $(Effect::$kind(unit) => unit.restart(),)+
+                }
+            }
+
+            pub fn lane(&mut self, from: &Slot, to: &Slot) {
+                match (self, &from.params, &to.params) {
+                    $((Effect::$kind(unit), Params::$kind(was), Params::$kind(now)) => unit.lane(was, now, from.wet as f32, to.wet as f32),)+
+                    _ => {}
                 }
             }
 

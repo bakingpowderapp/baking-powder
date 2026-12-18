@@ -532,10 +532,11 @@ impl Face {
     }
 
     pub fn stuck_at<P>(&self, x: i32, y: i32, rows: i32, bounds: Rect, cells: &[Cell<P>], patch: &P) -> bool {
-        let Hit::End(index, direction) = self.hit(x, y, rows, bounds, cells) else {
-            return false;
-        };
-        self.live(cells, patch, index).is_some_and(|index| cells[index].kind == Pick && !self.moves(&cells[index], patch, direction, self.bpm))
+        match self.hit(x, y, rows, bounds, cells) {
+            Hit::Cell(index) => self.live(cells, patch, index).is_some_and(|index| stuck(&cells[index], patch)),
+            Hit::End(index, direction) => self.live(cells, patch, index).is_some_and(|index| cells[index].kind == Pick && !self.moves(&cells[index], patch, direction, self.bpm)),
+            Hit::Choice(..) | Hit::Panel | Hit::Nothing => false,
+        }
     }
 
     pub fn dragging(&self) -> bool {
@@ -834,7 +835,7 @@ impl Face {
             return false;
         };
         let cell = &cells[index];
-        if cell.refused(drawn) || self.sleeping(cell).is_some() {
+        if cell.refused(drawn) || self.sleeping(cell).is_some() || stuck(cell, drawn) || stuck(cell, patch) {
             return false;
         }
         if let Some(direction) = end.filter(|_| cell.kind == Pick) {
@@ -1093,7 +1094,7 @@ impl Face {
             _ => None,
         };
         let asleep = self.sleeping(cell).is_some();
-        let hovered = zone.is_some() && !cell.refused(patch) && !asleep;
+        let hovered = zone.is_some() && !cell.refused(patch) && !asleep && !stuck(cell, patch);
         let moves = self.moves_of(cell, patch);
         let acts = |zone: i32| !steps_at_ends(cell) || moves.acts(zone);
         let picked = self.picked == Some(index);

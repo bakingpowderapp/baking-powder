@@ -433,7 +433,12 @@ fn words<P>(cell: &Cell<P>) -> f64 {
 }
 
 pub(super) fn next_word<P>(cell: &Cell<P>, value: f64) -> f64 {
-    (value.round() + 1.0) % words(cell)
+    if words(cell) > 2.0 { stepped_word(cell, value, 1) } else { (value.round() + 1.0) % 2.0 }
+}
+
+pub(super) fn stuck<P>(cell: &Cell<P>, patch: &P) -> bool {
+    let value = (cell.param.get)(patch);
+    matches!(cell.kind, Toggle | Switch) && next_word(cell, value) == value
 }
 
 pub(super) fn stepped_word<P>(cell: &Cell<P>, value: f64, direction: i32) -> f64 {

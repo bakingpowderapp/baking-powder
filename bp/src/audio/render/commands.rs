@@ -42,7 +42,10 @@ impl Renderer {
             }
             return;
         }
-        if self.pending[..ready].iter().any(|message| matches!(message, Message::Split | Message::Mend(_)) || (self.playing && matches!(message, Message::Timing(plan) if plan.moves))) {
+        if self.closed_at.is_some() && !self.closing.silent() {
+            return;
+        }
+        if self.pending[..ready].iter().any(|message| matches!(message, Message::Split | Message::Mend(_) | Message::Sweep(_)) || (self.playing && matches!(message, Message::Timing(plan) if plan.moves))) {
             self.ready = ready;
             self.splice = self.splice.down();
             return;
@@ -157,6 +160,7 @@ impl Renderer {
             Message::Row { host, index, row } => self.set_row(host, index, row),
             Message::RenewRow { host, index, insert } => self.renew_row(host, index, insert),
             Message::Mend(fresh) => self.mend(fresh),
+            Message::Sweep(fresh) => self.sweep(fresh),
             Message::InsertRow { host, index, insert, joins } => self.insert_row(host, index, insert, joins),
             Message::RemoveRow { host, index } => self.remove_row(host, index),
             Message::MoveRow { host, from, to, insert } => self.move_row(host, from, to, insert),
@@ -329,6 +333,7 @@ impl Renderer {
 
     pub(super) fn end_play(&mut self) {
         self.stop();
+        self.closed_at = Some(self.frame + self.output as i64);
         self.meters.ended.store(u32::from(self.plays), Ordering::Relaxed);
     }
 
@@ -357,6 +362,7 @@ impl Renderer {
         }
         self.playing = true;
         self.plays = self.plays.wrapping_add(1);
+        self.closed_at = None;
         self.meters.ended.store(UNENDED, Ordering::Relaxed);
         self.seek(from);
     }
@@ -578,7 +584,20 @@ impl Renderer {
         self.retire(Displaced::Insert(insert));
     }
 
-    fn mend(&mut self, mut fresh: Vec<(Host, usize, Insert)>) {
+    fn mend(&mut self, fresh: Vec<(Host, usize, Insert)>) {
+        self.renew(fresh);
+        self.blown = None;
+    }
+
+    fn sweep(&mut self, fresh: Vec<(Host, usize, Insert)>) {
+        self.renew(fresh);
+        if self.closed_at.take().is_some() {
+            self.metronome.hush();
+            self.closing.open();
+        }
+    }
+
+    fn renew(&mut self, mut fresh: Vec<(Host, usize, Insert)>) {
         self.let_go(true);
         for (host, index, insert) in &mut fresh {
             if let Some(Some(held)) = self.row(*host, *index).as_deref_mut() {
@@ -592,7 +611,6 @@ impl Renderer {
         for rows in tracks.chain(sends).chain(std::iter::once(&self.table.master)) {
             silence_rows(rows);
         }
-        self.blown = None;
     }
 
     fn land(&self, host: Host, index: usize, mut vision: Box<Vision>, twin: bool) {

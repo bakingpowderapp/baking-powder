@@ -294,6 +294,15 @@ impl Renderer {
         Some((self.line().transport().frame_of(end) - self.frame).max(0) as usize)
     }
 
+    pub(super) fn frames_to_ending(&self) -> Option<usize> {
+        let seek = self.frames_to_seek();
+        self.frames_to_end().filter(|frames| seek.is_none_or(|seek| *frames < seek))
+    }
+
+    pub(super) fn closes_at(&self) -> Option<i64> {
+        self.closed_at.or_else(|| self.frames_to_ending().map(|frames| self.frame + (frames + self.output) as i64))
+    }
+
     pub(super) fn frames_to_lane_grid(&self) -> usize {
         let waved = !self.lfos.iter().all(Vec::is_empty) || !self.return_lfos.iter().all(Vec::is_empty);
         let curved = !self.curves.iter().all(Vec::is_empty) || !self.return_curves.iter().all(Vec::is_empty);

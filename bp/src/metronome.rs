@@ -57,6 +57,10 @@ impl Metronome {
         self.ring(&mut l[at..n], &mut r[at..n]);
     }
 
+    pub fn hush(&mut self) {
+        self.envelope = 0.0;
+    }
+
     fn strike(&mut self, downbeat: bool) {
         self.envelope = 1.0;
         self.phase = 0.0;

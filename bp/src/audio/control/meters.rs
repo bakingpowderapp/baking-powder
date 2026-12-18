@@ -115,6 +115,7 @@ impl Audio {
         if self.meters.fuse.spent() == self.blown {
             self.mend(self.blown);
         }
+        self.sweep();
         let rendered = self.seer.poll();
         self.deliver(rendered);
         let twins = self.twin_seer.poll();

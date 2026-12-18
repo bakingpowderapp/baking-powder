@@ -93,9 +93,53 @@ fn share(at: usize, span: usize) -> f32 {
     }
 }
 
+fn fade_span(sample_rate: f64) -> usize {
+    ((FADE_SECONDS * sample_rate).round() as usize).max(1)
+}
+
+pub(crate) struct Closing {
+    span: usize,
+    at: usize,
+}
+
+impl Closing {
+    pub(crate) fn new(sample_rate: f64) -> Closing {
+        let span = fade_span(sample_rate);
+        Closing { span, at: span }
+    }
+
+    pub(crate) fn open(&mut self) {
+        self.at = self.span;
+    }
+
+    pub(crate) fn silent(&self) -> bool {
+        self.at == 0
+    }
+
+    pub(crate) fn apply(&mut self, l: &mut [f32], r: &mut [f32], left: Option<i64>) {
+        let (n, span) = (l.len().min(r.len()), self.span);
+        let aim = |i: usize| left.map_or(span, |left| (left - i as i64).clamp(0, span as i64) as usize);
+        if self.at == span && aim(n.saturating_sub(1)) == span {
+            return;
+        }
+        if self.at == 0 && aim(0) == 0 {
+            l[..n].fill(0.0);
+            r[..n].fill(0.0);
+            return;
+        }
+        for i in 0..n {
+            let aim = aim(i);
+            self.at = if aim < self.at { self.at - 1 } else { (self.at + 1).min(aim) };
+            let gain = share(self.at, span);
+            l[i] *= gain;
+            r[i] *= gain;
+        }
+    }
+}
+
 impl Engage {
     pub(crate) fn new(kind: fx::Kind, on: bool, sample_rate: f64, max_frames: usize) -> Engage {
-        let span = ((FADE_SECONDS * sample_rate).round() as usize).max(1);
+        let span = fade_span(sample_rate);
         Engage { span, at: if on { span } else { 0 }, wait: 0, on, held: false, latency: 0, line: Line::new(kind.most_latency(sample_rate) + max_frames) }
     }
 

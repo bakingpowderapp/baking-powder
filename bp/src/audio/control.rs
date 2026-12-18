@@ -92,6 +92,7 @@ pub struct Audio {
     metronome: bool,
     range: Option<(f64, f64)>,
     end: Option<f64>,
+    swept: bool,
     clip_hold: (Hold, Hold),
     blown: u64,
     mended: u64,
@@ -242,6 +243,7 @@ impl Audio {
             metronome: false,
             range: None,
             end: None,
+            swept: true,
             clip_hold: (Hold::default(), Hold::default()),
             blown: 0,
             mended: 0,
@@ -332,7 +334,9 @@ impl Audio {
     }
 
     pub fn play(&mut self, from: f64) {
+        self.sweep();
         self.plays = self.plays.wrapping_add(1);
+        self.swept = false;
         self.from = from;
         self.mend(self.blown);
         self.link.send(Message::Play { from });
@@ -360,12 +364,23 @@ impl Audio {
             return;
         }
         self.mended = blown;
+        self.link.send(Message::Mend(self.fresh()));
+    }
+
+    fn sweep(&mut self) {
+        if self.swept || !self.ended() {
+            return;
+        }
+        self.swept = true;
+        self.link.send(Message::Sweep(self.fresh()));
+    }
+
+    fn fresh(&self) -> Vec<(Host, usize, Insert)> {
         let link = &self.link;
         let tracks = self.tracks.iter().enumerate().map(|(index, mirror)| (Host::Track(index), &mirror.rack, mirror.twinned));
         let sends = self.sends.iter().enumerate().map(|(index, mirror)| (Host::Send(index), &mirror.rack, false));
         let racks = tracks.chain(sends).chain(std::iter::once((Host::Master, &self.master.rack, false)));
-        let fresh = racks.flat_map(|(host, rack, twinned)| rack.iter().enumerate().filter(|(_, row)| row.is_effect()).map(move |(index, row)| (host, index, link.insert(*row, twinned))));
-        link.send(Message::Mend(fresh.collect()));
+        racks.flat_map(|(host, rack, twinned)| rack.iter().enumerate().filter(|(_, row)| row.is_effect()).map(move |(index, row)| (host, index, link.insert(*row, twinned)))).collect()
     }
 
     pub fn preview(&self, cue: Option<Box<Cue>>) {

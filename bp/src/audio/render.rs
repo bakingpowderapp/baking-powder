@@ -233,6 +233,8 @@ pub struct Renderer {
     preview_gain: f32,
     range: Option<(f64, f64)>,
     end: Option<f64>,
+    closing: Closing,
+    closed_at: Option<i64>,
     playhead: Arc<AtomicU64>,
     wraps: u16,
     plays: u16,
@@ -374,6 +376,8 @@ impl Renderer {
             preview_gain: 1.0,
             range: None,
             end: None,
+            closing: Closing::new(sample_rate),
+            closed_at: None,
             playhead,
             wraps: 0,
             plays: 0,
@@ -734,7 +738,7 @@ impl Renderer {
         let mut done = 0;
         while done < n && self.splice != Splice::Held {
             let seek = self.frames_to_seek();
-            let ending = self.frames_to_end().filter(|frames| seek.is_none_or(|seek| *frames < seek));
+            let ending = self.frames_to_ending();
             let step = self.frames_to_lane_grid().min(self.frames_to_window_grid());
             let cut = seek.unwrap_or(usize::MAX).min(ending.unwrap_or(usize::MAX)).min(step).min(self.splice.holds()).min(self.frames_to_shift());
             let span = cut.min(n - done);
@@ -772,6 +776,7 @@ impl Renderer {
     pub(super) fn render_span(&mut self, out_l: &mut [f32], out_r: &mut [f32], lane_step: Option<usize>) {
         let n = out_l.len().min(out_r.len()).min(self.max_frames);
         let started = Instant::now();
+        let closes = self.closes_at();
         if self.woken == 0 && self.alone > BUSY_WAKE {
             self.woken = self.table.wake();
         }
@@ -853,6 +858,11 @@ impl Renderer {
         self.blend(out_l, out_r, n, &d);
         self.table.feed_mixed(&self.table.master, &self.table.master_leaving, &self.master_rows, &mut self.master_signal_l[..n], &mut self.master_signal_r[..n], &d);
         run_rows(&self.table.master, &self.table.master_leaving, Host::Master, &mut out_l[..n], &mut out_r[..n], &self.meters, &d, &self.master_rows, &self.table.segments, d.measured);
+        let heard = now - self.output as i64;
+        let struck = self.table.segments.at(self.mark, heard);
+        let ticking = beat.and(Some(struck)).filter(|struck| self.click && struck.playing).map(|struck| struck.transport());
+        self.metronome.render(&mut out_l[..n], &mut out_r[..n], heard, ticking);
+        self.closing.apply(&mut out_l[..n], &mut out_r[..n], closes.map(|at| at - now));
         let pulse = self.playing.then_some(frames_per_beat);
         if let Some(mut fading) = self.fading.take() {
             fading.pour(&mut out_l[..n], &mut out_r[..n], self.sample_rate, pulse, true, self.preview_gain);
@@ -863,10 +873,6 @@ impl Renderer {
         }
         publish(&self.meters.preview_progress, self.preview.as_ref().map_or(f64::NAN, Preview::progress));
         publish(&self.meters.rehearsal_beat, self.rehearsal.as_ref().map_or(f64::NAN, |_| (now - self.rehearsal_began) as f64 / frames_per_beat));
-        let heard = now - self.output as i64;
-        let struck = self.table.segments.at(self.mark, heard);
-        let ticking = beat.and(Some(struck)).filter(|struck| self.click && struck.playing).map(|struck| struck.transport());
-        self.metronome.render(&mut out_l[..n], &mut out_r[..n], heard, ticking);
         let splice = self.splice;
         let over = fade_frames(self.sample_rate);
         let mut blown = self.blown;

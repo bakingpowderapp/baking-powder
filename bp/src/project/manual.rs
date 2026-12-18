@@ -59,7 +59,7 @@ pub(super) fn holds_key(host: Host, row: Option<&Row>, path: &str) -> bool {
         None => return_object(),
     };
     let counted = |about: &Json, item: usize| about.as_str().and_then(|line| line.split_whitespace().next()?.parse::<usize>().ok()).map(|count| item < count);
-    let walked = path.split(['.', '[']).filter(|step| !step.is_empty()).enumerate().try_fold(&keys, |at, (index, step)| match step.strip_suffix(']') {
+    let walked = path.split(['.', '[']).enumerate().try_fold(&keys, |at, (index, step)| match step.strip_suffix(']') {
         Some(item) => {
             let item = item.parse::<usize>().ok()?;
             match at {

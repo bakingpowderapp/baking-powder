@@ -590,9 +590,17 @@ pub enum Laned {
     At(usize),
     Aimless,
     Laneless,
+    Routed(Route),
     Unread,
     Doubled,
     Waved,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Route {
+    Send(Option<usize>),
+    Row(usize),
+    Setting,
 }
 
 pub fn lanes_landed(owner: &Json, host: Host, cores: Cores) -> [Vec<Laned>; 2] {
@@ -609,17 +617,40 @@ pub fn lanes_landed(owner: &Json, host: Host, cores: Cores) -> [Vec<Laned>; 2] {
 }
 
 fn read_lane<T>(json: &Json, host: Host, rows: Landing, lane: Option<T>) -> Result<T, Laned> {
-    lane.ok_or_else(|| if aim_from_json(json, rows).is_some() { Laned::Unread } else if laneless(json, host, rows) { Laned::Laneless } else { Laned::Aimless })
+    lane.ok_or_else(|| if aim_from_json(json, rows).is_some() { Laned::Unread } else { stray(json, host, rows) })
 }
 
-fn laneless(json: &Json, host: Host, rows: Landing) -> bool {
+fn stray(json: &Json, host: Host, rows: Landing) -> Laned {
     let Some(param) = json.get("param").and_then(Json::as_str) else {
-        return false;
+        return Laned::Aimless;
     };
-    match json.get("row") {
-        None => manual::holds_key(host, None, param),
-        Some(_) => index(Some(json), "row", RACK_ROWS).and_then(rows).is_some_and(|(_, row)| manual::holds_key(host, Some(&row), param)),
+    let named = |real: bool| if real { Laned::Laneless } else { Laned::Aimless };
+    if json.get("row").is_some() {
+        return named(index(Some(json), "row", RACK_ROWS).and_then(rows).is_some_and(|(_, row)| manual::holds_key(host, Some(&row), param)));
     }
+    if let Some((row, key)) = indexed(param, "rack") {
+        let routed = Json::Object(vec![(String::from("row"), Json::Number(row as f64)), (String::from("param"), Json::from(key))]);
+        return match rows(row) {
+            Some(_) if key.is_empty() || aim_from_json(&routed, rows).is_some() => Laned::Routed(Route::Row(row)),
+            Some(_) => stray(&routed, host, rows),
+            None => Laned::Aimless,
+        };
+    }
+    if !manual::holds_key(host, None, param) {
+        return Laned::Aimless;
+    }
+    match (param, indexed(param, "sendLevels"), indexed(param, "lfos")) {
+        ("sendLevels", ..) => Laned::Routed(Route::Send(None)),
+        (_, Some((send, "")), _) => Laned::Routed(Route::Send(Some(send))),
+        (_, _, Some((_, field))) if LfoField::from_name(field).is_some() => Laned::Routed(Route::Setting),
+        _ => Laned::Laneless,
+    }
+}
+
+fn indexed<'a>(path: &'a str, list: &str) -> Option<(usize, &'a str)> {
+    let (at, rest) = path.strip_prefix(list)?.strip_prefix('[')?.split_once(']')?;
+    let key = if rest.is_empty() { rest } else { rest.strip_prefix('.')? };
+    Some((at.parse().ok()?, key))
 }
 
 fn placed<T>(written: &[Result<T, Laned>], settled: &[T], spelled: &[&T], same: impl Fn(&T, &T) -> bool) -> Vec<Laned> {

@@ -5,7 +5,7 @@ use crate::arp::Arp;
 use crate::grid::Marks;
 use sdk::json::{Json, tidy};
 use sdk::schema::Fields;
-use crate::project::codec::{FIRM_END, Laned, clip_from_json, clip_span, fade_to_json, firm_end_of, fades_from_json, ceiling_from_json, lanes_landed, palette_column, palette_spelled, seed_from_json, span_from_json, takes_decibels};
+use crate::project::codec::{FIRM_END, Laned, Route, clip_from_json, clip_span, fade_to_json, firm_end_of, fades_from_json, ceiling_from_json, lanes_landed, palette_column, palette_spelled, seed_from_json, span_from_json, takes_decibels};
 use crate::project::{BEATS_PER_BAR, Ceiling, Clip, DECKS, DEFAULT_BPM, File, Host as Owner, LEAST_BPM, LONGEST_TICKS, LfoField, MOST_BPM, Note, Project, RACK_ROWS, Rebanded, Row, SEND_COUNT, Slope, SongNote, Span, TRACKS, beats, fresh_id, fresh_seed, is_track_id, moved_index, plays_no_core, removed_index, ticks, warp};
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -1641,9 +1641,13 @@ fn rebanded_rows(document: &Json, rebanded: Vec<(Vec<String>, Rebanded)>) -> Vec
 
 fn astray(key: &str, lane: &Json, why: Laned) -> String {
     let lfo = key == "lfos";
+    let param = lane.get("param").and_then(Json::as_str).unwrap_or_default();
     match why {
         Laned::Aimless => String::from("its param, row or send names nothing here to move"),
-        Laned::Laneless => format!("{} takes no lane", lane.get("param").and_then(Json::as_str).unwrap_or_default()),
+        Laned::Laneless => format!("{param} takes no lane"),
+        Laned::Routed(Route::Send(send)) => format!("a send's lane is written with send {}, not param {param}", send.map_or_else(|| format!("S, 0 to {}", SEND_COUNT - 1), |send| send.to_string())),
+        Laned::Routed(Route::Row(row)) => format!("a row's lane is written with row {row} and param {}, not param {param}", param.split_once('.').map(|(_, key)| key).filter(|key| !key.is_empty()).unwrap_or("one of its lanes")),
+        Laned::Routed(Route::Setting) => format!("an LFO's {0} moves by a curve on that LFO's lane with lfoParam {0}, not param {param}", param.split_once('.').map_or_default(|(_, field)| field)),
         Laned::Unread if lfo => String::from("an LFO lane needs an amount above 0"),
         Laned::Unread if lane.get("lfoParam").is_some_and(|field| field.as_str().and_then(LfoField::from_name).is_none()) => String::from("its lfoParam names no field of an LFO"),
         Laned::Unread => String::from("none of its nodes reads; each takes a beat or bar and a value"),

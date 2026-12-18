@@ -10,6 +10,7 @@ const FAILED_SECONDS: f32 = 4.0;
 const APP_NAME: &str = "Baking Powder";
 const EXPORT: &str = "Export";
 const EXPORT_LOOP: &str = "Export Loop";
+const LOOP: &str = "Loop";
 const SAVED: &str = "SAVED!";
 const DEFAULT_SAVED: &str = "DEFAULT SAVED!";
 const EXPORTED: &str = "EXPORTED!";
@@ -446,10 +447,11 @@ impl Disk {
         self.path.as_deref().and_then(|path| std::path::Path::new(path).file_stem()).and_then(|stem| stem.to_str())
     }
 
-    pub(super) fn export_name(&self) -> String {
-        match self.stem() {
-            Some(stem) => format!("{stem}.wav"),
-            None => format!("{APP_NAME} {EXPORT}.wav"),
+    pub(super) fn export_name(&self, extent: Extent) -> String {
+        let stem = self.stem().map_or_else(|| format!("{APP_NAME} {EXPORT}"), String::from);
+        match extent {
+            Extent::Song => format!("{stem}.wav"),
+            Extent::Loop => format!("{stem} {LOOP}.wav"),
         }
     }
 
@@ -1005,7 +1007,7 @@ impl App {
 
     fn ask_export(&mut self, extent: Extent) {
         if self.export_span(extent).is_some() {
-            self.requests.push(Request::Export { name: self.disk.export_name(), message: self.export_label(extent), extent });
+            self.requests.push(Request::Export { name: self.disk.export_name(extent), message: self.export_label(extent), extent });
         }
     }
 

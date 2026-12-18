@@ -350,16 +350,20 @@ fn draw_chevron(list: &mut DrawList, x: i32, y: i32, direction: i32, band: (i32,
     }
 }
 
-pub(super) fn draw_pick_cell(list: &mut DrawList, rect: Rect, heading: Option<&str>, label: &str, zone: i32, scale: i32) {
-    let inner = interior(rect);
-    list.frame(rect, FRAME, Tone::Ink100);
+fn zone_rect(inner: Rect, zone: i32) -> Rect {
     let third = inner.w / 3;
     let (x, w) = match zone {
         -1 => (inner.x, third),
         1 => (inner.x + inner.w - third, third),
         _ => (inner.x + third, inner.w - 2 * third),
     };
-    list.fill(Rect::new(x, inner.y, w, inner.h), Tone::Ink25);
+    Rect::new(x, inner.y, w, inner.h)
+}
+
+pub(super) fn draw_pick_cell(list: &mut DrawList, rect: Rect, heading: Option<&str>, label: &str, zone: i32, scale: i32) {
+    let inner = interior(rect);
+    list.frame(rect, FRAME, Tone::Ink100);
+    list.fill(zone_rect(inner, zone), Tone::Ink25);
     draw_words(list, inner, heading, label, Tone::Ink100, scale);
     let inset = CHEVRON_INSET * scale;
     draw_chevron(list, inner.x + inset, inner.y + inset, -1, NO_BAND, Tone::Ink100, scale);
@@ -377,7 +381,7 @@ pub(super) struct Side {
 
 pub(super) struct Room {
     pub side: Option<Side>,
-    pub hovered: bool,
+    pub hovered: Option<i32>,
     pub picked: bool,
 }
 
@@ -391,8 +395,9 @@ pub(super) fn draw_pair_cell(list: &mut DrawList, rect: Rect, main: Room, strip:
 fn draw_room(list: &mut DrawList, rect: Rect, room: Room, place: Place, scale: i32) {
     let inner = interior(rect);
     list.frame(rect, FRAME, Tone::Ink100);
-    if room.hovered {
-        list.fill(inner, Tone::Ink25);
+    let stepped = room.side.as_ref().is_some_and(|side| steps_beside(side, place));
+    if let Some(zone) = room.hovered {
+        list.fill(if stepped { zone_rect(inner, zone) } else { inner }, Tone::Ink25);
     }
     let lit = room.side.as_ref().is_some_and(|side| side.lit);
     if let Some(side) = room.side {
@@ -408,6 +413,10 @@ fn marker_fits(inner: Rect, scale: i32) -> bool {
     (inner.h - text_h) / 2 + text_h < inner.h - ARROW_RISE * scale
 }
 
+fn steps_beside(side: &Side, place: Place) -> bool {
+    place == Place::Strip && side.steps
+}
+
 fn draw_side(list: &mut DrawList, inner: Rect, side: Side, place: Place, scale: i32) {
     if side.lit {
         list.fill(inner, Tone::Ink100);
@@ -421,7 +430,7 @@ fn draw_side(list: &mut DrawList, inner: Rect, side: Side, place: Place, scale: 
         }
         None => NO_BAND,
     };
-    let stepped = place == Place::Strip && side.steps;
+    let stepped = steps_beside(&side, place);
     let room = if stepped { between_steps(inner) } else { inner };
     let text = fit_scaled(&side.text, room.w, scale);
     let x = inner.x + (inner.w - font::width(&text, scale)) / 2;

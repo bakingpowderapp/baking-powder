@@ -1013,10 +1013,12 @@ impl Face {
         }
         let within = |at: usize| cells.get(at).is_some_and(|other| other.place.is_some() && self.shows(other) && square_of(other) == square_of(main));
         let live = |at: usize| Some(at).filter(|&at| within(at)).and_then(|at| self.live(cells, patch, at));
-        let over = match self.hover {
-            Hit::Cell(at) | Hit::End(at, _) => live(at).filter(|&at| !(cells[at].refuses)(patch)),
-            _ => None,
+        let (over, zone) = match self.hover {
+            Hit::Cell(at) => (live(at), 0),
+            Hit::End(at, direction) => (live(at), direction),
+            _ => (None, 0),
         };
+        let over = over.filter(|&at| !(cells[at].refuses)(patch));
         let open = self.panel.and_then(|panel| live(panel.cell));
         let picked = self.picked.and_then(live);
         let strip = (0..cells.len()).find(|&at| within(at) && place(&cells[at]) == Some(Place::Strip)).map(|at| self.live(cells, patch, at).unwrap_or(at));
@@ -1036,9 +1038,9 @@ impl Face {
                 _ => over == Some(at) && open.is_none() && steps_at_ends(cell),
             };
             let side = Side { text, ink, level, menu: cell.kind == Pick || cell.menu.is_some(), steps, lit: open == Some(at) && cell.kind == Pick };
-            Room { side: (!(cell.inert)(patch)).then_some(side), hovered: over == Some(at), picked: picked == Some(at) }
+            Room { side: (!(cell.inert)(patch)).then_some(side), hovered: (over == Some(at)).then_some(zone), picked: picked == Some(at) }
         };
-        let empty = Room { side: None, hovered: false, picked: false };
+        let empty = Room { side: None, hovered: None, picked: false };
         draw_pair_cell(list, cell_rect(main, rows), room(index), strip.map_or(empty, room));
     }
 

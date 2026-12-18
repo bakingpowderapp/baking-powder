@@ -1640,6 +1640,7 @@ fn astray(key: &str, lane: &Json, why: Laned) -> String {
     let lfo = key == "lfos";
     match why {
         Laned::Aimless => String::from("its param, row or send names nothing here to move"),
+        Laned::Laneless => format!("{} takes no lane", lane.get("param").and_then(Json::as_str).unwrap_or_default()),
         Laned::Unread if lfo => String::from("an LFO lane needs an amount above 0"),
         Laned::Unread if lane.get("lfoParam").is_some_and(|field| field.as_str().and_then(LfoField::from_name).is_none()) => String::from("its lfoParam names no field of an LFO"),
         Laned::Unread => String::from("none of its nodes reads; each takes a beat or bar and a value"),

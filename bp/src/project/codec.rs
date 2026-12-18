@@ -589,6 +589,7 @@ pub(crate) fn takes_decibels(curve: &Json, rows: Landing) -> bool {
 pub enum Laned {
     At(usize),
     Aimless,
+    Laneless,
     Unread,
     Doubled,
     Waved,
@@ -608,7 +609,14 @@ pub fn lanes_landed(owner: &Json, cores: Cores) -> [Vec<Laned>; 2] {
 }
 
 fn read_lane<T>(json: &Json, rows: Landing, lane: Option<T>) -> Result<T, Laned> {
-    lane.ok_or_else(|| if aim_from_json(json, rows).is_some() { Laned::Unread } else { Laned::Aimless })
+    lane.ok_or_else(|| if aim_from_json(json, rows).is_some() { Laned::Unread } else if laneless(json, rows) { Laned::Laneless } else { Laned::Aimless })
+}
+
+fn laneless(json: &Json, rows: Landing) -> bool {
+    let Some((_, Row::Effect(slot))) = index(Some(json), "row", RACK_ROWS).and_then(rows) else {
+        return false;
+    };
+    json.get("param").and_then(Json::as_str).is_some_and(|key| slot.kind().laneless(key))
 }
 
 fn placed<T>(written: &[Result<T, Laned>], settled: &[T], spelled: &[&T], same: impl Fn(&T, &T) -> bool) -> Vec<Laned> {

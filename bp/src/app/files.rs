@@ -109,6 +109,10 @@ pub(super) const FOLLOW: &str = "FOLLOW";
 pub(super) const DELAY: &str = "DELAY";
 pub(super) const COPY_ID: &str = "COPY ID";
 
+pub(super) fn fresh_for<'a>(clips: impl IntoIterator<Item = &'a Clip>) -> Fresh {
+    if clips.into_iter().any(|clip| clip.file.is_some()) { Track::audio } else { Track::blank }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Saved {
     Project,

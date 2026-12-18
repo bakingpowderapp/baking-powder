@@ -359,7 +359,7 @@ impl Project {
     }
 
     fn place_track(&mut self, at: usize, track: Track, inside: bool) -> bool {
-        if self.tracks.len() >= TRACKS {
+        if self.tracks_short(1) > 0 {
             return false;
         }
         self.seat_track(at, track, inside);
@@ -478,22 +478,29 @@ impl Project {
         bare
     }
 
-    pub fn insert_tracks(&mut self, at: usize, tracks: Vec<Track>) -> usize {
-        let standing = self.tracks.len();
-        self.insert_renumbered(at, tracks, |source, added| (source < standing).then_some(inserted_index(source, at, added)))
+    pub fn tracks_short(&self, adding: usize) -> usize {
+        (self.tracks.len() + adding).saturating_sub(TRACKS)
     }
 
-    pub fn insert_foreign_tracks(&mut self, at: usize, tracks: Vec<Track>, homes: &[Option<usize>]) -> usize {
-        self.insert_renumbered(at, tracks, |source, added| homes.iter().position(|&home| home == Some(source)).filter(|&copy| copy < added).map(|copy| at + copy))
+    pub fn insert_tracks(&mut self, at: usize, tracks: Vec<Track>) -> bool {
+        let (standing, added) = (self.tracks.len(), tracks.len());
+        self.insert_renumbered(at, tracks, |source| (source < standing).then_some(inserted_index(source, at, added)))
     }
 
-    fn insert_renumbered(&mut self, at: usize, tracks: Vec<Track>, renumbered: impl Fn(usize, usize) -> Option<usize>) -> usize {
-        let added = tracks.len().min(TRACKS.saturating_sub(self.tracks.len()));
+    pub fn insert_foreign_tracks(&mut self, at: usize, tracks: Vec<Track>, homes: &[Option<usize>]) -> bool {
+        self.insert_renumbered(at, tracks, |source| homes.iter().position(|&home| home == Some(source)).map(|copy| at + copy))
+    }
+
+    fn insert_renumbered(&mut self, at: usize, tracks: Vec<Track>, renumbered: impl Fn(usize) -> Option<usize>) -> bool {
+        let added = tracks.len();
+        if self.tracks_short(added) > 0 {
+            return false;
+        }
         self.renumber(|source| Some(inserted_index(source, at, added)));
         let mut grouped = false;
-        for (copy, mut track) in tracks.into_iter().take(added).enumerate() {
+        for (copy, mut track) in tracks.into_iter().enumerate() {
             track.rack.iter_mut().for_each(|row| *row = row.unseeded());
-            track.renumber(|source| renumbered(source, added));
+            track.renumber(&renumbered);
             let inside = if grouped { track.inside } else { !track.group && self.joins_at(at + copy) };
             grouped |= track.group;
             self.seat_track(at + copy, track, inside);
@@ -501,7 +508,7 @@ impl Project {
         for copy in at..at + added {
             self.settle_signals(Host::Track(copy));
         }
-        added
+        true
     }
 
     pub fn signalled_on(&self, host: Host, row: Row) -> Row {
@@ -540,9 +547,9 @@ impl Project {
         chosen.iter().map(|&track| Track { inside: self.group_of(track).is_some_and(|group| chosen.contains(&group)), ..self.tracks[track].clone() }).collect()
     }
 
-    pub fn duplicate_tracks(&mut self, chosen: &[usize]) -> usize {
+    pub fn duplicate_tracks(&mut self, chosen: &[usize]) -> bool {
         let copies = self.copies(chosen);
-        chosen.last().map_or(0, |last| self.insert_tracks(last + 1, copies))
+        chosen.last().is_some_and(|last| self.insert_tracks(last + 1, copies))
     }
 
     fn joins_at(&self, at: usize) -> bool {

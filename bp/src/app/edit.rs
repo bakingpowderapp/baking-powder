@@ -1,4 +1,5 @@
 use super::*;
+use super::files::fresh_for;
 use super::region::Covered;
 use crate::project::TRACKS;
 use std::cell::Cell;
@@ -139,15 +140,14 @@ impl App {
             return self.duplicate_selected_clips();
         }
         let chosen = self.with_members(self.selection.picked_tracks());
-        let last = chosen[chosen.len() - 1];
+        let (first, last, added) = (chosen[0], chosen[chosen.len() - 1], chosen.len());
         let selected_at = chosen.iter().position(|track| *track == self.selection.track).unwrap_or(0);
-        let kinds: Vec<&'static str> = chosen.iter().map(|&track| self.project.tracks[track].kind()).collect();
-        let added = self.project.duplicate_tracks(&chosen);
-        let added = self.inserted(last + 1, &kinds, added);
-        if added > 0 {
-            self.select(last + 1 + selected_at.min(added - 1));
-            self.selection.track_picks = (last + 1..last + 1 + added).filter(|track| *track != self.selection.track).collect();
+        if !self.room_for_tracks(self.project.tracks[first].kind(), added) || !self.project.duplicate_tracks(&chosen) {
+            return true;
         }
+        self.inserted(last + 1, added);
+        self.select(last + 1 + selected_at);
+        self.selection.track_picks = (last + 1..last + 1 + added).filter(|track| *track != self.selection.track).collect();
         true
     }
 
@@ -207,16 +207,13 @@ impl App {
                 if span > limit - at {
                     return self.no_room("PASTE");
                 }
+                if !self.open_tracks_through(pieces.iter().map(|(offset, piece)| (top + offset, fresh_for([&piece.clip])))) {
+                    return true;
+                }
                 let carry = !self.project.lock;
                 let mut pasted = Vec::with_capacity(pieces.len());
                 for (offset, piece) in pieces {
                     let track = top + offset;
-                    let fresh = if piece.clip.file.is_some() { Track::audio } else { Track::blank };
-                    while self.project.tracks.len() <= track {
-                        if !self.insert_track(self.project.tracks.len(), fresh(), true) {
-                            break;
-                        }
-                    }
                     if !self.project.tracks.get(track).is_some_and(|target| !target.group && target.audio == piece.clip.file.is_some()) {
                         continue;
                     }
@@ -235,9 +232,8 @@ impl App {
                 if tracks.iter().filter_map(Track::material_end).any(|end| end > self.project.limit()) {
                     return self.no_room("PASTE");
                 }
-                let at = self.selection.track + 1;
-                let added = self.paste_tracks(at, tracks, &homes, song);
-                if added > 0 {
+                let (at, added) = (self.selection.track + 1, tracks.len());
+                if self.paste_tracks(at, tracks, &homes, song) {
                     self.select(at);
                     self.selection.track_picks = (at + 1..at + added).collect();
                 }

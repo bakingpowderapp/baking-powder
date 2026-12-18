@@ -1,5 +1,4 @@
 use super::*;
-use crate::project::TRACKS;
 use crate::project::warp::{self, ENVELOPE_MAX, Warped};
 use crate::wav::Print;
 
@@ -848,9 +847,7 @@ impl App {
             self.no_room(stem);
             return;
         }
-        let opening = clips.len().saturating_sub(usize::from(landing.track.is_some()));
-        if self.project.tracks.len() + opening > TRACKS {
-            self.notice = Some(Notice { band: TRACK, name: String::from(stem), reason: NO_ROOM });
+        if !self.room_for_tracks(stem, clips.len().saturating_sub(usize::from(landing.track.is_some()))) {
             return;
         }
         let at = landing.at.min(self.project.tracks.len());

@@ -1,5 +1,5 @@
 use super::*;
-use super::files::ADD_ITEMS;
+use super::files::{ADD_ITEMS, Fresh};
 use super::region::{Covered, Region};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -461,19 +461,54 @@ impl App {
         Gang { origin_y, origins }
     }
 
+    pub(super) fn room_for_tracks(&mut self, name: &str, adding: usize) -> bool {
+        let short = self.project.tracks_short(adding);
+        if short > 0 {
+            self.notice = Some(Notice { band: TRACK, name: lacking(name, short, TRACK), reason: NO_ROOM });
+        }
+        short == 0
+    }
+
     pub(super) fn insert_track(&mut self, at: usize, track: Track, joins: bool) -> bool {
-        let kind = [track.kind()];
+        if !self.room_for_tracks(track.kind(), 1) {
+            return false;
+        }
         let placed = if joins { self.project.add_track(at, track) } else { self.project.add_track_outside(at, track) };
-        self.inserted(at, &kind, usize::from(placed)) > 0
+        self.inserted(at, usize::from(placed));
+        placed
     }
 
-    pub(super) fn paste_tracks(&mut self, at: usize, tracks: Vec<Track>, homes: &[Option<usize>], song: u64) -> usize {
-        let kinds: Vec<&'static str> = tracks.iter().map(Track::kind).collect();
-        let added = if song == self.disk.song { self.project.insert_tracks(at, tracks) } else { self.project.insert_foreign_tracks(at, tracks, homes) };
-        self.inserted(at, &kinds, added)
+    pub(super) fn open_tracks_through(&mut self, wanted: impl IntoIterator<Item = (usize, Fresh)>) -> bool {
+        let count = self.project.tracks.len();
+        let mut opening: Vec<Fresh> = Vec::new();
+        for (track, fresh) in wanted {
+            if track >= count + opening.len() {
+                opening.resize(track + 1 - count, fresh);
+            }
+        }
+        let name = opening.first().map_or(TRACK, |fresh| fresh().kind());
+        if !self.room_for_tracks(name, opening.len()) {
+            return false;
+        }
+        for fresh in opening {
+            self.insert_track(self.project.tracks.len(), fresh(), true);
+        }
+        true
     }
 
-    pub(super) fn inserted(&mut self, at: usize, kinds: &[&'static str], added: usize) -> usize {
+    pub(super) fn paste_tracks(&mut self, at: usize, tracks: Vec<Track>, homes: &[Option<usize>], song: u64) -> bool {
+        let added = tracks.len();
+        if !self.room_for_tracks(tracks.first().map_or(TRACK, Track::kind), added) {
+            return false;
+        }
+        let placed = if song == self.disk.song { self.project.insert_tracks(at, tracks) } else { self.project.insert_foreign_tracks(at, tracks, homes) };
+        if placed {
+            self.inserted(at, added);
+        }
+        placed
+    }
+
+    pub(super) fn inserted(&mut self, at: usize, added: usize) {
         for track in at..at + added {
             insert_at(&mut self.generators, track);
             if let Some(audio) = &mut self.audio {
@@ -482,10 +517,6 @@ impl App {
             self.renumber(|moved| Some(if moved >= track { moved + 1 } else { moved }));
             self.selection.track += usize::from(self.selection.track >= track);
         }
-        if let Some(kind) = kinds.get(added) {
-            self.notice = Some(Notice { band: TRACK, name: lacking(kind, kinds.len() - added, TRACK), reason: NO_ROOM });
-        }
-        added
     }
 
     pub(super) fn delete_picked_tracks(&mut self) -> bool {

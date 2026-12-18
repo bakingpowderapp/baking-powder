@@ -1319,13 +1319,12 @@ fn duplicated_track(document: &Json, index: &str) -> Result<Vec<Edit>, String> {
     let count = project.tracks.len();
     let at = index.parse::<usize>().ok().filter(|at| *at < count).ok_or_else(|| format!("No track at tracks/{index}: the project has {}", counted(count, "track")))?;
     let chosen: Vec<usize> = std::iter::once(at).chain(project.members_of(at)).collect();
-    let last = chosen[chosen.len() - 1];
-    if count + chosen.len() > TRACKS {
-        return Err(format!("The project holds {}; {} more would pass {TRACKS}", counted(count, "track"), chosen.len()));
-    }
+    let (last, added) = (chosen[chosen.len() - 1], chosen.len());
     let renumbered = sources(&project).into_iter().chain(chosen.iter().flat_map(|&track| sources_of(&project.tracks[track]))).filter(|source| *source > last).count();
     let held: usize = chosen.iter().map(|&track| wired(&project.tracks[track].rack).count()).sum();
-    let added = project.duplicate_tracks(&chosen);
+    if !project.duplicate_tracks(&chosen) {
+        return Err(format!("The project holds {}; {added} more would pass {TRACKS}", counted(count, "track")));
+    }
     let kept: usize = (last + 1..last + 1 + added).map(|copy| wired(&project.tracks[copy].rack).count()).sum();
     let name = format!(" {}", project.tracks[at].name);
     let landed = if added > 1 { format!("tracks/{} to {}", last + 1, last + added) } else { format!("tracks/{}", last + 1) };

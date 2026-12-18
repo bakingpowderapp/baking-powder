@@ -1,6 +1,7 @@
 use super::*;
 use super::automation::Armed;
 use super::edit::Clipboard;
+use super::files::fresh_for;
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(super) enum Covered {
@@ -218,6 +219,13 @@ impl App {
         if at > self.project.limit() - length {
             return self.no_room("PASTE");
         }
+        let wanted = passages.iter().filter_map(|(covered, passage)| match covered {
+            Covered::Track(offset) => top.map(|top| (top + offset, fresh_for(&passage.clips))),
+            Covered::Curve(..) => None,
+        });
+        if !self.open_tracks_through(wanted) {
+            return true;
+        }
         let mut targets = Vec::with_capacity(passages.len());
         for (covered, passage) in passages {
             let Covered::Track(offset) = covered else {
@@ -233,12 +241,6 @@ impl App {
             };
             let track = top + offset;
             let audio = passage.clips.iter().any(|clip| clip.file.is_some());
-            let fresh = if audio { Track::audio } else { Track::blank };
-            while self.project.tracks.len() <= track {
-                if !self.insert_track(self.project.tracks.len(), fresh(), true) {
-                    break;
-                }
-            }
             if !self.project.tracks.get(track).is_some_and(|target| !target.group && (passage.clips.is_empty() || target.audio == audio)) {
                 continue;
             }

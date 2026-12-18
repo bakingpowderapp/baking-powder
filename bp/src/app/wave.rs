@@ -1103,7 +1103,7 @@ impl App {
         if self.shift && !self.wave_face.panel_open() {
             return unpicked | self.wave_face.hovered_cell().is_some_and(|index| self.default_cell(index));
         }
-        unpicked | self.with_file(|wave_face, file| wave_face.down(px, py, face::NO_READOUT, bounds, &FILE_BAND, file, bpm))
+        unpicked | self.with_file(|wave_face, file| wave_face.down(px, py, face::NO_READOUT, bounds, &FILE_BAND, &file.clone(), file, bpm))
     }
 
     pub(super) fn wave_moved(&mut self, x: i32, y: i32) -> bool {
@@ -1142,13 +1142,13 @@ impl App {
             return false;
         };
         let bpm = self.project.bpm;
-        self.with_file(|wave_face, file| wave_face.nudge(&FILE_BAND, file, direction, shift, bpm))
+        self.with_file(|wave_face, file| wave_face.nudge(&FILE_BAND, &file.clone(), file, direction, shift, bpm))
     }
 
     pub(super) fn file_wheel(&mut self, x: i32, y: i32, turn: face::Turn) -> bool {
         let ((px, py), bounds) = (self.wave_point(x, y), self.wave_bounds());
         let (shift, bpm) = (self.shift, self.project.bpm);
-        self.with_file(|wave_face, file| wave_face.wheel(px, py, turn, face::NO_READOUT, bounds, &FILE_BAND, file, shift, bpm))
+        self.with_file(|wave_face, file| wave_face.wheel(px, py, turn, face::NO_READOUT, bounds, &FILE_BAND, &file.clone(), file, shift, bpm))
     }
 
     pub(super) fn head_down(&mut self, x: i32) -> bool {

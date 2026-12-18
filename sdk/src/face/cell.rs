@@ -697,8 +697,8 @@ pub fn assign_named<P>(cells: &[Cell<P>], patch: &mut P, band: &str, param: &str
     Some(index)
 }
 
-pub fn restore_at<P: Patch>(cells: &[Cell<P>], patch: &mut P, index: usize) -> Option<(&'static str, &'static str)> {
-    let cell = cells.get(index).filter(|cell| nudgeable(cell, patch))?;
+pub fn restore_at<P: Patch>(cells: &[Cell<P>], drawn: &P, patch: &mut P, index: usize) -> Option<(&'static str, &'static str)> {
+    let cell = cells.get(index).filter(|cell| nudgeable(cell, drawn))?;
     restore(cell, patch);
     Some((cell.param.band, cell.param.name))
 }

@@ -370,7 +370,7 @@ impl App {
             self.picture.band = band;
             if let Some(kept) = kept {
                 let kept = if here == at && now == was { kept } else { kept.without_list() };
-                now.faced().keep(&mut self.face, kept);
+                self.displayed(here.0, here.1).faced().keep(&mut self.face, kept);
             }
         }
         self.regain_strip(held);

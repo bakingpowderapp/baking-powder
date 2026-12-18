@@ -98,9 +98,9 @@ impl App {
         let Some((host, row)) = self.shown() else {
             return false;
         };
-        let bpm = self.project.bpm;
+        let (bpm, drawn) = (self.project.bpm, self.displayed(host, row));
         if self.face.panel_open() {
-            return self.project.rack_mut(host)[row].faced_mut().down(&mut self.face, x, y, bpm);
+            return self.project.rack_mut(host)[row].faced_mut().down(&mut self.face, x, y, bpm, drawn.faced());
         }
         let inner = face::interior(face::readout_rect(self.readout_rows()));
         let shown_tv = self.tv_shown().filter(|_| inner.contains(x, y));
@@ -117,15 +117,15 @@ impl App {
             }
         }
         if self.shift {
-            let index = self.project.rack(host)[row].faced().index_at(x, y, self.face.view());
+            let index = drawn.faced().index_at(x, y, self.face.view());
             return match (index, graph) {
                 (Some(index), _) => self.reset_cell(host, row, index),
                 (None, Some(which)) => self.reset_stage(host, row, which, x, y),
                 (None, None) => self.picture_pressed(host, row, x, y, clicks),
             };
         }
-        if !self.project.rack(host)[row].faced().stuck_at(&self.face, x, y)
-            && let Some((band, param)) = self.project.rack(host)[row].faced().armable_at(x, y, self.face.view())
+        if !drawn.faced().stuck_at(&self.face, x, y)
+            && let Some((band, param)) = drawn.faced().armable_at(x, y, self.face.view())
         {
             self.seed(host, Aim::knob(row, band, param));
         }
@@ -134,7 +134,7 @@ impl App {
         if let (Row::Core(layer), Some(which)) = (&*entry, graph) {
             return self.tv.down(x, y, inner, &layer.patch, which);
         }
-        if entry.faced_mut().down(&mut self.face, x, y, bpm) {
+        if entry.faced_mut().down(&mut self.face, x, y, bpm, drawn.faced()) {
             if let Row::Effect(slot) = &*entry {
                 slot.follow_face(&self.face, &mut self.picture);
             }
@@ -183,7 +183,8 @@ impl App {
     }
 
     pub(super) fn reset_cell(&mut self, host: Host, row: usize, index: usize) -> bool {
-        let Some((band, param)) = self.project.rack_mut(host)[row].faced_mut().restore(index) else {
+        let drawn = self.displayed(host, row);
+        let Some((band, param)) = self.project.rack_mut(host)[row].faced_mut().restore(index, drawn.faced()) else {
             return false;
         };
         if !self.project.lock {
@@ -274,12 +275,21 @@ impl App {
         let Some((host, row)) = self.shown() else {
             return false;
         };
-        let (inner, shift, bpm) = (self.picture_inner(), self.shift, self.project.bpm);
-        let entry = &mut self.project.rack_mut(host)[row];
-        if turn.is_some_and(|turn| entry.faced_mut().wheel(&mut self.face, x, y, turn, shift, bpm)) {
+        if let Some(turn) = turn
+            && self.wheel_cell(host, row, x, y, turn)
+        {
             return true;
         }
-        inner.contains(x, y) && entry.effect_mut().is_some_and(|slot| self.picture.wheel(dy, slot))
+        let inner = self.picture_inner();
+        inner.contains(x, y) && self.project.rack_mut(host)[row].effect_mut().is_some_and(|slot| self.picture.wheel(dy, slot))
+    }
+
+    fn wheel_cell(&mut self, host: Host, row: usize, x: i32, y: i32, turn: face::Turn) -> bool {
+        let aim = self.displayed(host, row).faced().armable_at(x, y, self.face.view()).map(|(band, param)| Aim::knob(row, band, param));
+        self.step_as_press(host, aim, |app| {
+            let (shift, bpm, drawn) = (app.shift, app.project.bpm, app.displayed(host, row));
+            app.project.rack_mut(host)[row].faced_mut().wheel(&mut app.face, x, y, turn, shift, bpm, drawn.faced())
+        })
     }
 
     pub(super) fn picture_up(&mut self) -> bool {

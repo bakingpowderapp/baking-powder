@@ -6,6 +6,7 @@ pub use crate::param::{Field, Param, UNIT, choice, ignore, linear, log, zero};
 pub use crate::param::{choose, field, flag};
 use crate::param::{Patch, release_ms};
 use crate::typed::Typed;
+use std::any::Any;
 
 mod cell;
 mod drawn;
@@ -67,11 +68,13 @@ pub trait Faced {
 
     fn hover(&self, face: &mut Face, point: Option<(i32, i32)>) -> bool;
 
-    fn down(&mut self, face: &mut Face, x: i32, y: i32, bpm: f64) -> bool;
+    fn patch(&self) -> &dyn Any;
+
+    fn down(&mut self, face: &mut Face, x: i32, y: i32, bpm: f64, drawn: &dyn Faced) -> bool;
 
     fn moved(&mut self, face: &mut Face, x: i32, y: i32) -> bool;
 
-    fn wheel(&mut self, face: &mut Face, x: i32, y: i32, turn: Turn, coarse: bool, bpm: f64) -> bool;
+    fn wheel(&mut self, face: &mut Face, x: i32, y: i32, turn: Turn, coarse: bool, bpm: f64, drawn: &dyn Faced) -> bool;
 
     fn up(&mut self, face: &mut Face, x: i32, y: i32) -> bool;
 
@@ -79,7 +82,7 @@ pub trait Faced {
 
     fn key(&mut self, face: &mut Face, key: Key, command: bool, bpm: f64) -> bool;
 
-    fn nudge(&mut self, face: &mut Face, direction: i32, coarse: bool, bpm: f64) -> bool;
+    fn nudge(&mut self, face: &mut Face, direction: i32, coarse: bool, bpm: f64, drawn: &dyn Faced) -> bool;
 
     fn index_at(&self, x: i32, y: i32, view: View) -> Option<usize>;
 
@@ -89,7 +92,7 @@ pub trait Faced {
 
     fn pick_setting(&self, face: &mut Face, cell: usize);
 
-    fn restore(&mut self, cell: usize) -> Option<(&'static str, &'static str)>;
+    fn restore(&mut self, cell: usize, drawn: &dyn Faced) -> Option<(&'static str, &'static str)>;
 
     fn armable(&self, cell: usize) -> Option<(&'static str, &'static str)>;
 
@@ -122,7 +125,11 @@ impl Faced for Blank {
         false
     }
 
-    fn down(&mut self, _: &mut Face, _: i32, _: i32, _: f64) -> bool {
+    fn patch(&self) -> &dyn Any {
+        self
+    }
+
+    fn down(&mut self, _: &mut Face, _: i32, _: i32, _: f64, _: &dyn Faced) -> bool {
         false
     }
 
@@ -130,7 +137,7 @@ impl Faced for Blank {
         false
     }
 
-    fn wheel(&mut self, _: &mut Face, _: i32, _: i32, _: Turn, _: bool, _: f64) -> bool {
+    fn wheel(&mut self, _: &mut Face, _: i32, _: i32, _: Turn, _: bool, _: f64, _: &dyn Faced) -> bool {
         false
     }
 
@@ -146,7 +153,7 @@ impl Faced for Blank {
         false
     }
 
-    fn nudge(&mut self, _: &mut Face, _: i32, _: bool, _: f64) -> bool {
+    fn nudge(&mut self, _: &mut Face, _: i32, _: bool, _: f64, _: &dyn Faced) -> bool {
         false
     }
 
@@ -164,7 +171,7 @@ impl Faced for Blank {
 
     fn pick_setting(&self, _: &mut Face, _: usize) {}
 
-    fn restore(&mut self, _: usize) -> Option<(&'static str, &'static str)> {
+    fn restore(&mut self, _: usize, _: &dyn Faced) -> Option<(&'static str, &'static str)> {
         None
     }
 
@@ -227,16 +234,20 @@ impl<P: Cells> Faced for P {
         face.hover(point, P::READOUT_ROWS, BOUNDS, P::CELLS)
     }
 
-    fn down(&mut self, face: &mut Face, x: i32, y: i32, bpm: f64) -> bool {
-        face.down(x, y, P::READOUT_ROWS, BOUNDS, P::CELLS, self, bpm)
+    fn patch(&self) -> &dyn Any {
+        self
+    }
+
+    fn down(&mut self, face: &mut Face, x: i32, y: i32, bpm: f64, drawn: &dyn Faced) -> bool {
+        drawn.patch().downcast_ref::<P>().is_some_and(|drawn| face.down(x, y, P::READOUT_ROWS, BOUNDS, P::CELLS, drawn, self, bpm))
     }
 
     fn moved(&mut self, face: &mut Face, x: i32, y: i32) -> bool {
         face.moved(x, y, P::READOUT_ROWS, BOUNDS, P::CELLS, self)
     }
 
-    fn wheel(&mut self, face: &mut Face, x: i32, y: i32, turn: Turn, coarse: bool, bpm: f64) -> bool {
-        face.wheel(x, y, turn, P::READOUT_ROWS, BOUNDS, P::CELLS, self, coarse, bpm)
+    fn wheel(&mut self, face: &mut Face, x: i32, y: i32, turn: Turn, coarse: bool, bpm: f64, drawn: &dyn Faced) -> bool {
+        drawn.patch().downcast_ref::<P>().is_some_and(|drawn| face.wheel(x, y, turn, P::READOUT_ROWS, BOUNDS, P::CELLS, drawn, self, coarse, bpm))
     }
 
     fn up(&mut self, face: &mut Face, x: i32, y: i32) -> bool {
@@ -251,8 +262,8 @@ impl<P: Cells> Faced for P {
         face.key(key, command, P::CELLS, self, bpm)
     }
 
-    fn nudge(&mut self, face: &mut Face, direction: i32, coarse: bool, bpm: f64) -> bool {
-        face.nudge(P::CELLS, self, direction, coarse, bpm)
+    fn nudge(&mut self, face: &mut Face, direction: i32, coarse: bool, bpm: f64, drawn: &dyn Faced) -> bool {
+        drawn.patch().downcast_ref::<P>().is_some_and(|drawn| face.nudge(P::CELLS, drawn, self, direction, coarse, bpm))
     }
 
     fn index_at(&self, x: i32, y: i32, view: View) -> Option<usize> {
@@ -271,8 +282,8 @@ impl<P: Cells> Faced for P {
         face.pick_setting(P::CELLS, self, cell)
     }
 
-    fn restore(&mut self, cell: usize) -> Option<(&'static str, &'static str)> {
-        let restored = restore_at(P::CELLS, self, cell)?;
+    fn restore(&mut self, cell: usize, drawn: &dyn Faced) -> Option<(&'static str, &'static str)> {
+        let restored = restore_at(P::CELLS, drawn.patch().downcast_ref::<P>()?, self, cell)?;
         self.restored(cell);
         Some(restored)
     }
@@ -802,7 +813,7 @@ impl Face {
         changed
     }
 
-    pub fn down<P>(&mut self, x: i32, y: i32, rows: i32, bounds: Rect, cells: &[Cell<P>], patch: &mut P, bpm: f64) -> bool {
+    pub fn down<P>(&mut self, x: i32, y: i32, rows: i32, bounds: Rect, cells: &[Cell<P>], drawn: &P, patch: &mut P, bpm: f64) -> bool {
         let hit = self.hit(x, y, rows, bounds, cells);
         self.hover = hit;
         self.nudged = None;
@@ -819,15 +830,15 @@ impl Face {
             Hit::End(index, direction) => (index, Some(direction)),
             Hit::Choice(..) | Hit::Panel | Hit::Nothing => return false,
         };
-        let Some(index) = self.live(cells, patch, index) else {
+        let Some(index) = self.live(cells, drawn, index) else {
             return false;
         };
         let cell = &cells[index];
-        if cell.refused(patch) || self.sleeping(cell).is_some() {
+        if cell.refused(drawn) || self.sleeping(cell).is_some() {
             return false;
         }
         if let Some(direction) = end.filter(|_| cell.kind == Pick) {
-            let Some(option) = self.stepped(cell, patch, direction) else {
+            let Some(option) = self.stepped(cell, drawn, direction).and(self.stepped(cell, patch, direction)) else {
                 return false;
             };
             grab(cell, patch, bpm);
@@ -865,16 +876,16 @@ impl Face {
         true
     }
 
-    pub fn nudge<P>(&mut self, cells: &[Cell<P>], patch: &mut P, direction: i32, coarse: bool, bpm: f64) -> bool {
-        self.picked.is_some_and(|index| self.nudge_at(cells, patch, index, direction, coarse, bpm))
+    pub fn nudge<P>(&mut self, cells: &[Cell<P>], drawn: &P, patch: &mut P, direction: i32, coarse: bool, bpm: f64) -> bool {
+        self.picked.is_some_and(|index| self.nudge_at(cells, drawn, patch, index, direction, coarse, bpm))
     }
 
-    fn nudge_at<P>(&mut self, cells: &[Cell<P>], patch: &mut P, index: usize, direction: i32, coarse: bool, bpm: f64) -> bool {
-        let Some(cell) = cells.get(index).filter(|cell| nudgeable(cell, patch)) else {
+    fn nudge_at<P>(&mut self, cells: &[Cell<P>], drawn: &P, patch: &mut P, index: usize, direction: i32, coarse: bool, bpm: f64) -> bool {
+        let Some(cell) = cells.get(index).filter(|cell| nudgeable(cell, drawn)) else {
             return false;
         };
         self.nudged = Some(index);
-        if !self.moves(cell, patch, direction, bpm) {
+        if !self.moves(cell, drawn, direction, bpm) {
             return true;
         }
         grab(cell, patch, bpm);
@@ -899,7 +910,7 @@ impl Face {
         true
     }
 
-    pub fn wheel<P>(&mut self, x: i32, y: i32, turn: Turn, rows: i32, bounds: Rect, cells: &[Cell<P>], patch: &mut P, coarse: bool, bpm: f64) -> bool {
+    pub fn wheel<P>(&mut self, x: i32, y: i32, turn: Turn, rows: i32, bounds: Rect, cells: &[Cell<P>], drawn: &P, patch: &mut P, coarse: bool, bpm: f64) -> bool {
         if self.drag.is_some() {
             return false;
         }
@@ -907,7 +918,7 @@ impl Face {
             Hit::Cell(index) | Hit::End(index, _) => index,
             Hit::Choice(..) | Hit::Panel | Hit::Nothing => return false,
         };
-        let Some(index) = self.live(cells, patch, index).filter(|&index| nudgeable(&cells[index], patch)) else {
+        let Some(index) = self.live(cells, drawn, index).filter(|&index| nudgeable(&cells[index], drawn)) else {
             return false;
         };
         if self.wheel.0 != Some(index) {
@@ -918,7 +929,7 @@ impl Face {
             return false;
         }
         self.entry = None;
-        (0..steps.abs()).fold(false, |turned, _| self.nudge_at(cells, patch, index, steps.signum(), coarse, bpm) | turned)
+        (0..steps.abs()).fold(false, |turned, _| self.nudge_at(cells, drawn, patch, index, steps.signum(), coarse, bpm) | turned)
     }
 
     pub fn moved<P>(&mut self, x: i32, y: i32, rows: i32, bounds: Rect, cells: &[Cell<P>], patch: &mut P) -> bool {

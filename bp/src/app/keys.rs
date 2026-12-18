@@ -188,7 +188,7 @@ impl App {
         let Some((host, row)) = self.shown().filter(|_| self.core_shown() && self.face.picking()) else {
             return false;
         };
-        self.project.rack(host)[row].faced().begin(&mut self.face, first)
+        self.displayed(host, row).faced().begin(&mut self.face, first)
     }
 
     fn face_key(&mut self, key: Key, command: bool) -> bool {

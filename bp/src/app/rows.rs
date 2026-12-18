@@ -429,7 +429,7 @@ impl App {
             }
             self.regain_strip(held);
         }
-        self.project.rack(host)[row].faced().pick_setting(&mut self.face, index);
+        self.displayed(host, row).faced().pick_setting(&mut self.face, index);
         self.unpick_rows();
         true
     }
@@ -451,7 +451,10 @@ impl App {
         let Some(direction) = key.vertical() else {
             return false;
         };
-        let bpm = self.project.bpm;
-        self.project.rack_mut(host)[row].faced_mut().nudge(&mut self.face, direction, shift, bpm)
+        let aim = self.face.picked().and_then(|cell| self.project.rack(host)[row].faced().armable(cell)).map(|(band, param)| Aim::knob(row, band, param));
+        self.step_as_press(host, aim, |app| {
+            let (bpm, drawn) = (app.project.bpm, app.displayed(host, row));
+            app.project.rack_mut(host)[row].faced_mut().nudge(&mut app.face, direction, shift, bpm, drawn.faced())
+        })
     }
 }

@@ -3,6 +3,7 @@ use sdk::draw::{DrawList, Rect};
 use sdk::face::{self, Act, Cell, Cells, Face, Faced, Format::*, Kind::*, Off, VALUE_SCALE, button, choice, choose, desc, field, flag, flat, held, inert, linear, off, open, page, paged, pick, refuses, saved, scaled, switch, tempo, title, toggle, trayed, unless, value, viewed, wide, widened, View};
 use crate::{Kind, Params};
 use sdk::keyboard::Key;
+use std::any::Any;
 use sdk::param::{Field, Param};
 use crate::params::{self as params, FREAK_BANDS, BandStereo, Channel, Chorus, ChorusMode, ChorusStage, Compressor, Curve, DelayMode, Delay, Eq, EqBand, Filtered, Flanger, FlangerShape, FlangerStage, Freak, FreakSlope, Gate, Lookahead, LookaheadCurve, DetectMode, DetectSlope, DetectStereo, Parallel, Pass, Phaser, PhaserShape, PhaserStage, Repeat, RepeatStyle, Reverb, RippleShape, Routing, STAGES, STAGE_LABELS, Shape, Sidechain, Signal, Slope, Slot, Space, Suppressor, Tank, Time, Transient, Utility, VolumeLfo, EQ_BANDS, PASS_BANDS, FLIP_LABELS};
 use crate::picture::{draw_banded, draw_curve, draw_duck, draw_filter, draw_duck_tv, draw_ramp, draw_reduction, draw_roll, draw_shape, draw_space, draw_suppress};
@@ -146,16 +147,26 @@ impl Faced for Slot {
         each!(&self.params, |p| p.hover(face, point))
     }
 
-    fn down(&mut self, face: &mut Face, x: i32, y: i32, bpm: f64) -> bool {
-        each!(&mut self.params, |p| p.down(face, x, y, bpm))
+    fn patch(&self) -> &dyn Any {
+        self
+    }
+
+    fn down(&mut self, face: &mut Face, x: i32, y: i32, bpm: f64, drawn: &dyn Faced) -> bool {
+        let Some(drawn) = drawn.patch().downcast_ref::<Slot>() else {
+            return false;
+        };
+        each!(&mut self.params, |p| p.down(face, x, y, bpm, drawn.faced()))
     }
 
     fn moved(&mut self, face: &mut Face, x: i32, y: i32) -> bool {
         each!(&mut self.params, |p| p.moved(face, x, y))
     }
 
-    fn wheel(&mut self, face: &mut Face, x: i32, y: i32, turn: face::Turn, coarse: bool, bpm: f64) -> bool {
-        each!(&mut self.params, |p| p.wheel(face, x, y, turn, coarse, bpm))
+    fn wheel(&mut self, face: &mut Face, x: i32, y: i32, turn: face::Turn, coarse: bool, bpm: f64, drawn: &dyn Faced) -> bool {
+        let Some(drawn) = drawn.patch().downcast_ref::<Slot>() else {
+            return false;
+        };
+        each!(&mut self.params, |p| p.wheel(face, x, y, turn, coarse, bpm, drawn.faced()))
     }
 
     fn up(&mut self, face: &mut Face, x: i32, y: i32) -> bool {
@@ -170,8 +181,11 @@ impl Faced for Slot {
         each!(&mut self.params, |p| p.key(face, key, command, bpm))
     }
 
-    fn nudge(&mut self, face: &mut Face, direction: i32, coarse: bool, bpm: f64) -> bool {
-        each!(&mut self.params, |p| p.nudge(face, direction, coarse, bpm))
+    fn nudge(&mut self, face: &mut Face, direction: i32, coarse: bool, bpm: f64, drawn: &dyn Faced) -> bool {
+        let Some(drawn) = drawn.patch().downcast_ref::<Slot>() else {
+            return false;
+        };
+        each!(&mut self.params, |p| p.nudge(face, direction, coarse, bpm, drawn.faced()))
     }
 
     fn index_at(&self, x: i32, y: i32, view: View) -> Option<usize> {
@@ -190,8 +204,9 @@ impl Faced for Slot {
         each!(&self.params, |p| p.pick_setting(face, cell))
     }
 
-    fn restore(&mut self, cell: usize) -> Option<(&'static str, &'static str)> {
-        each!(&mut self.params, |p| p.restore(cell))
+    fn restore(&mut self, cell: usize, drawn: &dyn Faced) -> Option<(&'static str, &'static str)> {
+        let drawn = drawn.patch().downcast_ref::<Slot>()?;
+        each!(&mut self.params, |p| p.restore(cell, drawn.faced()))
     }
 
     fn armable(&self, cell: usize) -> Option<(&'static str, &'static str)> {
@@ -242,6 +257,10 @@ fn draw_filtered<P: Filtered>(face: &Face, list: &mut DrawList, rows: i32, cells
 }
 
 impl Slot {
+    fn faced(&self) -> &dyn Faced {
+        each!(&self.params, |p| p)
+    }
+
     pub fn goes_big(&self) -> bool {
         matches!(self.params, Params::Eq(_) | Params::VolumeLfo(_))
     }

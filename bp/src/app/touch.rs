@@ -106,6 +106,18 @@ impl App {
         }
     }
 
+    pub(super) fn step_as_press(&mut self, host: Host, aim: Option<Aim>, step: impl FnOnce(&mut App) -> bool) -> bool {
+        let pressed = self.touch.take();
+        self.touch_down(Hover::Face);
+        if let Some(aim) = aim {
+            self.seed(host, aim);
+        }
+        let stepped = step(self);
+        self.lift_touch();
+        self.touch = pressed;
+        stepped
+    }
+
     pub(super) fn hold_touch(&mut self) {
         let Some(touch) = &self.touch else {
             return;

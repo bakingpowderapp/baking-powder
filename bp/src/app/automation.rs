@@ -369,7 +369,7 @@ impl App {
         };
         let bpm = self.project.bpm;
         self.lfo_strip = Some(lane);
-        let changed = self.with_lfo(host, &armed, |cells, _, lfo| cells.down(lx, ly, face::NO_READOUT, bounds, lfo_band(lfo), lfo, bpm));
+        let changed = self.with_lfo(host, &armed, |cells, _, lfo| cells.down(lx, ly, face::NO_READOUT, bounds, lfo_band(lfo), &lfo.clone(), lfo, bpm));
         if !self.project.lock {
             self.settle_lane(host, &armed, !self.lfo_face.dragging() && !self.lfo_face.panel_open());
         }
@@ -402,7 +402,7 @@ impl App {
         };
         let (shift, bpm) = (self.shift, self.project.bpm);
         self.lfo_strip = Some(lane);
-        let changed = self.with_lfo(host, &armed, |cells, _, lfo| cells.wheel(lx, ly, turn, face::NO_READOUT, bounds, lfo_band(lfo), lfo, shift, bpm));
+        let changed = self.with_lfo(host, &armed, |cells, _, lfo| cells.wheel(lx, ly, turn, face::NO_READOUT, bounds, lfo_band(lfo), &lfo.clone(), lfo, shift, bpm));
         if changed && !self.project.lock {
             self.settle_lane(host, &armed, true);
         }
@@ -485,7 +485,7 @@ impl App {
         let Some((host, row)) = self.shown() else {
             return false;
         };
-        let armed = self.project.rack(host)[row].faced().armable_at(x, y, self.face.view()).map(|(band, param)| Armed::of(Aim::knob(row, band, param)));
+        let armed = self.displayed(host, row).faced().armable_at(x, y, self.face.view()).map(|(band, param)| Armed::of(Aim::knob(row, band, param)));
         match armed {
             Some(armed) => self.toggle_aim(armed),
             None => false,

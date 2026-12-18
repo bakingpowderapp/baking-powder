@@ -17,7 +17,7 @@ pub const FLIP_LABELS: [&str; 4] = ["None", "Whole", "Copy", "Curve"];
 
 choice!(pub FreakSlope { TwoPole = "12 DB" / "12", Linkwitz = "24 DB" / "24", Butterworth = "30 DB" / "30", Linear = "LIN" / "linear" });
 
-choice!(pub SubSlope { Six = "6" / "6", Twelve = "12" / "12", TwentyFour = "24" / "24", Thirty = "30" / "30", FortyEight = "48" / "48" });
+choice!(pub SubSlope { Six = "6 DB" / "6", Twelve = "12 DB" / "12", TwentyFour = "24 DB" / "24", Thirty = "30 DB" / "30", FortyEight = "48 DB" / "48" });
 
 choice!(pub Order { Off = "OFF" / "off", Post = "POST" / "post", Pre = "PRE" / "pre" });
 

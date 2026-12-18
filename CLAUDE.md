@@ -23,41 +23,42 @@ A multi-platform DAW in Rust. Every rule here is 35 words at most.
 
 ## Look
 
-14. Drawing is rect fills in five tones: white, black, and black at .25/.5/.75 (`Tone`).
-15. Out of face room: add a view, three at most, A, B and C.
+14. The Face is the 16 by 16 area that `coresynth` and each `fx` effect take.
+15. Drawing is rect fills in seven tones: white, black, and black at .25/.375/.5/.625/.75 (`Tone`); .375 is hover's wash.
+16. Out of Face room: add a view, three at most, A, B and C.
 
 ## Sound
 
-16. Playback must be flawless; live playing and recording are low priority.
-17. Audio quality is more important than CPU cost.
-18. Sound targets 48 kHz, 24-bit: playback, stored sounds and export. Keep full depth everywhere; higher sample rates aren't a goal.
+17. Playback must be flawless; live playing and recording are low priority.
+18. Audio quality is more important than CPU cost.
+19. Sound targets 48 kHz, 24-bit: playback, stored sounds and export. Keep full depth everywhere; higher sample rates aren't a goal.
 
 ## Text
 
-19. Preset descriptions: twelve words at most, what the sound is.
+20. Preset descriptions: twelve words at most, what the sound is.
 
 ## Map
 
-20. Nothing outside this tree is this repo's job: never check, read, edit or plan for it unless asked. [index.md](index.md) lists those folders.
+21. Nothing outside this tree is this repo's job: never check, read, edit or plan for it unless asked. [index.md](index.md) lists those folders.
 
 ## Songs
 
-21. A saved song holds every sound it uses, so it opens on any platform without a sample library; disk files never change it.
+22. A saved song holds every sound it uses, so it opens on any platform without a sample library; disk files never change it.
 
 ## Behaviour
 
-22. No sometimes behaviour: an action always works or is never offered.
-23. Controls never wrap: stepping past the first or last value stops there, by arrow, key, wheel or drag. A step that cannot move is not offered.
+23. No sometimes behaviour: an action always works or is never offered.
+24. Controls never wrap: stepping past the first or last value stops there, by arrow, key, wheel or drag. A step that cannot move is not offered.
 
 ## Repos
 
-24. A new repo the owner asks you to push is always created private.
+25. A new repo the owner asks you to push is always created private.
 
 ## MCP
 
-25. Agent tooling stays in `mcp/` and `serve.rs`; agents use the same features people do.
-26. Agents are the MCP's users: act freely on their feedback, and fix every MCP misreport, false warning or silent drop you find rather than leaving it.
+26. Agent tooling stays in `mcp/` and `serve.rs`; agents use the same features people do.
+27. Agents are the MCP's users: act freely on their feedback, and fix every MCP misreport, false warning or silent drop you find rather than leaving it.
 
 ## History
 
-27. [docs/notable-commits.md](docs/notable-commits.md) lists notable commits if we need to "bring back" anything. 
+28. [docs/notable-commits.md](docs/notable-commits.md) lists notable commits if we need to "bring back" anything. 

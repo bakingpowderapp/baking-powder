@@ -17,6 +17,8 @@ params!(DelayN {
     number high_cut_hz = 16_000.0, "highCutHz", DelayN::MIN_HIGH_CUT_HZ..=DelayN::MAX_HIGH_CUT_HZ;
     pick high_cut_slope: Slope = Slope::Six, "highCutSlopeDb";
     number wow = 0.0, "wow", 0.0..=1.0;
+    number forward = 1.0, "forwardLevel", 0.0..=1.0;
+    number reverse = 0.0, "reverseLevel", 0.0..=1.0;
 });
 
 impl DelayN {
@@ -50,5 +52,7 @@ table! {
         LOW_CUT = "DELAY N", "LOW CUT", field!(low_cut_hz), log(DelayN::MIN_LOW_CUT_HZ, DelayN::MAX_LOW_CUT_HZ);
         HIGH_CUT = "DELAY N", "HIGH CUT", field!(high_cut_hz), log(DelayN::MIN_HIGH_CUT_HZ, DelayN::MAX_HIGH_CUT_HZ);
         WOW = "DELAY N", "WOW", field!(wow), UNIT;
+        FORWARD = "DELAY N", "FORWARD", field!(forward), UNIT;
+        REVERSE = "DELAY N", "REVERSE", field!(reverse), UNIT;
     }
 }

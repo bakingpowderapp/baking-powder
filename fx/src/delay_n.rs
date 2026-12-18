@@ -189,6 +189,7 @@ pub struct DelayN {
     join: Join,
     joining: bool,
     mix: Mix,
+    forward: Mix,
     silence: Silence,
     reach: usize,
     tickle: f32,
@@ -225,6 +226,7 @@ impl Unit for DelayN {
             join: Join::default(),
             joining: false,
             mix: Mix::new(sample_rate),
+            forward: Mix::new(sample_rate),
             silence: Silence::default(),
             reach: 0,
             tickle: TICKLE,
@@ -239,6 +241,7 @@ impl Unit for DelayN {
             self.right.flush();
             (self.knobs, self.pong, self.phase, self.join, self.joining) = (None, None, None, Join::default(), false);
             self.mix = Mix::new(self.sample_rate);
+            self.forward = Mix::new(self.sample_rate);
             self.tickle = TICKLE;
             self.broken = false;
         }
@@ -298,7 +301,8 @@ impl Unit for DelayN {
             let (echo_l, echo_r) = (echo_l as f32, echo_r as f32);
             let (wide_l, wide_r) = dsp::widen(echo_l, echo_r, knobs.width as f32);
             let mix = self.mix.tick(wet);
-            [*xl, *xr] = [dry_l + mix * (wide_l - dry_l), dry_r + mix * (wide_r - dry_r)];
+            let forward = self.forward.tick(p.forward as f32);
+            [*xl, *xr] = [dry_l + mix * (forward * wide_l - dry_l), dry_r + mix * (forward * wide_r - dry_r)];
             quiet = if [dry_l, dry_r, into_l, into_r, echo_l, echo_r].into_iter().all(Silence::faint) { quiet + 1 } else { 0 };
             self.broken |= !(into_l.is_finite() && into_r.is_finite());
         }

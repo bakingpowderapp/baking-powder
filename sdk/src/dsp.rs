@@ -1,4 +1,5 @@
 pub mod crossover;
+pub mod cut;
 pub mod ears;
 pub mod envelope;
 pub mod fft;

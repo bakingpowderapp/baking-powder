@@ -1,8 +1,7 @@
 use super::*;
 use crate::params::{ChorusN, ChorusNShape};
-use sdk::face::{Shows, blank, counted, four_by_two, pair, printed};
+use sdk::face::{Shows, blank, counted, four_by_two, high_cut, low_cut, pair, printed};
 
-const STEEPNESS: [&str; 3] = ["6 DB", "12 DB", "24 DB"];
 const SHAPES: [&str; 2] = ["TRI", "SINE"];
 const VOICE_COUNTS: [&str; ChorusN::MOST_VOICES] = ["1 VOICE", "2 VOICES", "3 VOICES", "4 VOICES", "5 VOICES", "6 VOICES", "7 VOICES", "8 VOICES"];
 const PRINTED_COUNTS: [&str; ChorusN::MOST_VOICES] = ["1 VOICE", "2 VOICE", "3 VOICE", "4 VOICE", "5 VOICE", "6 VOICE", "7 VOICE", "8 VOICE"];
@@ -25,17 +24,7 @@ pub(crate) const CELLS: [Cell<ChorusN>; 14] = four_by_two(flat(&[
         desc(printed(counted(0, 0, 1, params::chorus_n::VOICES, &VOICE_COUNTS), &PRINTED_COUNTS), "How many swept copies play, each a fair share of a cycle ahead of the last; their sum is scaled by one over the root of their count"),
         Shows::Value,
     ),
-    &pair(
-        desc(value(Rise, 0, 0, "LOW CUT", params::chorus_n::LOW_CUT, Hertz), "Cuts lows from the voices' swept sum, at the steepness beneath it"),
-        Shows::Name,
-        desc(pick(0, 0, 1, "CHORUS", "LOW CUT SLOPE", choose!(Slope::ALL, low_cut_slope), &STEEPNESS), "How steeply LOW CUT falls: 6, 12 or 24 dB per octave, flat with no bump at any"),
-        Shows::Value,
-    ),
-    &pair(
-        desc(value(Rise, 0, 0, "HIGH CUT", params::chorus_n::HIGH_CUT, Hertz), "Cuts highs from the voices' swept sum, as an analogue delay line darkens it, at the steepness beneath it"),
-        Shows::Name,
-        desc(pick(0, 0, 1, "CHORUS", "HIGH CUT SLOPE", choose!(Slope::ALL, high_cut_slope), &STEEPNESS), "How steeply HIGH CUT falls: 6, 12 or 24 dB per octave, flat with no bump at any"),
-        Shows::Value,
-    ),
+    &low_cut(desc(value(Rise, 0, 0, "LOW CUT", params::chorus_n::LOW_CUT, Hertz), "Cuts lows from the voices' swept sum, at the steepness beneath it"), choose!(Slope::ALL, low_cut_slope)),
+    &high_cut(desc(value(Rise, 0, 0, "HIGH CUT", params::chorus_n::HIGH_CUT, Hertz), "Cuts highs from the voices' swept sum, as an analogue delay line darkens it, at the steepness beneath it"), choose!(Slope::ALL, high_cut_slope)),
     &[blank()],
 ]));

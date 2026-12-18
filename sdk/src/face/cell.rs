@@ -1,5 +1,6 @@
 use super::*;
 use crate::division::{self, Division};
+use crate::dsp::filter::Slope;
 use crate::json::Json;
 use crate::param::{Knob, Scale, joined, knobs};
 use Format::*;
@@ -287,6 +288,21 @@ pub const fn rate_square<P>(hertz: Cell<P>, sync: Field<P>, division: Field<P>, 
     let lock = desc(held(toggle(0, 0, "SYNC", band, "SYNC", sync)), "Use tempo division instead of RATE");
     let [hertz, beat] = pair(Cell { rate: Some(rate), ..hertz }, Shows::Value, Cell { rate: Some(Rate { part: Part::Division, ..rate }), inert: hertz.inert, refuses: hertz.refuses, ..beat }, Shows::Value);
     [hertz, beat, beside(&hertz, Cell { rate: Some(Rate { part: Part::Sync, ..rate }), inert: hertz.inert, refuses: hertz.refuses, ..lock }, Shows::Value)]
+}
+
+const STEEPNESS: [&str; Slope::ALL.len()] = ["6 DB", "12 DB", "24 DB"];
+
+pub const fn low_cut<P>(hertz: Cell<P>, slope: Field<P>) -> [Cell<P>; 2] {
+    cut(hertz, slope, "LOW CUT SLOPE", "How steeply LOW CUT falls: 6, 12 or 24 dB per octave, flat with no bump at any")
+}
+
+pub const fn high_cut<P>(hertz: Cell<P>, slope: Field<P>) -> [Cell<P>; 2] {
+    cut(hertz, slope, "HIGH CUT SLOPE", "How steeply HIGH CUT falls: 6, 12 or 24 dB per octave, flat with no bump at any")
+}
+
+const fn cut<P>(hertz: Cell<P>, slope: Field<P>, name: &'static str, about: &'static str) -> [Cell<P>; 2] {
+    let steepness = desc(pick(0, 0, 1, hertz.param.band, name, slope, &STEEPNESS), about);
+    pair(hertz, Shows::Name, Cell { inert: hertz.inert, refuses: hertz.refuses, ..steepness }, Shows::Value)
 }
 
 const fn leads<P>(cell: &Cell<P>) -> bool {

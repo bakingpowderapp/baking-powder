@@ -1,18 +1,16 @@
 use crate::lfo_shape::{Join, turns};
-use crate::params::{self, ChorusNShape, Slope};
+use crate::params::{self, ChorusNShape};
 use crate::silence::Silence;
 use crate::{Clock, Unit};
-use sdk::dsp::svf::{Svf, Tap};
+use sdk::dsp::cut::{Corner, Cut, Warped};
 use sdk::dsp::{Mix, Ring, finite, sanitize, smoothing, triangle};
-use std::f64::consts::{PI, SQRT_2, TAU};
+use std::f64::consts::TAU;
 
 const GLIDE_SECONDS: f64 = 0.030;
 const MIN_READ_DELAY_SAMPLES: f64 = 1.5;
 const RING_PAD: usize = 2;
-const NYQUIST_GUARD: f64 = 0.45;
 const DENORMAL_TICKLE: f32 = 1e-15;
 const MOST_VOICES: usize = params::ChorusN::MOST_VOICES;
-const SLOPES: usize = Slope::ALL.len();
 const SIDES: usize = 2;
 
 fn samples(ms: f64, sample_rate: f64) -> f64 {
@@ -32,10 +30,6 @@ fn place(voice: usize, voices: usize) -> f64 {
     if voices < 2 { 0.0 } else { 2.0 * voice as f64 / (voices - 1) as f64 - 1.0 }
 }
 
-fn chosen(slope: Slope) -> [f64; SLOPES] {
-    std::array::from_fn(|index| if index == slope.index() { 1.0 } else { 0.0 })
-}
-
 #[derive(Clone, Copy)]
 struct Knobs {
     rate: f64,
@@ -44,10 +38,8 @@ struct Knobs {
     center: f64,
     spread: f64,
     spacing: f64,
-    low_cut: f64,
-    low_slope: [f64; SLOPES],
-    high_cut: f64,
-    high_slope: [f64; SLOPES],
+    low_cut: Corner,
+    high_cut: Corner,
 }
 
 impl Knobs {
@@ -60,10 +52,8 @@ impl Knobs {
             center: samples(center_ms, sample_rate),
             spread: p.spread.clamp(0.0, 1.0),
             spacing: p.spacing.clamp(0.0, 1.0),
-            low_cut: p.low_cut_hz.clamp(params::ChorusN::MIN_LOW_CUT_HZ, params::ChorusN::MAX_LOW_CUT_HZ),
-            low_slope: chosen(p.low_cut_slope),
-            high_cut: p.high_cut_hz.clamp(params::ChorusN::MIN_HIGH_CUT_HZ, params::ChorusN::MAX_HIGH_CUT_HZ),
-            high_slope: chosen(p.high_cut_slope),
+            low_cut: Corner::new(p.low_cut_hz.clamp(params::ChorusN::MIN_LOW_CUT_HZ, params::ChorusN::MAX_LOW_CUT_HZ), p.low_cut_slope),
+            high_cut: Corner::new(p.high_cut_hz.clamp(params::ChorusN::MIN_HIGH_CUT_HZ, params::ChorusN::MAX_HIGH_CUT_HZ), p.high_cut_slope),
         }
     }
 
@@ -74,23 +64,13 @@ impl Knobs {
         self.center += coeff * (target.center - self.center);
         self.spread += coeff * (target.spread - self.spread);
         self.spacing += coeff * (target.spacing - self.spacing);
-        self.low_cut += coeff * (target.low_cut - self.low_cut);
-        self.high_cut += coeff * (target.high_cut - self.high_cut);
-        for (now, aim) in self.low_slope.iter_mut().zip(target.low_slope) {
-            *now += coeff * (aim - *now);
-        }
-        for (now, aim) in self.high_slope.iter_mut().zip(target.high_slope) {
-            *now += coeff * (aim - *now);
-        }
+        self.low_cut.glide(&target.low_cut, coeff);
+        self.high_cut.glide(&target.high_cut, coeff);
     }
 
     fn center_of(&self, voice: usize, voices: usize) -> f64 {
         self.center * params::ChorusN::WIDEST_FAN.powf(self.spacing * place(voice, voices))
     }
-}
-
-fn warped(hz: f64, sample_rate: f64) -> f64 {
-    (PI * hz.min(sample_rate * NYQUIST_GUARD) / sample_rate).tan()
 }
 
 fn read(ring: &Ring, delay: f64, held: &mut f32) -> f32 {
@@ -131,37 +111,6 @@ impl Choir {
     }
 }
 
-#[derive(Clone, Copy, Default)]
-struct OnePole {
-    s: f64,
-}
-
-impl OnePole {
-    fn tick(&mut self, x: f64, g: f64, tap: Tap) -> f64 {
-        let v = (x - self.s) * g / (1.0 + g);
-        let low = v + self.s;
-        self.s = low + v;
-        if tap == Tap::High { x - low } else { low }
-    }
-}
-
-#[derive(Clone, Copy, Default)]
-struct Cut {
-    six: OnePole,
-    twelve: Svf,
-    twenty_four: [Svf; 2],
-}
-
-impl Cut {
-    fn tick(&mut self, x: f64, g: f64, slope: [f64; SLOPES], tap: Tap, butterworth: [f64; 2]) -> f64 {
-        let six = self.six.tick(x, g, tap);
-        let twelve = self.twelve.tick(x, g, SQRT_2).at(tap);
-        let half = self.twenty_four[0].tick(x, g, butterworth[0]).at(tap);
-        let twenty_four = self.twenty_four[1].tick(half, g, butterworth[1]).at(tap);
-        [six, twelve, twenty_four].into_iter().zip(slope).map(|(y, share)| share * y).sum()
-    }
-}
-
 struct Channel {
     ring: Ring,
     low_cut: Cut,
@@ -170,24 +119,17 @@ struct Channel {
 
 impl Channel {
     fn new(samples: usize) -> Channel {
-        Channel { ring: Ring::new(samples), low_cut: Cut::default(), high_cut: Cut::default() }
+        Channel { ring: Ring::new(samples), low_cut: Cut::LOW, high_cut: Cut::HIGH }
     }
 
     fn flush(&mut self) {
         self.ring.clear();
-        self.low_cut = Cut::default();
-        self.high_cut = Cut::default();
+        self.low_cut = Cut::LOW;
+        self.high_cut = Cut::HIGH;
     }
 
-    fn cut(&mut self, x: f32, knobs: &Knobs, low: f64, high: f64, butterworth: [f64; 2]) -> f32 {
-        let lifted = self.low_cut.tick(f64::from(x), low, knobs.low_slope, Tap::High, butterworth);
-        let y = self.high_cut.tick(lifted, high, knobs.high_slope, Tap::Low, butterworth);
-        if y.is_finite() {
-            return y as f32;
-        }
-        self.low_cut = Cut::default();
-        self.high_cut = Cut::default();
-        0.0
+    fn cut(&mut self, x: f32, low: &Warped, high: &Warped) -> f32 {
+        self.high_cut.tick(self.low_cut.tick(f64::from(x), low), high) as f32
     }
 }
 
@@ -199,7 +141,6 @@ struct Fade {
 pub struct ChorusN {
     sample_rate: f64,
     longest: f64,
-    butterworth: [f64; 2],
     span: usize,
     l: Channel,
     r: Channel,
@@ -223,7 +164,6 @@ impl Unit for ChorusN {
         ChorusN {
             sample_rate,
             longest,
-            butterworth: [(2.0 + SQRT_2).sqrt(), (2.0 - SQRT_2).sqrt()],
             span: ((GLIDE_SECONDS * sample_rate).ceil() as usize).max(1),
             l: Channel::new(ring),
             r: Channel::new(ring),
@@ -273,7 +213,7 @@ impl Unit for ChorusN {
         };
         self.joining = false;
         let glide = smoothing(GLIDE_SECONDS, sr);
-        let (longest, butterworth, span) = (self.longest, self.butterworth, self.span);
+        let (longest, span) = (self.longest, self.span);
         let mut tickle = self.tickle;
 
         for i in 0..n {
@@ -299,9 +239,9 @@ impl Unit for ChorusN {
                     self.fade = None;
                 }
             }
-            let (low, high) = (warped(knobs.low_cut, sr), warped(knobs.high_cut, sr));
-            let wet_l = self.l.cut(sung[0], &knobs, low, high, butterworth);
-            let wet_r = self.r.cut(sung[1], &knobs, low, high, butterworth);
+            let (low, high) = (knobs.low_cut.warped(sr), knobs.high_cut.warped(sr));
+            let wet_l = self.l.cut(sung[0], &low, &high);
+            let wet_r = self.r.cut(sung[1], &low, &high);
 
             let (dry_l, dry_r) = (l[i], r[i]);
             self.l.ring.push(dry_l + tickle);

@@ -246,6 +246,10 @@ impl Fade {
         self.at > 0
     }
 
+    pub fn left(&self, on: bool) -> usize {
+        self.rest(on).abs_diff(self.at)
+    }
+
     pub fn tick(&mut self, on: bool) -> f64 {
         self.at = if on { (self.at + 1).min(self.span) } else { self.at.saturating_sub(1) };
         self.share()

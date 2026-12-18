@@ -414,16 +414,17 @@ impl Clip {
     }
 
     pub fn midi(start: i32, label: String, notes: Vec<Note>, until: f32) -> Clip {
-        Clip::midi_within(start, label, notes, until, LONGEST_TICKS)
+        let room = (LONGEST_TICKS - start).max(0);
+        let room_beats = beats(room) as f32;
+        let notes = notes.into_iter().filter(|note| note.start < room_beats).map(|note| Note { length: note.length.min(room_beats - note.start), ..note }).collect();
+        let whole = Clip::midi_whole(start, label, notes, until);
+        Clip { length: whole.length.min(room), ..whole }
     }
 
-    pub fn midi_within(start: i32, label: String, notes: Vec<Note>, until: f32, limit: i32) -> Clip {
-        let room = (limit - start).max(0);
-        let room_beats = beats(room) as f32;
-        let notes: Vec<Note> = notes.into_iter().filter(|note| note.start < room_beats).map(|note| Note { length: note.length.min(room_beats - note.start), ..note }).collect();
+    pub fn midi_whole(start: i32, label: String, notes: Vec<Note>, until: f32) -> Clip {
         let end = notes.iter().map(|note| note.start + note.length).fold(0.0, f32::max);
         let bars = (end / BEATS_PER_BAR as f32).ceil().max(1.0) as i32;
-        Clip { start, length: (bars * TICKS_PER_BAR).max(ticks(f64::from(until))).min(room), label, notes, file: None }
+        Clip { start, length: bars.saturating_mul(TICKS_PER_BAR).max(ticks(f64::from(until))), label, notes, file: None }
     }
 
     pub fn end(&self) -> i32 {

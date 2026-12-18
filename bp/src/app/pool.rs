@@ -839,25 +839,27 @@ impl App {
 
     fn land_score(&mut self, landing: Landing, parts: &[midi::Part], stem: &str) {
         let landing = self.checked(landing, browser::Kind::Midi);
-        let (start, limit) = (landing.tick.max(0), self.project.limit());
-        if start >= limit {
+        let start = landing.tick.max(0);
+        let name = |index: usize, part: &midi::Part| if index == 0 && landing.track.is_some() { String::from(stem) } else { part.label(stem) };
+        let clips: Vec<Clip> = parts.iter().enumerate().map(|(index, part)| Clip::midi_whole(start, name(index, part), part.notes.clone(), part.length)).collect();
+        let limit = self.project.limit();
+        if clips.iter().any(|clip| clip.start > limit - clip.length) {
             self.no_room(stem);
             return;
         }
-        let clip = |name: String, part: &midi::Part| Clip::midi_within(start, name, part.notes.clone(), part.length, limit);
         let at = landing.at.min(self.project.tracks.len());
-        let mut parts = parts.iter();
+        let mut clips = clips.into_iter();
         let mut placed = Vec::new();
         if let Some(track) = landing.track
-            && let Some(part) = parts.next()
+            && let Some(clip) = clips.next()
         {
-            placed.push((track, clip(String::from(stem), part)));
+            placed.push((track, clip));
         }
-        for (opened, part) in parts.enumerate() {
+        for (opened, clip) in clips.enumerate() {
             if !self.insert_track(at + opened, Track::blank(), landing.joins) {
                 break;
             }
-            placed.push((at + opened, clip(part.label(stem), part)));
+            placed.push((at + opened, clip));
         }
         if placed.is_empty() {
             return;

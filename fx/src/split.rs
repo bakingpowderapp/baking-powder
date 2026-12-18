@@ -439,7 +439,7 @@ impl Split {
                 self.held_hz = Some(filters.hz);
                 if (filters.linear || design.linear) && self.fir.differs(&filters.hz[..count - 1]) {
                     if filters.linear {
-                        std::mem::swap(&mut self.fir, &mut self.fir_was);
+                        self.fir_was.clone_from(&self.fir);
                         self.easing = HOP;
                     }
                     self.fir.design(&filters.hz[..count - 1]);

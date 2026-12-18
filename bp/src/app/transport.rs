@@ -325,7 +325,7 @@ impl App {
 
     pub(super) fn transport_manual(fields: &mut Fields) {
         fields.push("playheadBeat", Json::from("number 0 or more, default 0: where play starts from; at or past firmEndBeat it goes to the last grid line before it"));
-        fields.push("loopStartBeat", Json::from("number 0 or more: the loop's start; with loopEndBeat, play cycles between them and an export covers the loop; at or past firmEndBeat there is no loop"));
+        fields.push("loopStartBeat", Json::from("number 0 or more: the loop's start; with loopEndBeat, play cycles between them, and the app's Export Loop and export with no span render the loop, while Export Audio and export from beat 0 to endBeat render the whole song; at or past firmEndBeat there is no loop"));
         fields.push("loopEndBeat", Json::from("number above loopStartBeat: the loop's end, pulled back to firmEndBeat past it; both left out for no loop, and with one alone or this not above loopStartBeat there is none"));
     }
 

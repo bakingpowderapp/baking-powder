@@ -1346,7 +1346,7 @@ impl App {
     pub(super) fn export_span(&self, extent: Extent) -> Option<(i32, i32)> {
         match extent {
             Extent::Loop => self.ruler.range().map(|range| (range.start, range.end)),
-            Extent::Song => Some((0, self.project.end())).filter(|_| self.project.clips_end() > 0),
+            Extent::Song => (self.project.clips_end() > 0).then(|| (0, self.project.end())),
         }
     }
 

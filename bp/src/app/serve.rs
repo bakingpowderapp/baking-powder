@@ -1699,12 +1699,15 @@ impl Host for App {
         let times = if passes == 1 { String::from("once") } else { format!("{passes} times end to end") };
         let soloed = lineup.kept().map_or_else(|| Soloed::of(&project, |_, _| true), |_| None).map_or_else(String::new, |solo| format!(", as {}, leaving out {} ({} to keep {})", solo.is(), solo.silencing(), solo.lift(), solo.them()));
         let (told, header) = (lineup_told(&project, lineup) + &soloed, if plain { ", under a plain PCM header" } else { "" });
+        let ending = match tail {
+            audio::Tail::Rings => format!(", its tail ringing out past beat {}", beats(end)),
+            audio::Tail::Cut | audio::Tail::Swell => format!(", cut at beat {}", beats(end)),
+        };
         let into = match &to {
-            mcp::Sink::File(path) if told.is_empty() && !plain => format!(" into {path}"),
             mcp::Sink::File(path) => format!(", into {path}"),
             mcp::Sink::Held { .. } => String::new(),
         };
-        Ok(format!("Rendered beats {} to {} {times}{held}{told}{header}{into}", beats(start), beats(end)))
+        Ok(format!("Rendered beats {} to {} {times}{ending}{held}{told}{header}{into}", beats(start), beats(end)))
     }
 
     fn swell(&mut self, clip: Option<(usize, usize)>) -> Result<String, String> {

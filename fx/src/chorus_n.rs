@@ -1,4 +1,4 @@
-use crate::lfo_shape::{Join, turns};
+use crate::lfo_shape::{JOIN_SECONDS, Join, turns};
 use crate::params::{self, ChorusNShape};
 use crate::silence::Silence;
 use crate::{Clock, Unit};
@@ -29,7 +29,11 @@ fn eased(done: usize, span: usize) -> f64 {
 }
 
 impl ChorusNShape {
-    fn at(self, cycle: f64, turn: f64) -> f64 {
+    fn drifts(self) -> bool {
+        matches!(self, ChorusNShape::Random | ChorusNShape::Walk | ChorusNShape::Chaos)
+    }
+
+    fn at(self, turn: f64, reach: f64) -> f64 {
         let phase = frac(turn);
         match self {
             ChorusNShape::Triangle => triangle(turn),
@@ -48,28 +52,41 @@ impl ChorusNShape {
             ChorusNShape::SoftSquare => wave::soft_square(phase),
             ChorusNShape::Organ => wave::organ(phase),
             ChorusNShape::SineCubed => wave::sine_cubed(phase),
-            ChorusNShape::Random => wave::random(cycle + turn, SWEEP_SEED),
-            ChorusNShape::Walk => wave::walk(cycle + turn, SWEEP_SEED),
-            ChorusNShape::Chaos => wave::chaos(cycle + turn),
+            ChorusNShape::Random => wave::random(reach, SWEEP_SEED),
+            ChorusNShape::Walk => wave::walk(reach, SWEEP_SEED),
+            ChorusNShape::Chaos => wave::chaos(reach),
         }
     }
 }
 
 #[derive(Clone, Copy)]
 struct Sweep {
-    cycle: f64,
+    lift: f64,
+    drift: Option<(f64, f64)>,
     from: ChorusNShape,
     to: ChorusNShape,
     blend: f64,
 }
 
 impl Sweep {
+    fn of(&self, shape: ChorusNShape, turn: f64) -> f64 {
+        let reach = self.lift + turn;
+        let now = shape.at(turn, reach);
+        match self.drift {
+            Some((apart, weight)) if shape.drifts() => {
+                let was = shape.at(turn, reach + apart);
+                was + weight * (now - was)
+            }
+            _ => now,
+        }
+    }
+
     fn at(&self, turn: f64) -> f64 {
-        let to = self.to.at(self.cycle, turn);
+        let to = self.of(self.to, turn);
         if self.from == self.to {
             return to;
         }
-        let from = self.from.at(self.cycle, turn);
+        let from = self.of(self.from, turn);
         from + self.blend * (to - from)
     }
 }
@@ -77,6 +94,12 @@ impl Sweep {
 #[derive(Clone, Copy)]
 struct Morph {
     from: ChorusNShape,
+    done: usize,
+}
+
+#[derive(Clone, Copy)]
+struct Drift {
+    apart: f64,
     done: usize,
 }
 
@@ -193,12 +216,14 @@ pub struct ChorusN {
     sample_rate: f64,
     longest: f64,
     span: usize,
+    join_span: usize,
     l: Channel,
     r: Channel,
     choir: Choir,
     fade: Option<Fade>,
     shape: ChorusNShape,
     morph: Option<Morph>,
+    drift: Option<Drift>,
     knobs: Option<Knobs>,
     phase: Option<(f64, f64)>,
     join: Join,
@@ -219,12 +244,14 @@ impl Unit for ChorusN {
             sample_rate,
             longest,
             span: ((GLIDE_SECONDS * sample_rate).ceil() as usize).max(1),
+            join_span: ((JOIN_SECONDS * sample_rate) as usize).max(1),
             l: Channel::new(ring),
             r: Channel::new(ring),
             choir: Choir::of(1),
             fade: None,
             shape: ChorusNShape::Triangle,
             morph: None,
+            drift: None,
             knobs: None,
             phase: None,
             join: Join::default(),
@@ -240,7 +267,7 @@ impl Unit for ChorusN {
         if self.silence.lasting(self.sample_rate) {
             self.l.flush();
             self.r.flush();
-            (self.fade, self.morph, self.knobs, self.phase, self.join, self.joining) = (None, None, None, None, Join::default(), false);
+            (self.fade, self.morph, self.drift, self.knobs, self.phase, self.join, self.joining) = (None, None, None, None, None, Join::default(), false);
             self.mix = Mix::new(self.sample_rate);
             self.tickle = DENORMAL_TICKLE;
         }
@@ -258,20 +285,24 @@ impl Unit for ChorusN {
             self.shape = p.shape;
         }
         let mut knobs = self.knobs.unwrap_or(target);
+        let deferred = self.joining && self.drift.is_some();
         let (mut cycle, mut phase) = match self.phase {
-            Some(spot) if !self.joining => spot,
+            Some(spot) if !self.joining || deferred => spot,
             was => {
                 let reached = turns(clock, p.sync, p.division, target.rate);
                 let now = frac(reached);
-                if let Some((_, was)) = was {
-                    self.join.begin(was, now, sr);
+                if let Some((was_cycle, was_phase)) = was {
+                    self.join.begin(was_phase, now, sr);
+                    if self.shape.drifts() || self.morph.is_some_and(|morph| morph.from.drifts()) {
+                        self.drift = Some(Drift { apart: was_cycle + was_phase - reached, done: 0 });
+                    }
                 }
                 (reached.floor(), now)
             }
         };
-        self.joining = false;
+        self.joining = deferred;
         let glide = smoothing(GLIDE_SECONDS, sr);
-        let (longest, span) = (self.longest, self.span);
+        let (longest, span, join_span) = (self.longest, self.span, self.join_span);
         let mut tickle = self.tickle;
 
         for i in 0..n {
@@ -285,18 +316,26 @@ impl Unit for ChorusN {
                 self.morph = Some(Morph { from: self.shape, done: 0 });
                 self.shape = p.shape;
             }
+            let drift = self.drift.as_mut().map(|drift| {
+                drift.done += 1;
+                (drift.apart, eased(drift.done, join_span))
+            });
+            if self.drift.is_some_and(|drift| drift.done >= join_span) {
+                self.drift = None;
+            }
+            let swept = self.join.swept(phase);
+            let lift = cycle + (phase - swept);
             let sweep = match self.morph.as_mut() {
                 Some(morph) => {
                     morph.done += 1;
-                    Sweep { cycle, from: morph.from, to: self.shape, blend: eased(morph.done, span) }
+                    Sweep { lift, drift, from: morph.from, to: self.shape, blend: eased(morph.done, span) }
                 }
-                None => Sweep { cycle, from: self.shape, to: self.shape, blend: 1.0 },
+                None => Sweep { lift, drift, from: self.shape, to: self.shape, blend: 1.0 },
             };
             if self.morph.is_some_and(|morph| morph.done >= span) {
                 self.morph = None;
             }
 
-            let swept = self.join.swept(phase);
             let next = phase + knobs.rate / sr;
             (cycle, phase) = (cycle + next.floor(), frac(next));
             let turns = [swept, swept + 0.5 * knobs.spread];

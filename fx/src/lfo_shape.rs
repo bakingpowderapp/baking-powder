@@ -24,7 +24,7 @@ pub(crate) fn begun(start: f64, turns: f64) -> (i64, f64) {
     (reached.floor() as i64, reached - reached.floor())
 }
 
-const JOIN_SECONDS: f64 = 0.020;
+pub(crate) const JOIN_SECONDS: f64 = 0.020;
 
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Join {

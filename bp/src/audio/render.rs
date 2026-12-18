@@ -499,35 +499,35 @@ impl Renderer {
 
     fn plan(&mut self) {
         let count = self.count.min(self.table.tracks.len());
-        let mut sources = [0u64; TRACKS];
-        let mut members = [0u64; TRACKS];
-        for (track, fed) in sources.iter_mut().enumerate().take(count) {
-            *fed = self.sources_of(track, count);
+        let (mut keys, mut sources, mut members) = ([0u64; TRACKS], [0u64; TRACKS], [0u64; TRACKS]);
+        for (track, (keyed, fed)) in keys.iter_mut().zip(sources.iter_mut()).enumerate().take(count) {
+            (*keyed, *fed) = self.keys_of(track, count);
         }
         let mixed = self.table.sends.iter().map(|cell| &cell.rows).chain(std::iter::once(&self.table.master));
-        let listened = mixed.flat_map(|rows| rows.iter()).fold(sources.iter().fold(0, |heard, fed| heard | fed), |heard, row| match grab(row).as_deref() {
-            Some(Some(Insert::Effect { slot, .. })) => heard | source_of(slot, TRACKS, count),
+        let listened = mixed.flat_map(|rows| rows.iter()).fold(keys.iter().fold(0, |heard, keyed| heard | keyed), |heard, row| match grab(row).as_deref() {
+            Some(Some(Insert::Effect { slot, .. })) => heard | key_of(slot, TRACKS, count),
             _ => heard,
         });
         for track in 0..count {
             if let Some(group) = peek(&self.table.tracks[track].strip).and_then(|strip| strip.group).filter(|&group| group < count && group != track) {
                 members[group] |= 1 << track;
+                keys[group] |= 1 << track;
                 sources[group] |= 1 << track;
             }
         }
         let listened = bits(listened).fold(listened, |heard, source| heard | members[source]);
         let mut feeds = [0u64; TRACKS];
-        for (track, fed) in sources.iter().enumerate().take(count) {
-            for source in bits(*fed) {
+        for (track, keyed) in keys.iter().enumerate().take(count) {
+            for source in bits(*keyed) {
                 feeds[source] |= 1 << track;
             }
         }
         let mut inputs = [0u64; TRACKS];
         self.after = [0; TRACKS];
         let mut placed = 0u64;
-        for (position, next) in placing(&sources, &members, count).into_iter().enumerate().take(count) {
-            inputs[next] = sources[next] & placed;
-            self.after[next] = (sources[next] | feeds[next]) & placed;
+        for (position, next) in placing(&keys, &sources, &members, count).into_iter().enumerate().take(count) {
+            inputs[next] = keys[next] & placed;
+            self.after[next] = (keys[next] | feeds[next]) & placed;
             placed |= 1 << next;
             self.table.order[position].store(next, Ordering::Relaxed);
         }
@@ -609,16 +609,17 @@ impl Renderer {
         }
     }
 
-    fn sources_of(&self, track: usize, count: usize) -> u64 {
-        let mut sources = 0;
+    fn keys_of(&self, track: usize, count: usize) -> (u64, u64) {
+        let (mut keys, mut sources) = (0, 0);
         for row in &self.table.tracks[track].rows {
             if let Some(row) = grab(row)
                 && let Some(Insert::Effect { slot, .. }) = row.as_ref()
             {
+                keys |= key_of(slot, track, count);
                 sources |= source_of(slot, track, count);
             }
         }
-        sources
+        (keys, sources)
     }
 
     pub(super) fn mix(&self, n: usize, generation: u64) {

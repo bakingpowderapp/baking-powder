@@ -405,7 +405,7 @@ impl Slot {
             fields.push("phasedOut", Json::from(format!("being phased out for {new}: the app no longer offers {old} for a new row, so add a {new}; a {old} row a song or preset holds still loads, plays and edits by the keys here, and write takes one as before", old = kind.name(), new = successor.name())));
         }
         fields.manual("wet", bounded(1.0, 0.0..=1.0, false), "how much of the row's output is the effect, the rest dry");
-        fields.manual("bypass", either(false), "the row passes sound through untouched, still as late as its own latency; turning it on or off crossfades over 20 ms, and a fully bypassed effect starts afresh when it comes back");
+        fields.manual("bypass", either(false), "the row passes sound through untouched, still as late as its own latency, and one with a sourceTrack stays lined up after that track, which keeps feeding it through the fade, so a toggle moves nothing in time; turning it on or off crossfades over 20 ms, and a fully bypassed effect starts afresh when it comes back");
         if kind == Kind::Parallel {
             fields.manual("times", bounded(1.0, 1.0..=1.0, true), "fixed at 1: a parallel row plays once, with its bands' rows inside it");
         } else {

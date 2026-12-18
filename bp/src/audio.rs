@@ -6,7 +6,7 @@ use crate::project::warp::{self, Beats, Warped};
 use fx::{Beat, Clock, Effect, params::FREAK_BANDS};
 use crate::flatten::Sent;
 use crate::metronome::Metronome;
-use crate::project::{Aim, Automation, BUSES, Clip, Curve, DEFAULT_BPM, Fades, File, Grip, Host, LaneLfo, Layer, Node, Project, RACK_ROWS, RackTiming, Row, SEND_COUNT, SongNote, Span, TRACKS, Timing, Track, TrackTiming, beats, cap, copies, moved_index, lingering, places, places_with, placing, played, position_to_gain, source_of};
+use crate::project::{Aim, Automation, BUSES, Clip, Curve, DEFAULT_BPM, Fades, File, Grip, Host, LaneLfo, Layer, Node, Project, RACK_ROWS, RackTiming, Row, SEND_COUNT, SongNote, Span, TRACKS, Timing, Track, TrackTiming, beats, cap, copies, moved_index, lingering, places, places_with, placing, played, position_to_gain, key_of, source_of};
 use sdk::spectrum::{Analyzer, SCOPES, Scope, Spectrum, Tap, Target};
 use crate::wav::{self, Wav, Wave};
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU64, AtomicUsize, Ordering};
@@ -525,6 +525,10 @@ impl Insert {
         matches!(self, Insert::Effect { unit, .. } if unit.holding())
     }
 
+    fn asleep(&self) -> bool {
+        matches!(self, Insert::Effect { slot, engage, twin, .. } if slot.bypass && !engage.sounding() && twin.as_deref().is_none_or(|twin| !twin.engage.sounding()))
+    }
+
     fn hold(&mut self, held: bool) {
         if let Insert::Effect { engage, twin, .. } = self {
             engage.hold(held);
@@ -729,7 +733,7 @@ pub(crate) fn signalled(project: &Project) -> u64 {
     let racks = project.tracks.iter().enumerate().take(count).map(|(index, track)| (index, &track.rack)).chain(project.sends.iter().map(|send| (TRACKS, &send.rack))).chain(std::iter::once((TRACKS, &project.master.rack)));
     racks.fold(0, |named, (index, rack)| {
         rack.iter().fold(named, |named, row| match row {
-            Row::Effect(slot) => named | source_of(slot, index, count),
+            Row::Effect(slot) => named | key_of(slot, index, count),
             _ => named,
         })
     })

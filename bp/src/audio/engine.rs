@@ -685,10 +685,11 @@ impl Table {
         let n = d.frames;
         let Strip { signal_l, signal_r, plan, .. } = strip;
         let mut feed = |insert: &mut Insert, offset: usize| {
+            let asleep = insert.asleep();
             let Insert::Effect { slot, unit, twin, .. } = insert else {
                 return;
             };
-            let (source, pre) = slot.source().unzip();
+            let (source, pre) = slot.source().filter(|_| !asleep).unzip();
             let fed = source.filter(|&source| self.before(source, index, d)).and_then(|source| self.tracks.get(source)).filter(|source| self.source_ready(source, d)).and_then(|source| peek(&source.strip)).filter(|source| source.l.len() >= n && source.pre_l.len() >= n);
             let signal = match (fed.as_deref().map(Strip::signal), pre == Some(true)) {
                 (Some(signal), true) if offset == 0 => Some((&signal.pre_l[..n], &signal.pre_r[..n])),
@@ -725,10 +726,11 @@ impl Table {
     pub(super) fn feed_mixed(&self, rows: &Rows, leaving: &Mutex<Leavers>, lags: &Lags, signal_l: &mut [f32], signal_r: &mut [f32], d: &Dispatch) {
         let n = d.frames.min(signal_l.len()).min(signal_r.len());
         let mut feed = |insert: &mut Insert, offset: usize| {
+            let asleep = insert.asleep();
             let Insert::Effect { slot, unit, .. } = insert else {
                 return;
             };
-            let fed = slot.source().filter(|&(source, _)| source < d.tracks).and_then(|(source, pre)| Some((peek(&self.tracks.get(source)?.strip)?, pre))).filter(|(source, _)| source.pass == d.generation && source.l.len() >= n);
+            let fed = slot.source().filter(|&(source, _)| !asleep && source < d.tracks).and_then(|(source, pre)| Some((peek(&self.tracks.get(source)?.strip)?, pre))).filter(|(source, _)| source.pass == d.generation && source.l.len() >= n);
             match fed {
                 Some((source, pre)) => {
                     let signal = source.signal();

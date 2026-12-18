@@ -2,6 +2,7 @@ use crate::Clock;
 use crate::bands::{Engine, GLIDE_SECONDS, Multiband};
 use crate::lfo_shape::{begun, turns};
 use crate::params::PhaserNStage;
+use sdk::dsp::cut::{Bands, Corner, Cut, Split, Warped};
 use sdk::dsp::{self, Mix, OnePoleHp};
 use std::f64::consts::{PI, TAU};
 
@@ -39,6 +40,33 @@ impl Knobs {
         self.lead_turns += glide * (target.lead_turns - self.lead_turns);
         self.feedback += glide * (target.feedback - self.feedback);
     }
+}
+
+#[derive(Clone, Copy)]
+struct Corners {
+    low: Corner,
+    high: Corner,
+}
+
+impl Corners {
+    fn of(p: &PhaserNStage) -> Corners {
+        Corners { low: Corner::low(p.low_cut_hz, p.low_cut_slope), high: Corner::high(p.high_cut_hz, p.high_cut_slope) }
+    }
+
+    fn approach(&mut self, target: &Corners, glide: f64) {
+        self.low.glide(&target.low, glide);
+        self.high.glide(&target.high, glide);
+    }
+
+    fn cuts(&self, sample_rate: f64) -> Cuts {
+        Cuts { low: self.low.warped(sample_rate), high: self.high.warped(sample_rate) }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Cuts {
+    low: Warped,
+    high: Warped,
 }
 
 #[derive(Clone, Copy)]
@@ -90,21 +118,37 @@ impl Stage {
     }
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
+struct Fed {
+    whole: f64,
+    highs: f64,
+}
+
+#[derive(Clone, Copy)]
 struct Line {
     stages: [Stage; MAX_STAGES],
     returned: f64,
     dc: OnePoleHp<f64>,
+    low_cut: Split,
+    high_cut: Cut,
+}
+
+impl Default for Line {
+    fn default() -> Line {
+        Line { stages: [Stage::default(); MAX_STAGES], returned: 0.0, dc: OnePoleHp::default(), low_cut: Split::default(), high_cut: Cut::HIGH }
+    }
 }
 
 impl Line {
-    fn run(&mut self, input: f64, count: usize, at: Lattice, feedback: f64, dc_pole: f64) -> f64 {
-        let mut swept = input + feedback * self.returned;
+    fn run(&mut self, fed: Fed, count: usize, at: Lattice, feedback: f64, cuts: &Cuts, dc_pole: f64) -> f64 {
+        let looped = fed.whole + feedback * self.returned;
+        let mut swept = if looped.is_finite() { self.low_cut.tick(looped, &cuts.low).highs } else { looped };
         for stage in &mut self.stages[..count] {
             swept = stage.tick(swept, at);
         }
+        let swept = if swept.is_finite() { self.high_cut.tick(swept, &cuts.high) } else { swept };
         self.returned = self.dc.tick(swept, dc_pole);
-        (input + swept) / 2.0
+        (fed.highs + swept) / 2.0
     }
 }
 
@@ -129,15 +173,15 @@ impl Circuit {
         self.count = count;
     }
 
-    fn run(&mut self, input: [f64; 2], knobs: &Knobs, limits: &Limits) -> [f64; 2] {
+    fn run(&mut self, fed: [Fed; 2], knobs: &Knobs, cuts: &Cuts, limits: &Limits) -> [f64; 2] {
         let phases = [self.phase, self.phase + knobs.lead_turns];
         self.phase += knobs.rate * limits.inv_sr;
         self.phase -= self.phase.floor();
         let mut out = [0.0; 2];
-        for ((out, line), (input, phase)) in out.iter_mut().zip(&mut self.lines).zip(input.into_iter().zip(phases)) {
+        for ((out, line), (fed, phase)) in out.iter_mut().zip(&mut self.lines).zip(fed.into_iter().zip(phases)) {
             let octave = knobs.center_octave + knobs.depth / 2.0 * dsp::sine(phase);
             let hz = octave.exp2().clamp(limits.floor_hz, limits.ceiling_hz);
-            *out = line.run(input, self.count, Lattice::at(hz, limits.inv_sr), knobs.feedback, limits.dc_pole);
+            *out = line.run(fed, self.count, Lattice::at(hz, limits.inv_sr), knobs.feedback, cuts, limits.dc_pole);
         }
         out
     }
@@ -154,6 +198,8 @@ pub struct PhaserNEngine {
     outgoing: Circuit,
     fade_left: usize,
     knobs: Option<Knobs>,
+    corners: Option<Corners>,
+    split: [Split; 2],
     mix: Mix,
     tickle: f64,
     restarting: bool,
@@ -161,11 +207,31 @@ pub struct PhaserNEngine {
     broken: bool,
 }
 
+fn summed(bands: [Bands; 2]) -> [f32; 2] {
+    bands.map(|band| (band.lows + band.highs) as f32)
+}
+
 impl PhaserNEngine {
+    fn resting(&self, wet: f32) -> bool {
+        wet <= 0.0 && self.mix.z <= 0.0
+    }
+
+    fn parted(&mut self, dry: [f64; 2], aim: &Corners) -> ([Bands; 2], Cuts) {
+        let corners = self.corners.get_or_insert(*aim);
+        corners.approach(aim, self.glide);
+        let cuts = corners.cuts(self.sample_rate);
+        let [left, right] = &mut self.split;
+        ([left.tick(dry[0], &cuts.low), right.tick(dry[1], &cuts.low)], cuts)
+    }
+
     fn run(&mut self, l: &mut [f32], r: &mut [f32], p: &PhaserNStage, wet: f32, clock: &Clock) {
-        if wet <= 0.0 && self.mix.z <= 0.0 {
+        let aim = Corners::of(p);
+        if self.resting(wet) {
             self.restarting = true;
             self.joining = false;
+            for (l, r) in l.iter_mut().zip(r.iter_mut()) {
+                [*l, *r] = summed(self.parted([f64::from(*l), f64::from(*r)], &aim).0);
+            }
             return;
         }
         let count = p.stage_count();
@@ -189,17 +255,20 @@ impl PhaserNEngine {
         }
         self.joining = false;
         for (l, r) in l.iter_mut().zip(r.iter_mut()) {
-            if wet <= 0.0 && self.mix.z <= 0.0 {
+            let dry = [f64::from(*l), f64::from(*r)];
+            let (bands, cuts) = self.parted(dry, &aim);
+            if self.resting(wet) {
                 self.restarting = true;
-                break;
+                [*l, *r] = summed(bands);
+                continue;
             }
             self.tickle = -self.tickle;
             knobs.approach(&target, self.glide);
-            let dry = [f64::from(*l), f64::from(*r)];
-            let input = dry.map(|x| x + self.tickle);
-            let mut phased = self.circuit.run(input, &knobs, &self.limits);
+            let tickle = self.tickle;
+            let fed = [0, 1].map(|side| Fed { whole: dry[side] + tickle, highs: bands[side].highs + tickle });
+            let mut phased = self.circuit.run(fed, &knobs, &cuts, &self.limits);
             if self.fade_left > 0 {
-                let fading = self.outgoing.run(input, &knobs, &self.limits);
+                let fading = self.outgoing.run(fed, &knobs, &cuts, &self.limits);
                 let gain = (self.fade_len - self.fade_left) as f64 / self.fade_len as f64;
                 for (now, was) in phased.iter_mut().zip(fading) {
                     *now = gain * *now + (1.0 - gain) * was;
@@ -207,8 +276,7 @@ impl PhaserNEngine {
                 self.fade_left -= 1;
             }
             let mix = f64::from(self.mix.tick(wet));
-            *l = ((1.0 - mix) * dry[0] + mix * phased[0]) as f32;
-            *r = ((1.0 - mix) * dry[1] + mix * phased[1]) as f32;
+            [*l, *r] = [0, 1].map(|side| ((1.0 - mix) * (bands[side].lows + bands[side].highs) + mix * (bands[side].lows + phased[side])) as f32);
             self.broken |= !l.is_finite() || !r.is_finite();
         }
         self.knobs = Some(knobs);
@@ -229,6 +297,8 @@ impl Engine for PhaserNEngine {
             outgoing: circuit,
             fade_left: 0,
             knobs: None,
+            corners: None,
+            split: [Split::default(); 2],
             mix: Mix::new(sample_rate),
             tickle: TICKLE,
             restarting: true,

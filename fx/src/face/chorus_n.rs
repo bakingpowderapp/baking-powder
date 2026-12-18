@@ -1,13 +1,38 @@
 use super::*;
-use crate::params::ChorusN;
+use crate::params::{ChorusN, ChorusNShape};
+use sdk::face::{Shows, blank, four_by_two, pair};
 
-pub(crate) const CELLS: [Cell<ChorusN>; 8] = sdk::face::three_by_two(flat(&[
+const STEEPNESS: [&str; 3] = ["6 DB", "12 DB", "24 DB"];
+
+pub(crate) const CELLS: [Cell<ChorusN>; 14] = four_by_two(flat(&[
     &rate(desc(value(Rise, 0, 0, "RATE", params::chorus_n::RATE, LfoHertz), "How fast the delay sweeps while sync is off"), flag!(sync), choose!(&Division::ALL, division)),
+    &pair(
+        desc(value(Rise, 0, 0, "DEPTH", params::chorus_n::DEPTH, Percent), "How far each voice's delay sweeps around its own centre; full swings it from the shortest delay to twice that centre"),
+        Shows::Name,
+        desc(switch(0, 0, ChorusNShape::LABELS, "CHORUS", "SHAPE", choose!(ChorusNShape::ALL, shape)), "The sweep's shape: TRIANGLE moves at a steady speed and turns sharply, SINE slows into each turn"),
+        Shows::Value,
+    ),
     &[
-        desc(value(Rise, 0, 0, "DEPTH", params::chorus_n::DEPTH, Percent), "How far the delay sweeps around CENTER; full swings it from the shortest delay to twice CENTER"),
-        desc(value(Rise, 0, 0, "CENTER", params::chorus_n::CENTER, Millis), "The delay the sweep moves around"),
+        desc(value(Rise, 0, 0, "CENTER", params::chorus_n::CENTER, Millis), "The delay the sweep moves around; SPACING fans the voices out either side of it"),
         desc(value(Rise, 0, 0, "SPREAD", params::chorus_n::SPREAD, Spread), "How far the right side's sweep runs ahead of the left, up to half a cycle; none sweeps both together"),
-        desc(value(Rise, 0, 0, "LOW CUT", params::chorus_n::LOW_CUT, Hertz), "Cuts lows from the swept copy, 12 dB per octave"),
-        desc(value(Rise, 0, 0, "HIGH CUT", params::chorus_n::HIGH_CUT, Hertz), "Cuts highs from the swept copy, 12 dB per octave, as an analogue delay line darkens it"),
     ],
+    &pair(
+        desc(value(Rise, 0, 0, "VOICES", params::chorus_n::VOICES, Voices), "How many swept copies play, each a fair share of a cycle ahead of the last; their sum is scaled by one over the root of their count"),
+        Shows::Value,
+        desc(unless(value(Rise, 0, 0, "SPACING", params::chorus_n::SPACING, Percent), ChorusN::alone), "How far apart the voices' centre delays sit, fanned evenly either side of CENTER; full reaches from half CENTER to twice it"),
+        Shows::Name,
+    ),
+    &pair(
+        desc(value(Rise, 0, 0, "LOW CUT", params::chorus_n::LOW_CUT, Hertz), "Cuts lows from the voices' swept sum, at the steepness beneath it"),
+        Shows::Name,
+        desc(pick(0, 0, 1, "CHORUS", "LOW CUT SLOPE", choose!(Slope::ALL, low_cut_slope), &STEEPNESS), "How steeply LOW CUT falls: 6, 12 or 24 dB per octave, flat with no bump at any"),
+        Shows::Value,
+    ),
+    &pair(
+        desc(value(Rise, 0, 0, "HIGH CUT", params::chorus_n::HIGH_CUT, Hertz), "Cuts highs from the voices' swept sum, as an analogue delay line darkens it, at the steepness beneath it"),
+        Shows::Name,
+        desc(pick(0, 0, 1, "CHORUS", "HIGH CUT SLOPE", choose!(Slope::ALL, high_cut_slope), &STEEPNESS), "How steeply HIGH CUT falls: 6, 12 or 24 dB per octave, flat with no bump at any"),
+        Shows::Value,
+    ),
+    &[blank()],
 ]));

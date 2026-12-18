@@ -52,7 +52,7 @@ pub mod utility;
 pub mod volume_lfo;
 
 pub use chorus::{Chorus, ChorusMode, ChorusShape, ChorusStage};
-pub use chorus_n::ChorusN;
+pub use chorus_n::{ChorusN, ChorusNShape};
 pub use compressor::Compressor;
 pub use delay::{Delay, DelayMode};
 pub use eq::{BandPass, Channel, Eq, EqBand, PassBand, Shape};

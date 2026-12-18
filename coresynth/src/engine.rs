@@ -873,7 +873,7 @@ impl Core {
                     let resonance = (curves.resonance[i] + resonance_velocity * v.vel_target + m.resonance).clamp(0.0, 1.0);
                     resonated.of(resonance, |resonance| feedback(c.filter_mode, resonance))
                 };
-                let dial = Dial { cutoff: (curves.cutoff[i] * lifted.of(octaves, f64::exp2)).clamp(Filter::MIN_CUTOFF_HZ, c.filter_guard), k, drive: curves.drive[i], back: curves.back[i] };
+                let dial = Dial { cutoff: (curves.cutoff[i] * lifted.of(octaves, f64::exp2)).clamp(Filter::MIN_CUTOFF_HZ, c.filter_guard), k, drive: curves.drive[i], back: curves.back[i], shaped: amounts.shaping.share[i] };
                 if c.source_audible { filter_stereo(v, x_l, x_r, dial, e, c, sample_rate) } else { ring_out(v, dial, e, c, sample_rate) }
             } else if e > 0.0 && c.source_audible {
                 (x_l * e, x_r * e)

@@ -118,6 +118,7 @@ impl Core {
                 self.curves.resonance[i] = resonance;
                 self.curves.k[i] = fed_back.of(resonance, |resonance| filters::feedback(filter.mode, resonance));
                 self.curves.drive[i] = f64::from(self.drive.tick(filter.drive as f32));
+                self.amounts.shaping.follow(i, self.curves.drive[i]);
                 self.curves.back[i] = f64::from(self.back.tick(filter.feedback as f32));
             }
         }

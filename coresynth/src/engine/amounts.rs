@@ -2,6 +2,7 @@ use super::{CAPACITY, MOD_CUTOFF_OCTAVES};
 use crate::params::{Filter, Modulation};
 use sdk::dsp::Fade;
 use sdk::dsp::envelope::{GLIDE_SECONDS, Ramp, frames};
+use sdk::dsp::svf::DRIVE_ENGAGE;
 
 const ENV_OCTAVES: f64 = 5.0;
 
@@ -61,6 +62,24 @@ impl Slew {
 }
 
 #[derive(Debug)]
+pub(super) struct Shaping {
+    fade: Fade,
+    pub(super) share: Vec<f64>,
+}
+
+impl Shaping {
+    fn new(drive: f64, sample_rate: f64) -> Shaping {
+        let mut fade = Fade::new(f64::from(GLIDE_SECONDS), sample_rate);
+        fade.settle(drive > DRIVE_ENGAGE);
+        Shaping { fade, share: vec![fade.share(); CAPACITY] }
+    }
+
+    pub(super) fn follow(&mut self, i: usize, drive: f64) {
+        self.share[i] = self.fade.tick(drive > DRIVE_ENGAGE);
+    }
+}
+
+#[derive(Debug)]
 pub(super) struct Amounts {
     pub(super) env: Eased,
     pub(super) key: Eased,
@@ -68,6 +87,7 @@ pub(super) struct Amounts {
     pub(super) resonance: Eased,
     pub(super) mod_cutoff: Eased,
     pub(super) slew: Slew,
+    pub(super) shaping: Shaping,
     frames: u32,
 }
 
@@ -78,7 +98,8 @@ fn aims(filter: &Filter, modulation: &Modulation) -> [f64; 5] {
 impl Amounts {
     pub(super) fn new(filter: &Filter, modulation: &Modulation, slew: Option<f64>, sample_rate: f64) -> Amounts {
         let [env, key, fm, resonance, mod_cutoff] = aims(filter, modulation).map(Eased::new);
-        Amounts { env, key, fm, resonance, mod_cutoff, slew: Slew::new(slew, sample_rate), frames: frames(GLIDE_SECONDS, sample_rate as f32) }
+        let shaping = Shaping::new(f64::from(filter.drive as f32), sample_rate);
+        Amounts { env, key, fm, resonance, mod_cutoff, slew: Slew::new(slew, sample_rate), shaping, frames: frames(GLIDE_SECONDS, sample_rate as f32) }
     }
 
     fn all(&mut self) -> [&mut Eased; 5] {

@@ -91,9 +91,18 @@ impl Moving {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Path {
+    Plain,
+    Shaped,
+    Both,
+}
+
 #[derive(Clone, Debug)]
 pub struct Filters {
+    pub plain: [Svf; 2],
     pub svf1: [Shaped; 2],
+    pub paths: [Path; 2],
     pub svf2: [Svf; 2],
     pub pole: [f64; 2],
     pub pole_hp: [OnePoleHp<f64>; 2],
@@ -117,7 +126,9 @@ impl Filters {
 
     fn new(sample_rate: f64) -> Filters {
         Filters {
+            plain: [Svf::default(); 2],
             svf1: [Shaped::default(); 2],
+            paths: [Path::Plain; 2],
             svf2: [Svf::default(); 2],
             pole: [0.0; 2],
             pole_hp: [OnePoleHp::default(); 2],
@@ -141,10 +152,12 @@ impl Filters {
         }
         self.comb_ap = [0.0; 2];
         for channel in 0..2 {
+            self.plain[channel].reset();
             self.svf1[channel].reset();
             self.svf2[channel].reset();
             self.ladder[channel].reset();
         }
+        self.paths = [Path::Plain; 2];
         self.pole = [0.0; 2];
         self.pole_hp = [OnePoleHp::default(); 2];
         self.back = [0.0; 2];
@@ -157,7 +170,9 @@ impl Filters {
         let [left, right] = &mut self.comb;
         right.copy_from_slice(left);
         self.comb_ap[1] = self.comb_ap[0];
+        self.plain[1] = self.plain[0];
         self.svf1[1] = self.svf1[0];
+        self.paths[1] = self.paths[0];
         self.svf2[1] = self.svf2[0];
         self.pole[1] = self.pole[0];
         self.pole_hp[1] = self.pole_hp[0];

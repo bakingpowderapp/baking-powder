@@ -1,5 +1,4 @@
 use super::*;
-use sdk::dsp::unison::MAX_UNISON;
 use std::f64::consts::PI;
 
 pub(super) fn slew_alpha(ms: f64, sample_rate: f64) -> Option<f64> {
@@ -39,7 +38,7 @@ impl Core {
         let drift = DriftPlan::of(&p.analog, &self.drift_depth);
         self.respread();
         self.retrace();
-        let unison: [usize; OSCS] = std::array::from_fn(|k| oscs[k].unison.clamp(1, MAX_UNISON));
+        let unison: [usize; OSCS] = std::array::from_fn(|k| self.ramps.copies(k));
         self.settle_mono();
         let glide = Glide::of(&p.mono, self.sample_rate);
         let filter = p.filter;
@@ -148,6 +147,7 @@ impl Core {
             tune_ratio,
             step_share: oscs.map(|osc| osc.step_share),
             unison,
+            mapped: std::array::from_fn(|k| self.ramps.count(k)),
             noise,
             filter_on,
             filter_mode: filter.mode,

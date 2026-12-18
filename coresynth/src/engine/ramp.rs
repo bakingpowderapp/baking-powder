@@ -3,6 +3,7 @@ use crate::osc::Stepped;
 use crate::params::{Osc, Params, WAVES, Wave};
 use sdk::dsp::envelope::{GLIDE_SECONDS, frames};
 use sdk::dsp::noise::NoiseColor;
+use sdk::dsp::unison::{MAX_UNISON, Spread};
 
 pub(super) trait Lerp: Copy + PartialEq {
     fn toward(self, to: Self, share: f64) -> Self;
@@ -113,6 +114,28 @@ impl Lerp for Mixed {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Gains {
+    l: [f64; MAX_UNISON],
+    r: [f64; MAX_UNISON],
+}
+
+impl Gains {
+    fn of(spread: &Spread) -> Gains {
+        Gains { l: spread.gain_l, r: spread.gain_r }
+    }
+
+    fn live(&self) -> usize {
+        (0..MAX_UNISON).rev().find(|u| self.l[*u] != 0.0 || self.r[*u] != 0.0).map_or(0, |u| u + 1)
+    }
+}
+
+impl Lerp for Gains {
+    fn toward(self, to: Gains, share: f64) -> Gains {
+        Gains { l: self.l.toward(to.l, share), r: self.r.toward(to.r, share) }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Ramps {
     mixes: [Ramp<Mixed>; OSCS],
@@ -121,6 +144,8 @@ pub(super) struct Ramps {
     noise: Ramp<f64>,
     color: Ramp<NoiseColor>,
     stack: Ramp<f64>,
+    counts: [Ramp<usize>; OSCS],
+    gains: [Ramp<Gains>; OSCS],
 }
 
 fn noise_gate(on: bool) -> f64 {
@@ -143,6 +168,8 @@ impl Ramps {
             noise: Ramp::new(noise_gate(params.noise.on), span),
             color: Ramp::new(params.noise.color, span),
             stack: Ramp::new(params.stack_spread, span),
+            counts: params.oscs().map(|osc| Ramp::new(osc.unison.clamp(1, MAX_UNISON), span)),
+            gains: [Ramp::new(Gains::default(), span); OSCS],
         }
     }
 
@@ -172,6 +199,59 @@ impl Ramps {
             ramp.pass(n);
         }
         self.color.pass(n);
+        for ramp in &mut self.counts {
+            ramp.pass(n);
+        }
+        for ramp in &mut self.gains {
+            ramp.pass(n);
+        }
+    }
+
+    pub(super) fn recount(&mut self, params: &Params, heard: bool) {
+        for (ramp, osc) in self.counts.iter_mut().zip(params.oscs()) {
+            let count = osc.unison.clamp(1, MAX_UNISON);
+            if heard {
+                ramp.follow(count);
+            } else {
+                ramp.snap(count);
+            }
+        }
+    }
+
+    pub(super) fn count(&self, osc: usize) -> usize {
+        self.counts[osc].to
+    }
+
+    pub(super) fn spread(&mut self, spread: &[Spread; OSCS], heard: bool) {
+        for (ramp, spread) in self.gains.iter_mut().zip(spread) {
+            ramp.set(Gains::of(spread), heard);
+        }
+    }
+
+    pub(super) fn copies(&self, osc: usize) -> usize {
+        let (counts, gains) = (&self.counts[osc], &self.gains[osc]);
+        let leaving = if counts.moving() { counts.from } else { 0 };
+        let fading = if gains.moving() { gains.from.live() } else { 0 };
+        counts.to.max(leaving).max(fading)
+    }
+
+    pub(super) fn unison_share(&self, osc: usize, i: usize) -> Option<f64> {
+        self.gains[osc].share(i)
+    }
+
+    pub(super) fn unison_gains(&self, osc: usize, u: usize, share: Option<f64>, spread: &Spread) -> (f64, f64) {
+        match share {
+            Some(share) => {
+                let Ramp { from, to, .. } = &self.gains[osc];
+                (from.l[u].toward(to.l[u], share), from.r[u].toward(to.r[u], share))
+            }
+            None => (spread.gain_l[u], spread.gain_r[u]),
+        }
+    }
+
+    pub(super) fn remap(&self, osc: usize, i: usize) -> Option<(usize, usize, f64)> {
+        let counts = &self.counts[osc];
+        counts.share(i).map(|share| (counts.from, counts.to, share))
     }
 
     pub(super) fn moving(&self, osc: usize) -> bool {

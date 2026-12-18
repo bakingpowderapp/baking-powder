@@ -208,6 +208,7 @@ struct Block {
     tune_ratio: [f64; OSCS],
     step_share: [f64; OSCS],
     unison: [usize; OSCS],
+    mapped: [usize; OSCS],
     noise: NoiseBlock,
     filter_on: bool,
     filter_mode: FilterMode,
@@ -492,19 +493,24 @@ impl Core {
     }
 
     fn respread(&mut self) {
-        let Core { params, spread, spread_for, .. } = self;
-        for ((spread, built), osc) in spread.iter_mut().zip(spread_for).zip(params.oscs()) {
-            let unison = Some(Unison { count: osc.unison, detune: osc.detune, width: osc.width, alternate: osc.alternate, blend: osc.blend });
+        let Core { params, spread, spread_for, ramps, heard, .. } = self;
+        ramps.recount(params, *heard);
+        for (k, ((spread, built), osc)) in spread.iter_mut().zip(spread_for.iter_mut()).zip(params.oscs()).enumerate() {
+            let count = ramps.count(k);
+            let unison = Some(Unison { count, detune: osc.detune, width: osc.width, alternate: osc.alternate, blend: osc.blend });
             if *built == unison {
                 continue;
             }
             *built = unison;
             if osc.alternate {
-                spread.alternate(osc.unison, osc.detune, osc.width, osc.blend);
+                spread.alternate(count, osc.detune, osc.width, osc.blend);
             } else {
-                spread.fill(osc.unison, osc.detune, osc.width, osc.blend);
+                spread.fill(count, osc.detune, osc.width, osc.blend);
             }
+            spread.gain_l[count..].fill(0.0);
+            spread.gain_r[count..].fill(0.0);
         }
+        ramps.spread(spread, *heard);
     }
 
     pub fn bend(&mut self, osc: usize, semitones: &[f64]) {
@@ -591,6 +597,7 @@ impl Core {
         pulse_width = v.pulse_width.unwrap_or(pulse_width);
         let mut rise = [0.0; OSCS];
         let unison_mod = c.unison[c.modulator.unwrap_or(1)];
+        let mapped_mod = c.mapped[c.modulator.unwrap_or(1)];
         let (mut glided, mut pitched, mut lifted, mut resonated) = (Memo::default(), Memo::default(), Memo::default(), Memo::default());
         for i in 0..n {
             let swayed = swaying.contains(&true);
@@ -722,9 +729,11 @@ impl Core {
             let mut master_wrapped = false;
             let mut sync_tau = 0.0;
             let mut master_dt = 0.0;
+            let mut remap = None;
             if let Some(mo) = c.modulator {
                 let mut a = 0.0;
                 let mut b = 0.0;
+                let gliding = ramps.unison_share(mo, i);
                 for (u, modulator) in mod_values.iter_mut().enumerate().take(unison_mod) {
                     let sub = &mut v.subs[mo][u];
                     let ph = sub.phase;
@@ -739,27 +748,39 @@ impl Core {
                             sync_tau = (1.0 - ph) / dt;
                         }
                     }
-                    a += s * spread[mo].gain_l[u];
-                    b += s * spread[mo].gain_r[u];
+                    let (gain_l, gain_r) = ramps.unison_gains(mo, u, gliding, &spread[mo]);
+                    a += s * gain_l;
+                    b += s * gain_r;
                     sub.phase = advanced(ph + dt);
                 }
-                mod_mean = mod_values[..unison_mod].iter().sum::<f64>() / unison_mod as f64;
+                remap = ramps.remap(mo, i);
+                let mean = |copies: usize| mod_values[..copies].iter().sum::<f64>() / copies as f64;
+                mod_mean = match remap {
+                    Some((from, to, share)) => mean(from) + (mean(to) - mean(from)) * share,
+                    None => mean(mapped_mod),
+                };
                 if audible[mo] {
                     x_l += a * scales[mo];
                     x_r += b * scales[mo];
                 }
             }
+            let fed = |u: usize| match remap {
+                Some((from, to, share)) => mod_values[u % from] + (mod_values[u % to] - mod_values[u % from]) * share,
+                None => mod_values[u % mapped_mod],
+            };
             for osc in 0..OSCS {
                 if !audible[osc] || Some(osc) == c.modulator {
                     continue;
                 }
+                let gliding = ramps.unison_share(osc, i);
                 let mut a = 0.0;
                 let mut b = 0.0;
                 let synced = c.sync[osc];
                 if c.carrier[osc] {
                     let fm_turns = sound[osc].fm_turns + m.fm[osc];
                     let (fm_turns, deviation) = if c.fm_linear[osc] { (0.0, fm_turns * LINEAR_FM_PER_TURN) } else { (fm_turns, 0.0) };
-                    for (u, modulator) in (0..c.unison[osc]).zip(mod_values[..unison_mod].iter().copied().cycle()) {
+                    for u in 0..c.unison[osc] {
+                        let modulator = fed(u);
                         let sub = &mut v.subs[osc][u];
                         let ph = sub.phase;
                         let dt = if c.fm_linear[osc] { (sub.inc * pitch[osc] * (1.0 + deviation * modulator)).clamp(LINEAR_FM_FLOOR, INCREMENT_CEILING) } else { (sub.inc * pitch[osc]).min(INCREMENT_CEILING) };
@@ -785,8 +806,9 @@ impl Core {
                             s += if c.edged[osc] { share } else { 1.0 } * f64::from(sub.steps.pop());
                         }
                         let s = s * sound[osc].sign;
-                        a += s * spread[osc].gain_l[u];
-                        b += s * spread[osc].gain_r[u];
+                        let (gain_l, gain_r) = ramps.unison_gains(osc, u, gliding, &spread[osc]);
+                        a += s * gain_l;
+                        b += s * gain_r;
                         let stepped = &sound[osc].stepped;
                         let reset = synced && master_wrapped;
                         let to = if reset { sync_tau } else { 1.0 };
@@ -826,8 +848,9 @@ impl Core {
                         let dt = (sub.inc * pitch[osc]).min(INCREMENT_CEILING);
                         let share = edge_share(dt);
                         let s = (shape_sum(&c.shapes[osc], &sound[osc].levels, &cycles[osc], ph, dt, pulse_width[osc], share) + sub.steps.edged(c.edge[osc], ph, dt, share, &sound[osc].stepped, pulse_width[osc], rise[osc])) * sound[osc].sign;
-                        a += s * spread[osc].gain_l[u];
-                        b += s * spread[osc].gain_r[u];
+                        let (gain_l, gain_r) = ramps.unison_gains(osc, u, gliding, &spread[osc]);
+                        a += s * gain_l;
+                        b += s * gain_r;
                         sub.phase = advanced(ph + dt);
                     }
                 }

@@ -5,7 +5,7 @@ use crate::params::phaser_n::{KNOBS, PhaserN};
 use sdk::face::{Shows, blank, counted, four_by_two, pair, printed};
 use sdk::param::Scale;
 
-const STAGE_COUNTS: [&str; PhaserNStage::STAGES.len()] = ["2 STAGES", "4 STAGES", "6 STAGES", "8 STAGES", "12 STAGES", "16 STAGES"];
+const STAGE_COUNTS: [&str; PhaserNStage::STAGES.len()] = ["2 STAGE", "4 STAGE", "6 STAGE", "8 STAGE", "12 STAGE", "16 STAGE"];
 const PRINTED_COUNTS: [&str; PhaserNStage::STAGES.len()] = ["2 STG", "4 STG", "6 STG", "8 STG", "12 STG", "16 STG"];
 
 fn stage_index<const N: usize>(p: &PhaserN) -> f64 {

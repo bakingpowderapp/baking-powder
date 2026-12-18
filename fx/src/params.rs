@@ -33,6 +33,7 @@ pub mod chorus;
 pub mod chorus_n;
 pub mod compressor;
 pub mod delay;
+pub mod delay_n;
 pub mod eq;
 pub mod filter;
 pub mod flanger;
@@ -57,6 +58,7 @@ pub use chorus::{Chorus, ChorusMode, ChorusShape, ChorusStage};
 pub use chorus_n::{ChorusN, ChorusNShape};
 pub use compressor::Compressor;
 pub use delay::{Delay, DelayMode};
+pub use delay_n::{DelayN, DelayNRouting};
 pub use eq::{BandPass, Channel, Eq, EqBand, PassBand, Shape};
 pub use filter::Filter;
 pub use flanger::{Flanger, FlangerMode, FlangerShape, FlangerStage};
@@ -151,7 +153,7 @@ impl Params {
             Params::Compressor(_) | Params::Delay(_) | Params::Freak(_) | Params::Transient(_) => input(true),
             Params::Reverb(p) => input(!steady || p.shimmer > 0.0),
             Params::Chorus(p) => input(!steady || p.reacts()),
-            Params::ChorusN(_) | Params::Filter(_) | Params::FlangerN(_) | Params::PhaserN(_) | Params::ReverbN(_) => Reacts::NEVER,
+            Params::ChorusN(_) | Params::DelayN(_) | Params::Filter(_) | Params::FlangerN(_) | Params::PhaserN(_) | Params::ReverbN(_) => Reacts::NEVER,
             Params::Flanger(p) => input(!steady || p.reacts()),
             Params::Phaser(p) => input(!steady || p.reacts()),
             Params::Utility(p) => input(p.limit),
@@ -234,7 +236,7 @@ impl Kind {
             Kind::Chorus | Kind::Flanger | Kind::Phaser | Kind::PhaserN => split,
             Kind::Parallel => split + Parallel::longest(sample_rate),
             Kind::FlangerN => FlangerN::held_back(sample_rate),
-            Kind::ChorusN | Kind::Delay | Kind::Eq | Kind::Filter | Kind::VolumeLfo | Kind::Repeat | Kind::Reverb | Kind::ReverbN | Kind::Transient => 0,
+            Kind::ChorusN | Kind::Delay | Kind::DelayN | Kind::Eq | Kind::Filter | Kind::VolumeLfo | Kind::Repeat | Kind::Reverb | Kind::ReverbN | Kind::Transient => 0,
         }
     }
 }
@@ -255,6 +257,8 @@ fn crossovers<const N: usize>(json: Option<&Json>, default: [f64; N], floor: f64
 
 pub const RATE_MIN_HZ: f64 = 0.05;
 pub const RATE_MAX_HZ: f64 = 32.0;
+pub const LONGEST_TIME_DIVISION: Division = Division::Bar;
+pub const TIME_DIVISIONS: &[Division] = Division::no_longer_than(LONGEST_TIME_DIVISION);
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Reacts {

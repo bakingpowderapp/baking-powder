@@ -459,7 +459,7 @@ impl Face {
         match cell.kind {
             _ if cell.switched_off(patch) => String::from(OFF_ON[0]),
             Pick => self.options(cell).get(option_of_value(cell, (cell.param.get)(patch))).map_or_else(String::new, |option| String::from(*option)),
-            Rise if part(cell) == Some(Part::Hertz) => spell(cell.format, speed(cell, patch, self.bpm)),
+            Rise if part(cell) == Some(Part::Free) => spell(cell.format, speed(cell, patch, self.bpm)),
             _ => spelled(cell, patch),
         }
     }

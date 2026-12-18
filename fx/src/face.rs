@@ -15,6 +15,10 @@ const fn rate<P>(hertz: Cell<P>, sync: Field<P>, division: Field<P>) -> [Cell<P>
     face::rate_square(hertz, sync, division, params::RATE_MAX_HZ)
 }
 
+const fn time<P>(millis: Cell<P>, sync: Field<P>, division: Field<P>, names: [&'static str; 2]) -> [Cell<P>; 3] {
+    face::time_square(millis, sync, division, names, params::LONGEST_TIME_DIVISION)
+}
+
 #[derive(Clone, Copy)]
 pub struct Readings<'a> {
     pub gauge: f32,
@@ -58,6 +62,7 @@ pub(crate) mod chorus;
 pub(crate) mod chorus_n;
 pub(crate) mod compressor;
 pub(crate) mod delay;
+pub(crate) mod delay_n;
 pub(crate) mod eq;
 pub(crate) mod filter;
 pub(crate) mod flanger;
@@ -90,6 +95,7 @@ macro_rules! each {
             Params::ChorusN($p) => { let $cells: &[Cell<params::ChorusN>] = &chorus_n::CELLS; $body }
             Params::Compressor($p) => { let $cells: &[Cell<Compressor>] = &compressor::CELLS; $body }
             Params::Delay($p) => { let $cells: &[Cell<Delay>] = &delay::CELLS; $body }
+            Params::DelayN($p) => { let $cells: &[Cell<params::DelayN>] = &delay_n::CELLS; $body }
             Params::Eq($p) => { let $cells: &[Cell<Eq>] = &eq::CELLS; $body }
             Params::Filter($p) => { let $cells: &[Cell<params::Filter>] = &filter::CELLS; $body }
             Params::Flanger($p) => { let $cells: &[Cell<Flanger>] = &flanger::CELLS; $body }

@@ -185,7 +185,7 @@ fn left_outside(rack: &[Row], chain: &[usize]) -> bool {
 }
 
 fn bends(entry: &Row) -> bool {
-    matches!(entry, Row::Effect(slot) if !slot.bypass && slot.wet > 0.0 && !matches!(slot.kind(), Kind::Eq | Kind::Filter | Kind::Utility | Kind::Delay | Kind::Reverb | Kind::ReverbN))
+    matches!(entry, Row::Effect(slot) if !slot.bypass && slot.wet > 0.0 && !matches!(slot.kind(), Kind::Eq | Kind::Filter | Kind::Utility | Kind::Delay | Kind::DelayN | Kind::Reverb | Kind::ReverbN))
 }
 
 fn restarting(automation: &Automation, row: Option<usize>) -> bool {

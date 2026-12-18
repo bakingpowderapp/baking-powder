@@ -5,6 +5,7 @@ mod chorus;
 mod chorus_n;
 mod compressor;
 mod delay;
+mod delay_n;
 mod eq;
 mod face;
 mod filter;
@@ -372,6 +373,7 @@ effects! {
     ChorusN: chorus_n, "Chorus N", "chorus-n";
     Compressor: compressor, "Compressor", "compressor";
     Delay: delay, "Delay", "delay";
+    DelayN: delay_n, "Delay N", "delay-n";
     Eq: eq, "EQ", "eq";
     Filter: filter, "Filter", "filter";
     Flanger: flanger, "Flanger", "flanger";

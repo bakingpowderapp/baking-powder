@@ -52,16 +52,23 @@ impl<P> Copy for Menu<P> {}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Part {
-    Hertz,
+    Free,
     Division,
     Sync,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Measure {
+    Hertz { fastest: f64 },
+    Millis,
 }
 
 pub struct Rate<P: 'static> {
     pub part: Part,
     pub sync: Field<P>,
     pub division: Field<P>,
-    pub fastest: f64,
+    pub divisions: &'static [Division],
+    pub measure: Measure,
 }
 
 impl<P> Clone for Rate<P> {
@@ -103,11 +110,15 @@ impl<P> Rate<P> {
     }
 
     pub fn division(&self, patch: &P) -> Division {
-        crate::param::choice(&Division::ALL, (self.division.get)(patch))
+        crate::param::choice(self.divisions, (self.division.get)(patch))
     }
 
-    pub fn tempo_hz(&self, patch: &P, bpm: f64) -> f64 {
-        self.division(patch).hz(bpm).min(self.fastest)
+    pub fn tempo(&self, patch: &P, bpm: f64) -> f64 {
+        let division = self.division(patch);
+        match self.measure {
+            Measure::Hertz { fastest } => division.hz(bpm).min(fastest),
+            Measure::Millis => division.ms(bpm),
+        }
     }
 }
 
@@ -306,11 +317,21 @@ pub const fn pair<P>(main: Cell<P>, main_shows: Shows, companion: Cell<P>, strip
 
 pub const fn rate_square<P>(hertz: Cell<P>, sync: Field<P>, division: Field<P>, fastest: f64) -> [Cell<P>; 3] {
     let band = hertz.param.band;
-    let rate = Rate { part: Part::Hertz, sync, division, fastest };
     let beat = desc(pick(0, 0, 1, band, "DIVISION", division, &division::LABELS), "Synced LFO division");
-    let lock = desc(held(toggle(0, 0, "SYNC", band, "SYNC", sync)), "Use tempo division instead of RATE");
-    let [hertz, beat] = pair(Cell { rate: Some(rate), ..hertz }, Shows::Value, Cell { rate: Some(Rate { part: Part::Division, ..rate }), inert: hertz.inert, refuses: hertz.refuses, ..beat }, Shows::Value);
-    [hertz, beat, beside(&hertz, Cell { rate: Some(Rate { part: Part::Sync, ..rate }), inert: hertz.inert, refuses: hertz.refuses, ..lock }, Shows::Value)]
+    let lock = desc(toggle(0, 0, "SYNC", band, "SYNC", sync), "Use tempo division instead of RATE");
+    synced(hertz, beat, lock, Rate { part: Part::Free, sync, division, divisions: &Division::ALL, measure: Measure::Hertz { fastest } })
+}
+
+pub const fn time_square<P>(millis: Cell<P>, sync: Field<P>, division: Field<P>, names: [&'static str; 2], longest: Division) -> [Cell<P>; 3] {
+    let (band, [beat_name, lock_name]) = (millis.param.band, names);
+    let beat = desc(pick(0, 0, 1, band, beat_name, division, Division::labels_no_longer_than(longest)), "The time as a division of the beat; picking one syncs the time to tempo");
+    let lock = desc(toggle(0, 0, "SYNC", band, lock_name, sync), "Use the division instead of the free time");
+    synced(millis, beat, lock, Rate { part: Part::Free, sync, division, divisions: Division::no_longer_than(longest), measure: Measure::Millis })
+}
+
+const fn synced<P>(free: Cell<P>, beat: Cell<P>, lock: Cell<P>, rate: Rate<P>) -> [Cell<P>; 3] {
+    let [free, beat] = pair(Cell { rate: Some(rate), ..free }, Shows::Value, Cell { rate: Some(Rate { part: Part::Division, ..rate }), inert: free.inert, refuses: free.refuses, ..beat }, Shows::Value);
+    [free, beat, beside(&free, Cell { rate: Some(Rate { part: Part::Sync, ..rate }), inert: free.inert, refuses: free.refuses, ..held(lock) }, Shows::Value)]
 }
 
 const STEEPNESS: [&str; Slope::ALL.len()] = ["6 DB", "12 DB", "24 DB"];
@@ -509,7 +530,7 @@ pub(super) fn square_of<P>(cell: &Cell<P>) -> (i32, i32, i32, i32) {
 
 pub(super) fn idle<P>(cell: &Cell<P>, patch: &P) -> bool {
     match cell.rate {
-        Some(rate) if rate.part == Part::Hertz => rate.synced(patch),
+        Some(rate) if rate.part == Part::Free => rate.synced(patch),
         Some(rate) if rate.part == Part::Division => !rate.synced(patch),
         _ => false,
     }
@@ -517,21 +538,21 @@ pub(super) fn idle<P>(cell: &Cell<P>, patch: &P) -> bool {
 
 pub(super) fn speed<P>(cell: &Cell<P>, patch: &P, bpm: f64) -> f64 {
     match cell.rate {
-        Some(rate) if rate.part == Part::Hertz && rate.synced(patch) => rate.tempo_hz(patch, bpm),
+        Some(rate) if rate.part == Part::Free && rate.synced(patch) => rate.tempo(patch, bpm),
         _ => (cell.param.get)(patch),
     }
 }
 
 fn engage<P>(cell: &Cell<P>, patch: &mut P) {
     match cell.rate {
-        Some(rate) if rate.part == Part::Hertz => (rate.sync.set)(patch, 0.0),
+        Some(rate) if rate.part == Part::Free => (rate.sync.set)(patch, 0.0),
         Some(rate) if rate.part == Part::Division => (rate.sync.set)(patch, 1.0),
         _ => {}
     }
 }
 
 pub(super) fn grab<P>(cell: &Cell<P>, patch: &mut P, bpm: f64) {
-    if idle(cell, patch) && part(cell) == Some(Part::Hertz) {
+    if idle(cell, patch) && part(cell) == Some(Part::Free) {
         let shown = speed(cell, patch, bpm);
         (cell.param.set)(patch, clamped(cell, patch, shown));
     }

@@ -15,7 +15,15 @@ impl Silence {
         self.frames = if trailing < frames { trailing } else { self.frames.saturating_add(frames) };
     }
 
+    pub(crate) fn faint(x: f32) -> bool {
+        x.abs() <= FAINTEST
+    }
+
     pub(crate) fn lasting(&self, sample_rate: f64) -> bool {
         self.frames as f64 >= LASTING_SECONDS * sample_rate
+    }
+
+    pub(crate) fn outlasted(&self, frames: usize) -> bool {
+        self.frames >= frames
     }
 }

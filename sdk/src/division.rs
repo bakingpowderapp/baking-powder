@@ -65,6 +65,16 @@ impl Division {
         Division::SixtyFourth,
     ];
 
+    pub const fn no_longer_than(longest: Division) -> &'static [Division] {
+        let all: &'static [Division] = &Division::ALL;
+        all.split_at(longest as usize).1
+    }
+
+    pub const fn labels_no_longer_than(longest: Division) -> &'static [&'static str] {
+        let all: &'static [&'static str] = &LABELS;
+        all.split_at(longest as usize).1
+    }
+
     pub fn index(self) -> usize {
         Division::ALL.iter().position(|division| *division == self).unwrap_or(0)
     }

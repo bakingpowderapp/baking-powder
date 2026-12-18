@@ -9,7 +9,6 @@ mod eq;
 mod face;
 mod flanger;
 mod flanger_n;
-mod florus;
 mod freak;
 mod gate;
 mod keyed;
@@ -386,7 +385,6 @@ effects! {
     Eq: eq, "EQ", "eq";
     Flanger: flanger, "Flanger", "flanger";
     FlangerN: flanger_n, "Flanger N", "flanger-n";
-    Florus: florus, "Florus", "florus";
     Freak: freak, "Freak", "freak";
     Gate: gate, "Gate", "gate";
     VolumeLfo: volume_lfo, "LFO", "volume-lfo";

@@ -36,7 +36,6 @@ pub mod delay;
 pub mod eq;
 pub mod flanger;
 pub mod flanger_n;
-pub mod florus;
 pub mod freak;
 pub mod gate;
 pub mod parallel;
@@ -59,7 +58,6 @@ pub use delay::{Delay, DelayMode};
 pub use eq::{BandPass, Channel, Eq, EqBand, PassBand, Shape};
 pub use flanger::{Flanger, FlangerMode, FlangerShape, FlangerStage};
 pub use flanger_n::FlangerN;
-pub use florus::{Florus, FlorusStage};
 pub use freak::{BandStereo, Curve, DetectMode, DetectSlope, DetectStereo, FLIP_LABELS, Freak, FreakSlope, RippleShape};
 pub use gate::Gate;
 pub use parallel::{Chain, Parallel};
@@ -152,7 +150,6 @@ impl Params {
             Params::ChorusN(_) => Reacts::NEVER,
             Params::Flanger(p) => input(!steady || p.reacts()),
             Params::FlangerN(p) => input(!steady || p.reacts()),
-            Params::Florus(p) => input(!steady || p.reacts()),
             Params::Phaser(p) => input(!steady || p.reacts()),
             Params::PhaserN(p) => input(!steady || p.reacts()),
             Params::Utility(p) => input(p.limit),
@@ -194,7 +191,6 @@ impl Params {
             Params::Freak(p) => p.latency(sample_rate),
             Params::Chorus(p) => p.latency(sample_rate),
             Params::Flanger(p) => p.latency(sample_rate),
-            Params::Florus(p) => p.latency(sample_rate),
             Params::Phaser(p) => p.latency(sample_rate),
             Params::PhaserN(p) => p.latency(sample_rate),
             Params::Parallel(p) => p.latency(sample_rate),
@@ -209,7 +205,6 @@ impl Params {
             Params::Freak(p) if p.slope == FreakSlope::Linear && p.count() > 1 && !at((freak::SUB_CUT.band, freak::SUB_CUT.name)) && !at(("MASTER", "SUB CUT SLOPE")) => sdk::dsp::crossover::half(sample_rate),
             Params::Chorus(p) => p.latency(sample_rate),
             Params::Flanger(p) => p.latency(sample_rate),
-            Params::Florus(p) => p.latency(sample_rate),
             Params::Phaser(p) => p.latency(sample_rate),
             Params::PhaserN(p) => p.latency(sample_rate),
             Params::Parallel(_) if matches!(name, "OUTPUT" | "WET" | "LEVEL") => usize::MAX,

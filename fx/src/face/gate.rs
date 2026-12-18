@@ -1,18 +1,22 @@
 use super::*;
+use sdk::face::{Shows, four_by_two, pair, printed};
 
-pub(crate) const CELLS: [Cell<Gate>; 14] = [
-    title(1, 2, "SIGNAL"),
-    source!(2, "Sidechain source track, muted or not; off, the gate follows its own input"),
-    tap!(2, 3),
-    title(3, 2, "LEVEL"),
-    desc(wide(value(Rise, 4, 2, "THRESHOLD", params::gate::THRESHOLD, Decibels), 3), "Gate opening threshold"),
-    desc(wide(value(Rise, 4, 5, "RETURN", params::gate::RETURN, DecibelsUnsigned), 3), "Closing threshold offset below THRESHOLD"),
-    desc(wide(value(Rise, 4, 8, "FLOOR", params::gate::FLOOR, Floor), 3), "Closed-gate level; -inf mutes"),
-    desc(wide(toggle(4, 11, "FLIP", "GATE", "FLIP", flag!(flip)), 3), "Invert gate: open below THRESHOLD"),
-    title(5, 2, "TIME"),
-    desc(wide(value(Rise, 6, 2, "ATTACK", params::gate::ATTACK, Millis), 3), "Opening time"),
-    desc(wide(value(Rise, 6, 5, "HOLD", params::gate::HOLD, Millis), 3), "Hold time below threshold"),
-    desc(wide(value(Rise, 6, 8, "RELEASE", params::gate::RELEASE, Millis), 3), "Closing time after HOLD"),
-    title(5, 11, "LOOKAHEAD"),
-    desc(held(pick(6, 11, 3, "GATE", "LOOKAHEAD", choose!(Lookahead::ALL, lookahead), Lookahead::LABELS)), "Lookahead"),
-];
+const FLIPPED: [&str; 2] = ["NO FLIP", "FLIP ON"];
+
+pub(crate) const CELLS: [Cell<Gate>; 10] = four_by_two(flat(&[
+    &pair::<Gate>(source!(0, "Sidechain source track, muted or not; off, the gate follows its own input"), Shows::Headed, printed(tap!(0, 4), &TAPPED), Shows::Value),
+    &pair(
+        desc(value(Rise, 0, 0, "THRESH", params::gate::THRESHOLD, Decibels), "Gate opening threshold"),
+        Shows::Name,
+        desc(printed(toggle(0, 0, "FLIP", "GATE", "FLIP", flag!(flip)), &FLIPPED), "Invert gate: open below THRESHOLD"),
+        Shows::Value,
+    ),
+    &[
+        desc(value(Rise, 0, 0, "RETURN", params::gate::RETURN, DecibelsUnsigned), "Closing threshold offset below THRESHOLD"),
+        desc(value(Rise, 0, 0, "FLOOR", params::gate::FLOOR, Floor), "Closed-gate level; -inf mutes"),
+        desc(value(Rise, 0, 0, "ATTACK", params::gate::ATTACK, Millis), "Opening time"),
+        desc(value(Rise, 0, 0, "HOLD", params::gate::HOLD, Millis), "Hold time below threshold"),
+        desc(value(Rise, 0, 0, "RELEASE", params::gate::RELEASE, Millis), "Closing time after HOLD"),
+        desc(held(Cell { label: "LOOK", ..pick(0, 0, 1, "GATE", "LOOKAHEAD", choose!(Lookahead::ALL, lookahead), Lookahead::LABELS) }), "Lookahead"),
+    ],
+]));

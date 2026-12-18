@@ -58,6 +58,8 @@ macro_rules! tap {
     };
 }
 
+const TAPPED: [&str; 2] = ["POST FX", "PRE FX"];
+
 pub(crate) mod bands;
 pub(crate) mod chorus;
 pub(crate) mod chorus_n;

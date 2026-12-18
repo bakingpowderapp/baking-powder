@@ -453,6 +453,7 @@ pub(super) struct Side {
     pub dim: bool,
     pub level: Option<(i32, i32, i32)>,
     pub menu: bool,
+    pub steps_at_ends: bool,
     pub steps: Option<Moves>,
     pub lit: bool,
 }
@@ -492,7 +493,7 @@ fn marker_fits(inner: Rect, scale: i32) -> bool {
 }
 
 fn steps_beside(side: &Side, place: Place) -> bool {
-    place == Place::Strip && side.steps.is_some()
+    place == Place::Strip && side.steps_at_ends
 }
 
 fn draw_side(list: &mut DrawList, inner: Rect, side: Side, place: Place, scale: i32) {

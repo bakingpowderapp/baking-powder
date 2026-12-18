@@ -1147,12 +1147,9 @@ impl Face {
                 _ => None,
             };
             let moves = self.moves_of(cell, patch);
-            let shown = match place(cell) {
-                Some(Place::Strip) => steps_at_ends(cell),
-                _ => over == Some(at) && open.is_none() && steps_at_ends(cell),
-            };
+            let shown = over == Some(at) && open.is_none() && steps_at_ends(cell);
             let acts = !steps_at_ends(cell) || moves.acts(zone);
-            let side = Side { text, dim: inert || idle(cell, patch), level, menu: cell.kind == Pick || cell.menu.is_some(), steps: shown.then_some(moves), lit: open == Some(at) && cell.kind == Pick };
+            let side = Side { text, dim: inert || idle(cell, patch), level, menu: cell.kind == Pick || cell.menu.is_some(), steps_at_ends: steps_at_ends(cell), steps: shown.then_some(moves), lit: open == Some(at) && cell.kind == Pick };
             Room { side: (!inert || !(cell.refuses)(patch)).then_some(side), hovered: (over == Some(at) && acts).then_some(zone), picked: picked == Some(at) }
         };
         let empty = Room { side: None, hovered: None, picked: false };

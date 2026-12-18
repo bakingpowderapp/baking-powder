@@ -6,6 +6,8 @@ const PHASE_SHIFT: u32 = 24;
 
 const PHASE_MASK: u64 = (1 << PHASE_SHIFT) - 1;
 
+const LEAVING_JOBS: usize = TRACKS * RACK_ROWS;
+
 pub(in crate::audio) struct Phase {
     cursor: AtomicU64,
     done: AtomicU64,
@@ -306,7 +308,7 @@ impl Table {
                 };
                 match row.as_mut() {
                     None => break,
-                    Some(Insert::Effect { .. }) => {}
+                    Some(Insert::Effect { .. } | Insert::Core { held: true, .. }) => {}
                     Some(Insert::Bus { master, .. }) => chain = chain.and(Some(*master)),
                     Some(Insert::Midi { .. }) => chain = Some(position),
                     Some(Insert::Core { stream, .. }) => {
@@ -318,6 +320,12 @@ impl Table {
                         list(position, &mut listed);
                     }
                 }
+            }
+            if Table::feed_carried(cell)
+                && let Some(slot) = self.core_rows.get(listed)
+            {
+                slot.store(LEAVING_JOBS + track, Ordering::Relaxed);
+                listed += 1;
             }
             cell.unrendered.set(d.generation, listed - first);
         }
@@ -334,6 +342,22 @@ impl Table {
             }
         }
         listed
+    }
+
+    fn feed_carried(cell: &TrackCell) -> bool {
+        let Some(mut leavers) = grab(&cell.leaving).filter(|leavers| leavers.cores.iter().any(Option::is_some)) else {
+            return false;
+        };
+        for carried in leavers.cores.iter_mut().flatten() {
+            let above = feeder(&cell.rows, carried.fed()).and_then(|above| grab(&cell.rows[above]));
+            if let Insert::Core { stream, .. } = &mut carried.insert {
+                match Table::fed_by(above.as_ref()) {
+                    Some(fed) => stream.copy_from(fed),
+                    None => stream.clear(),
+                }
+            }
+        }
+        true
     }
 
     pub(in crate::audio) fn rewind(&self, track: usize, zero: f64, bpm: f64) -> Option<Lead> {
@@ -413,10 +437,14 @@ impl Table {
     pub(in crate::audio) fn work_cores(&self, d: &Dispatch) {
         while let Some((at, _turn)) = self.turn(&self.cores, d.generation, d.cores) {
             let id = self.core_rows.get(at).map_or(usize::MAX, |slot| slot.load(Ordering::Relaxed));
+            if let Some(track) = id.checked_sub(LEAVING_JOBS) {
+                self.work_carried(track, d);
+                continue;
+            }
             if let Some(cell) = self.tracks.get(id / RACK_ROWS) {
                 let started = d.timed.then(Instant::now);
                 if let Some(mut row) = grab(&cell.rows[id % RACK_ROWS])
-                    && let Some(Insert::Core { layer, core, stream, l, r, pass, level, .. }) = row.as_mut()
+                    && let Some(Insert::Core { layer, core, stream, l, r, pass, level, held: false, .. }) = row.as_mut()
                 {
                     d.on_track(|| cell.shift(), |d| {
                         stream.play(core.as_mut(), lane_of(layer, id), layer.leaving(), &mut l[..d.frames], &mut r[..d.frames], d);
@@ -430,6 +458,20 @@ impl Table {
                 cell.unrendered.tick(d.generation);
             }
         }
+    }
+
+    fn work_carried(&self, track: usize, d: &Dispatch) {
+        let Some(cell) = self.tracks.get(track) else {
+            return;
+        };
+        let started = d.timed.then(Instant::now);
+        if let Some(mut leavers) = grab(&cell.leaving) {
+            d.on_track(|| cell.shift(), |d| play_carried(&mut leavers, track, d));
+        }
+        if let Some(started) = started {
+            cell.core_nanos.fetch_add(started.elapsed().as_nanos() as u64, Ordering::Relaxed);
+        }
+        cell.unrendered.tick(d.generation);
     }
 
     pub(in crate::audio) fn work_strips(&self, d: &Dispatch) {
@@ -478,4 +520,32 @@ impl Table {
             }
         }
     }
+}
+
+fn play_carried(leavers: &mut Leavers, track: usize, d: &Dispatch) {
+    for carried in 0..LEAVERS {
+        let Some(Carried { insert: Insert::Core { layer, core, stream, l, r, pass, level, .. }, landing, home, .. }) = leavers.cores[carried].as_mut() else {
+            continue;
+        };
+        stream.play(core.as_mut(), lane_of(layer, track * RACK_ROWS + landing.unwrap_or(*home)), layer.leaving(), &mut l[..d.frames], &mut r[..d.frames], d);
+        level.aim(layer.level as f32, d.frames, d.clock.sample_rate);
+        *pass = d.generation;
+        leavers.step(carried, d.frames);
+    }
+}
+
+pub(in crate::audio) fn feeder(rows: &Rows, at: usize) -> Option<usize> {
+    let mut chain = None;
+    for (position, slot) in rows.iter().enumerate().take(at) {
+        let Some(row) = grab(slot) else {
+            continue;
+        };
+        match row.as_ref() {
+            None => break,
+            Some(Insert::Midi { .. }) => chain = Some(position),
+            Some(Insert::Bus { master, .. }) => chain = chain.and(Some(*master)),
+            Some(Insert::Core { .. } | Insert::Effect { .. }) => {}
+        }
+    }
+    chain
 }

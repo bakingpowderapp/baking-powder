@@ -6,13 +6,13 @@ mod plan;
 mod pool;
 mod stream;
 
-pub(super) use engage::{Closing, Engage, Leaver, Leavers, leavers_compact, leavers_inserted, leavers_join, leavers_moved, leavers_rank, leavers_removed};
+pub(super) use engage::{Carried, Closing, Engage, Going, LEAVERS, Leaver, Leavers, Swell, leavers_compact, leavers_inserted, leavers_join, leavers_moved, leavers_rank, leavers_removed};
 use engage::{FADE_SECONDS, no_leavers};
 pub use pool::{Demote, Workers};
 pub(super) use pass::{band_off, banded, each_midi, each_runner, each_struck, forget_onsets, restart_rows, retime_onsets, run_rows};
 use pass::run_twin;
 pub(super) use plan::{Delay, Lags, Line, Plan, ReturnPlan, RowLag, TrackPlan, shift};
-pub(super) use pool::{Countdown, Lead, Phase, start_pool};
+pub(super) use pool::{Countdown, Lead, Phase, feeder, start_pool};
 pub(super) use stream::{Printer, Stream};
 use pass::{Pass, run_routed};
 
@@ -446,7 +446,7 @@ impl Table {
             workers: Mutex::new(Vec::new()),
             busy: AtomicUsize::new(0),
             order: (0..TRACKS).map(AtomicUsize::new).collect(),
-            core_rows: (0..TRACKS * RACK_ROWS).map(|_| AtomicUsize::new(0)).collect(),
+            core_rows: (0..TRACKS * (RACK_ROWS + 1)).map(|_| AtomicUsize::new(0)).collect(),
             segments: Segments::covering(cap + max_frames),
         }
     }
@@ -523,6 +523,40 @@ fn pour_core(level: &Glide, l: &[f32], r: &[f32], into_l: &mut [f32], into_r: &m
         into_l[i] += l[i] * level;
         into_r[i] += r[i] * level;
     }
+}
+
+fn pour_sound(carried: Option<&mut Carried>, swell: &Swell, d: &Dispatch, solo: Option<Option<Alone>>, into_l: &mut [f32], into_r: &mut [f32]) {
+    let Some(Carried { insert: Insert::Core { level, heard, l, r, pass, .. }, landing, heard: next, rolled, .. }) = carried else {
+        return;
+    };
+    if *pass != d.generation {
+        return;
+    }
+    let n = into_l.len().min(into_r.len()).min(l.len()).min(r.len());
+    let Some(solo) = solo else {
+        for i in 0..n {
+            let gain = swell.gain(i) * level.sweep.at(i);
+            into_l[i] += l[i] * gain;
+            into_r[i] += r[i] * gain;
+        }
+        return;
+    };
+    if *rolled != d.generation {
+        *heard = *next;
+        *rolled = d.generation;
+    }
+    let holds = solo.is_none_or(|solo| landing.is_some_and(|row| solo.holds(row)));
+    let mut fade = heard.unwrap_or_else(|| {
+        let mut fade = Fade::new(FADE_SECONDS, d.clock.sample_rate);
+        fade.settle(holds);
+        fade
+    });
+    for i in 0..n {
+        let gain = swell.gain(i) * level.sweep.at(i) * fade.tick(holds) as f32;
+        into_l[i] += l[i] * gain;
+        into_r[i] += r[i] * gain;
+    }
+    *next = Some(fade);
 }
 
 fn faded(l: &mut [f32], r: &mut [f32], gain: &mut Fader, fuse: &Fuse, host: Host) -> (f32, f32) {
@@ -737,8 +771,10 @@ impl Table {
             feed(insert, plan.as_deref().and_then(|plan| plan.rows.get(position)).map_or(0, |row| row.signal));
         }
         if let Some(mut leavers) = grab(&cell.leaving) {
-            for leaver in leavers.iter_mut().flatten() {
-                feed(&mut leaver.insert, leaver.lag.signal);
+            for leaver in leavers.chain.iter_mut().flatten() {
+                if let Going::Unit(insert) = &mut leaver.going {
+                    feed(insert, leaver.lag.signal);
+                }
             }
         }
     }
@@ -770,8 +806,10 @@ impl Table {
             feed(insert, lag.signal);
         }
         if let Some(mut leavers) = grab(leaving) {
-            for leaver in leavers.iter_mut().flatten() {
-                feed(&mut leaver.insert, leaver.lag.signal);
+            for leaver in leavers.chain.iter_mut().flatten() {
+                if let Going::Unit(insert) = &mut leaver.going {
+                    feed(insert, leaver.lag.signal);
+                }
             }
         }
     }
@@ -810,6 +848,14 @@ impl Table {
                 }
                 None if rendered => pour_heard(level, &mut heard, holds, d.clock.sample_rate, l, r, pre_l, pre_r),
                 None => {}
+            }
+        }
+        if let Some(mut leavers) = grab(&cell.leaving) {
+            let Leavers { chain, cores } = &mut *leavers;
+            for leaver in chain.iter().flatten() {
+                if let Going::Sound { core, swell } = &leaver.going {
+                    pour_sound(cores.get_mut(*core).and_then(Option::as_mut), swell, d, (!twin).then_some(core_solo), pre_l, pre_r);
+                }
             }
         }
     }
@@ -910,7 +956,7 @@ impl Table {
             ret.r[..n].fill(0.0);
         }
         let measured = d.measured.map(|(from, to)| (from - ret.plan.shift as i64, to - ret.plan.shift as i64));
-        if fed || grab(&cell.rows[0]).is_none_or(|row| row.is_some()) || grab(&cell.leaving).is_none_or(|leavers| leavers.iter().any(Option::is_some)) {
+        if fed || grab(&cell.rows[0]).is_none_or(|row| row.is_some()) || grab(&cell.leaving).is_none_or(|leavers| leavers.occupied()) {
             let Return { l, r, signal_l, signal_r, plan, gain, .. } = ret;
             let (l, r) = (&mut l[..n], &mut r[..n]);
             self.feed_mixed(&cell.rows, &cell.leaving, &plan.rows, signal_l, signal_r, d);

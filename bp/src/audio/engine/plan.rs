@@ -293,6 +293,14 @@ impl TrackPlan {
         }
     }
 
+    pub(crate) fn plain(&self, row: usize) -> bool {
+        let Some(planned) = self.layout.get(row).and_then(|&was| self.rows.get(was)) else {
+            return true;
+        };
+        let lines = [&planned.before, &planned.twin_before];
+        lines.into_iter().chain(planned.folds.iter().flat_map(|fold| [&fold.lane, &fold.sum, &fold.twin_lane, &fold.twin_sum])).all(|line| line.offset == 0)
+    }
+
     pub(crate) fn lag_at(&self, row: usize) -> Option<RowLag> {
         self.layout.get(row).and_then(|&was| self.rows.get(was)).map(RowPlan::lag)
     }

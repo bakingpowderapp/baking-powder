@@ -395,7 +395,7 @@ pub(crate) fn lane_of(layer: &Layer, place: usize) -> u64 {
 
 pub(crate) enum Insert {
     Midi { row: MidiRow, runner: Box<Runner>, stream: Box<Stream> },
-    Core { layer: Box<Layer>, core: Box<Core>, stream: Box<Stream>, l: Vec<f32>, r: Vec<f32>, pass: u64, level: Glide, heard: Option<Fade> },
+    Core { layer: Box<Layer>, core: Box<Core>, stream: Box<Stream>, l: Vec<f32>, r: Vec<f32>, pass: u64, level: Glide, heard: Option<Fade>, held: bool },
     Effect { slot: fx::Slot, unit: Effect, vision: Option<Box<Vision>>, capture: Option<Capture>, warm: Warm, engage: Engage, twin: Option<Box<Twin>> },
     Bus { levels: [f32; BUSES], master: usize, l: Vec<f32>, r: Vec<f32> },
 }
@@ -453,7 +453,7 @@ impl Insert {
     fn new(row: Row, sample_rate: f64, max_frames: usize, twinned: bool) -> Insert {
         match row {
             Row::Midi(midi) => Insert::Midi { row: midi, runner: Box::new(Runner::new(midi.heard())), stream: Box::new(Stream::new(max_frames)) },
-            Row::Core(layer) => Insert::Core { layer: Box::new(layer), core: Box::new(Core::new(sample_rate, layer.patch)), stream: Box::new(Stream::new(max_frames)), l: vec![0.0; max_frames], r: vec![0.0; max_frames], pass: 0, level: Glide::at(layer.level as f32), heard: None },
+            Row::Core(layer) => Insert::Core { layer: Box::new(layer), core: Box::new(Core::new(sample_rate, layer.patch)), stream: Box::new(Stream::new(max_frames)), l: vec![0.0; max_frames], r: vec![0.0; max_frames], pass: 0, level: Glide::at(layer.level as f32), heard: None, held: false },
             Row::Effect(slot) => Insert::Effect { slot, unit: Effect::new(slot.kind(), sample_rate, max_frames), vision: None, capture: None, warm: Warm::SETTLED, engage: Engage::new(slot.kind(), !slot.bypass, sample_rate, max_frames), twin: twinned.then(|| Box::new(Twin::new(&slot, sample_rate, max_frames))) },
             Row::Bus(bus) => Insert::Bus { levels: bus.levels.map(|level| level as f32), master: bus.master, l: vec![0.0; max_frames], r: vec![0.0; max_frames] },
         }
@@ -669,7 +669,7 @@ impl Message {
             Message::Clear => RETIRED_BY_ONE,
             Message::Insert { .. } => RACK_ROWS + STRIP_PARTS + 1,
             Message::Remove { .. } => RACK_ROWS + STRIP_PARTS,
-            Message::Timing(_) => TRACKS + 1,
+            Message::Timing(_) => TRACKS * (LEAVERS + 1) + 1,
             Message::Twins { .. } => RACK_ROWS + 2,
             Message::Mend(_) | Message::Sweep(_) | Message::RemoveRow { .. } | Message::Vision { .. } | Message::Plays { .. } | Message::Preview(_) | Message::Rehearse(_) | Message::Song(_) | Message::Curves(..) | Message::ReturnCurves(_) => 1,
             Message::Row { .. } | Message::Forget { .. } | Message::Lfos(..) | Message::ReturnLfos(..) => 2,

@@ -143,8 +143,8 @@ fn apply(pass: &Pass, insert: &mut Insert, position: usize, l: &mut [f32], r: &m
     let upstream = lag.upstream;
     match insert {
         Insert::Midi { runner, .. } => gauge.store(step_gauge(runner.playing()), Ordering::Relaxed),
-        Insert::Core { layer, core, stream, l: core_l, r: core_r, pass: rendered, level, .. } => {
-            if !stamped {
+        Insert::Core { layer, core, stream, l: core_l, r: core_r, pass: rendered, level, held, .. } => {
+            if !stamped && !*held {
                 stream.play(core.as_mut(), lane_of(layer, pass.host.track().unwrap_or(TRACKS) * RACK_ROWS + position), layer.leaving(), &mut core_l[..n], &mut core_r[..n], d);
                 level.aim(layer.level as f32, n, d.clock.sample_rate);
                 *rendered = d.generation;
@@ -263,12 +263,12 @@ fn twin_apply(pass: &Pass, insert: &mut Insert, l: &mut [f32], r: &mut [f32], la
     true
 }
 
-fn fade_out(pass: &Pass, leaver: &mut Leaver, l: &mut [f32], r: &mut [f32]) {
-    let Insert::Effect { slot, unit, vision, warm, engage, .. } = &mut leaver.insert else {
+fn fade_out(pass: &Pass, lag: RowLag, insert: &mut Insert, l: &mut [f32], r: &mut [f32]) {
+    let Insert::Effect { slot, unit, vision, warm, engage, .. } = insert else {
         return;
     };
     if engage.begin(false, 0, l, r) {
-        let clock = pass.d.behind(leaver.lag.upstream, pass.segments);
+        let clock = pass.d.behind(lag.upstream, pass.segments);
         unit.process(l, r, slot, &clock);
         if let Some((vision, beat)) = vision.as_deref_mut().zip(clock.beat.map(|beat| beat.at(0))) {
             vision.lay(beat, l, r, (slot.wet * slot.reverse_level()) as f32);
@@ -281,13 +281,13 @@ fn fade_out(pass: &Pass, leaver: &mut Leaver, l: &mut [f32], r: &mut [f32]) {
     engage.end(l, r);
 }
 
-fn twin_fade_out(pass: &Pass, leaver: &mut Leaver, l: &mut [f32], r: &mut [f32]) {
-    let Insert::Effect { slot, vision, twin: Some(twin), .. } = &mut leaver.insert else {
+fn twin_fade_out(pass: &Pass, lag: RowLag, insert: &mut Insert, l: &mut [f32], r: &mut [f32]) {
+    let Insert::Effect { slot, vision, twin: Some(twin), .. } = insert else {
         return;
     };
     let Twin { unit, warm, engage, level, vision: seen } = &mut **twin;
     if engage.begin(false, 0, l, r) {
-        let clock = pass.d.behind(leaver.lag.upstream, pass.segments);
+        let clock = pass.d.behind(lag.upstream, pass.segments);
         unit.process(l, r, slot, &clock);
         if let Some((vision, beat)) = seen.as_deref().or(vision.as_deref()).zip(clock.beat.map(|beat| beat.at(0))) {
             vision.lay_with(level, beat, l, r, (slot.wet * slot.reverse_level()) as f32);
@@ -301,21 +301,22 @@ fn twin_fade_out(pass: &Pass, leaver: &mut Leaver, l: &mut [f32], r: &mut [f32])
 }
 
 fn leave(pass: &Pass, leavers: Option<&mut Leavers>, left: &mut usize, upto: usize, twin: bool, l: &mut [f32], r: &mut [f32]) {
-    let Some(leavers) = leavers else {
+    let Some(Leavers { chain, cores }) = leavers else {
         return;
     };
-    while let Some(leaver) = leavers.get_mut(*left).and_then(Option::as_mut).filter(|leaver| leaver.before <= upto) {
+    while let Some(leaver) = chain.get_mut(*left).and_then(Option::as_mut).filter(|leaver| leaver.before <= upto) {
         *left += 1;
-        if twin {
-            twin_fade_out(pass, leaver, l, r);
-        } else {
-            fade_out(pass, leaver, l, r);
+        let lag = leaver.lag;
+        match &mut leaver.going {
+            Going::Sound { core, swell } => pour_sound(cores.get_mut(*core).and_then(Option::as_mut), swell, pass.d, (!twin).then_some(pass.solo), l, r),
+            Going::Unit(insert) if twin => twin_fade_out(pass, lag, insert, l, r),
+            Going::Unit(insert) => fade_out(pass, lag, insert, l, r),
         }
     }
 }
 
 fn leavers(leaving: &Mutex<Leavers>) -> Option<MutexGuard<'_, Leavers>> {
-    grab(leaving).filter(|leavers| leavers.iter().any(Option::is_some))
+    grab(leaving).filter(|leavers| leavers.chain.iter().any(Option::is_some))
 }
 
 fn twin_group(pass: &Pass, rows: &Rows, head: &mut Insert, group: &Group, l: &mut [f32], r: &mut [f32], lag: RowLag, mut plan: Option<&mut TrackPlan>) -> bool {

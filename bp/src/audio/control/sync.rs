@@ -103,41 +103,44 @@ fn holds_lines(row: &RowTiming) -> bool {
     row.before > 0 || row.folds.iter().any(|fold| fold.lane > 0 || fold.sum > 0)
 }
 
-fn rack_moves(was: &RackTiming, now: &RackTiming, kept: &[Option<usize>], rack: &[Row]) -> bool {
+fn rack_moves(was: &RackTiming, now: &RackTiming, kept: &[Option<usize>], rack: &[Row], carried: u64) -> bool {
     let arrived = now.rows.iter().zip(kept).enumerate().any(|(at, (row, from))| match from.and_then(|from| was.rows.get(from)) {
-        Some(before) => row_moves(before, row),
+        Some(before) => row_moves(before, row) || (carried & (1 << at) != 0 && (holds_lines(before) || holds_lines(row))),
         None => !rack.get(at).is_some_and(Row::is_core) && holds_lines(row),
     });
     arrived || was.rows.iter().enumerate().any(|(at, row)| !kept.contains(&Some(at)) && holds_lines(row))
 }
 
-fn track_moves(was: &TrackTiming, now: &TrackTiming, kept: &[Option<usize>], rack: &[Row]) -> bool {
-    (was.latency, was.pre, was.to_master, was.to_returns, was.to_group) != (now.latency, now.pre, now.to_master, now.to_returns, now.to_group) || rack_moves(&was.rack, &now.rack, kept, rack)
+fn track_moves(was: &TrackTiming, now: &TrackTiming, kept: &[Option<usize>], rack: &[Row], carried: u64) -> bool {
+    (was.latency, was.pre, was.to_master, was.to_returns, was.to_group) != (now.latency, now.pre, now.to_master, now.to_returns, now.to_group) || rack_moves(&was.rack, &now.rack, kept, rack, carried)
 }
 
 struct Kept {
     tracks: Vec<Option<usize>>,
     rows: Vec<Vec<Option<usize>>>,
+    carried: Vec<u64>,
     returns: [Vec<Option<usize>>; SEND_COUNT],
     master: Vec<Option<usize>>,
 }
 
 fn moves(was: &Timing, now: &Timing, kept: &Kept, project: &Project) -> bool {
-    let track = |index: usize| kept.tracks.get(index).copied().flatten().and_then(|from| was.tracks.get(from)).is_some_and(|before| track_moves(before, &now.tracks[index], &kept.rows[index], &project.tracks[index].rack));
-    let ret = |send: usize| was.returns[send].latency != now.returns[send].latency || was.return_to_master[send] != now.return_to_master[send] || rack_moves(&was.returns[send], &now.returns[send], &kept.returns[send], &project.sends[send].rack);
-    was.output != now.output || rack_moves(&was.master, &now.master, &kept.master, &project.master.rack) || (0..SEND_COUNT).any(ret) || (0..now.tracks.len().min(kept.rows.len())).any(track)
+    let track = |index: usize| kept.tracks.get(index).copied().flatten().and_then(|from| was.tracks.get(from)).is_some_and(|before| track_moves(before, &now.tracks[index], &kept.rows[index], &project.tracks[index].rack, kept.carried.get(index).copied().unwrap_or(0)));
+    let ret = |send: usize| was.returns[send].latency != now.returns[send].latency || was.return_to_master[send] != now.return_to_master[send] || rack_moves(&was.returns[send], &now.returns[send], &kept.returns[send], &project.sends[send].rack, 0);
+    was.output != now.output || rack_moves(&was.master, &now.master, &kept.master, &project.master.rack, 0) || (0..SEND_COUNT).any(ret) || (0..now.tracks.len().min(kept.rows.len())).any(track)
 }
 
 impl Link {
-    pub(super) fn sync_rack(&self, host: Host, mirror: &mut Vec<Row>, rack: &[Row], twinned: bool) -> (bool, Vec<Option<usize>>) {
+    pub(super) fn sync_rack(&self, host: Host, mirror: &mut Vec<Row>, rack: &[Row], twinned: bool) -> (bool, Vec<Option<usize>>, u64) {
         let ran = sounding(mirror);
         let partners = partners(mirror, rack);
         let mut kept: Vec<Option<usize>> = (0..mirror.len()).map(Some).collect();
+        let mut carried = vec![false; mirror.len()];
         let mut reshaped = false;
         for at in (0..partners.len()).rev().filter(|&at| partners[at].is_none()) {
             self.send(Message::RemoveRow { host, index: at });
             mirror.remove(at);
             kept.remove(at);
+            carried.remove(at);
             reshaped = true;
         }
         let mut seats: Vec<usize> = partners.into_iter().flatten().collect();
@@ -155,11 +158,13 @@ impl Link {
             settled.insert(to, true);
             if from != to {
                 let row = mirror[from];
-                self.send(Message::MoveRow { host, from, to, insert: (row.is_effect() && row.parallel().is_none()).then(|| self.insert(row, twinned)) });
+                self.send(Message::MoveRow { host, from, to, insert: (row.is_core() || (row.is_effect() && row.parallel().is_none())).then(|| self.insert(row, twinned)) });
                 let row = mirror.remove(from);
                 mirror.insert(to, row);
                 let held = kept.remove(from);
                 kept.insert(to, held);
+                carried.remove(from);
+                carried.insert(to, row.is_core());
                 reshaped = true;
             }
         }
@@ -168,6 +173,7 @@ impl Link {
                 self.send(Message::InsertRow { host, index: at, insert: self.insert(*row, twinned), joins: at > 0 && continues(row, &rack[at - 1]) });
                 mirror.insert(at, *row);
                 kept.insert(at, None);
+                carried.insert(at, false);
                 seats.insert(at, at);
                 reshaped = true;
             }
@@ -183,7 +189,8 @@ impl Link {
                 self.send(Message::Row { host, index, row: *theirs });
             }
         }
-        (reshaped, kept)
+        let carried = carried.iter().enumerate().filter(|(_, moved)| **moved).fold(0, |mask, (at, _)| mask | (1 << at));
+        (reshaped, kept, carried)
     }
 
     fn renew(&self, host: Host, index: usize, row: Row, twinned: bool) {
@@ -339,7 +346,7 @@ impl Audio {
         let expanded = written.expanded(|track| self.tracks.get(track).map_or(&[], |mirror| &mirror.lingering));
         let project = &*expanded;
         let mut reshaped = false;
-        let mut kept = Kept { tracks: self.tracks.iter().map(|mirror| mirror.was).collect(), rows: Vec::with_capacity(self.tracks.len()), returns: Default::default(), master: Vec::new() };
+        let mut kept = Kept { tracks: self.tracks.iter().map(|mirror| mirror.was).collect(), rows: Vec::with_capacity(self.tracks.len()), carried: Vec::with_capacity(self.tracks.len()), returns: Default::default(), master: Vec::new() };
         if self.bpm != project.bpm {
             self.bpm = project.bpm;
             self.link.send(Message::Tempo { bpm: project.bpm });
@@ -375,10 +382,11 @@ impl Audio {
                 mirror.sends = track.sends;
                 self.link.send(Message::Sends { track: index, amounts: track.sends });
             }
-            let (changed, rows) = self.link.sync_rack(Host::Track(index), &mut mirror.rack, &track.rack, mirror.twinned);
+            let (changed, rows, carried) = self.link.sync_rack(Host::Track(index), &mut mirror.rack, &track.rack, mirror.twinned);
             reshaped |= changed;
             mirror.strips = followed(&mirror.strips, &rows);
             kept.rows.push(rows);
+            kept.carried.push(carried);
             if mirror.twinned != wanted(index) {
                 twins_changed = true;
                 mirror.twinned = wanted(index);
@@ -405,7 +413,7 @@ impl Audio {
             self.link.send(Message::Master { gain: project.master.gain });
         }
         self.master.places = places(&written.master.rack);
-        let (mut restacked, rows) = self.link.sync_rack(Host::Master, &mut self.master.rack, &project.master.rack, false);
+        let (mut restacked, rows, _) = self.link.sync_rack(Host::Master, &mut self.master.rack, &project.master.rack, false);
         kept.master = rows;
         self.master.strips = followed(&self.master.strips, &kept.master);
         for (index, (send, mirror)) in project.sends.iter().zip(self.sends.iter_mut()).enumerate() {
@@ -414,7 +422,7 @@ impl Audio {
                 self.link.send(Message::Return { send: index, gain: send.gain });
             }
             mirror.places = places(&written.sends[index].rack);
-            let (changed, rows) = self.link.sync_rack(Host::Send(index), &mut mirror.rack, &send.rack, false);
+            let (changed, rows, _) = self.link.sync_rack(Host::Send(index), &mut mirror.rack, &send.rack, false);
             restacked |= changed;
             kept.returns[index] = rows;
             mirror.strips = followed(&mirror.strips, &kept.returns[index]);

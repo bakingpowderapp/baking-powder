@@ -1,4 +1,4 @@
-use super::{Insert, Line, RowLag};
+use super::{Insert, Line, RowLag, moved_index};
 use sdk::dsp::{Fade, Shift, blend};
 
 pub(super) const FADE_SECONDS: f64 = 0.02;
@@ -8,69 +8,266 @@ pub(crate) const LEAVERS: usize = 8;
 pub(crate) struct Leaver {
     pub(crate) before: usize,
     pub(crate) lag: RowLag,
-    pub(crate) insert: Insert,
+    pub(crate) going: Going,
     pub(crate) landing: Option<usize>,
 }
 
+pub(crate) enum Going {
+    Unit(Insert),
+    Sound { core: usize, swell: Swell },
+}
+
 impl Leaver {
+    pub(crate) fn unit(before: usize, lag: RowLag, insert: Insert, landing: Option<usize>) -> Leaver {
+        Leaver { before, lag, going: Going::Unit(insert), landing }
+    }
+
+    pub(crate) fn sound(before: usize, core: usize, swell: Swell) -> Leaver {
+        Leaver { before, lag: RowLag::default(), going: Going::Sound { core, swell }, landing: None }
+    }
+
     pub(crate) fn gone(&self) -> bool {
-        match &self.insert {
-            Insert::Effect { engage, .. } => !engage.sounding(),
-            _ => true,
+        match &self.going {
+            Going::Unit(Insert::Effect { engage, .. }) => !engage.sounding(),
+            Going::Unit(_) => true,
+            Going::Sound { swell, .. } => swell.gone(),
+        }
+    }
+
+    pub(crate) fn sounds(&self, carried: usize) -> Option<&Swell> {
+        match &self.going {
+            Going::Sound { core, swell } if *core == carried => Some(swell),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn sounds_mut(&mut self, carried: usize) -> Option<&mut Swell> {
+        match &mut self.going {
+            Going::Sound { core, swell } if *core == carried => Some(swell),
+            _ => None,
         }
     }
 }
 
-pub(crate) type Leavers = [Option<Leaver>; LEAVERS];
+pub(crate) struct Carried {
+    pub(crate) insert: Insert,
+    pub(crate) landing: Option<usize>,
+    pub(crate) home: usize,
+    pub(crate) heard: Option<Fade>,
+    pub(crate) rolled: u64,
+}
+
+impl Carried {
+    pub(crate) fn new(insert: Insert, landing: Option<usize>, home: usize) -> Carried {
+        let heard = match &insert {
+            Insert::Core { heard, .. } => *heard,
+            _ => None,
+        };
+        Carried { insert, landing, home, heard, rolled: 0 }
+    }
+
+    pub(crate) fn fed(&self) -> usize {
+        self.landing.unwrap_or(self.home)
+    }
+}
+
+pub(crate) struct Leavers {
+    pub(crate) chain: [Option<Leaver>; LEAVERS],
+    pub(crate) cores: [Option<Carried>; LEAVERS],
+}
+
+impl Leavers {
+    pub(crate) fn occupied(&self) -> bool {
+        self.chain.iter().any(Option::is_some) || self.cores.iter().any(Option::is_some)
+    }
+
+    pub(crate) fn room(&self) -> usize {
+        self.chain.iter().filter(|held| held.is_none()).count()
+    }
+
+    pub(crate) fn free_core(&self) -> Option<usize> {
+        self.cores.iter().position(Option::is_none)
+    }
+
+    pub(crate) fn carrying(&self, row: usize) -> Option<usize> {
+        self.cores.iter().position(|carried| carried.as_ref().is_some_and(|carried| carried.landing == Some(row)))
+    }
+
+    pub(crate) fn fall(&mut self, carried: usize) {
+        for swell in self.chain.iter_mut().flatten().filter_map(|leaver| leaver.sounds_mut(carried)) {
+            swell.turn(false);
+        }
+    }
+
+    pub(crate) fn land(&mut self, carried: usize, row: usize, sample_rate: f64) -> bool {
+        self.fall(carried);
+        let found = self.chain.iter().position(|held| held.as_ref().is_some_and(|leaver| leaver.before == row && leaver.sounds(carried).is_some()));
+        match found {
+            Some(found) => {
+                if let Some(swell) = self.chain[found].as_mut().and_then(|leaver| leaver.sounds_mut(carried)) {
+                    swell.turn(true);
+                }
+                for after in self.chain[found + 1..].iter_mut().flatten().filter(|after| after.before == row) {
+                    after.before += 1;
+                }
+            }
+            None => {
+                let rank = leavers_rank(self, row);
+                if leavers_join(self, rank, Leaver::sound(row, carried, Swell::rising(sample_rate))).is_some() {
+                    return false;
+                }
+            }
+        }
+        if let Some(held) = self.cores[carried].as_mut() {
+            held.landing = Some(row);
+            held.home = row;
+        }
+        true
+    }
+
+    pub(crate) fn arrived(&self, carried: usize) -> bool {
+        let Some(landing) = self.cores[carried].as_ref().and_then(|held| held.landing) else {
+            return false;
+        };
+        let mut sounds = self.chain.iter().flatten().filter_map(|leaver| leaver.sounds(carried).map(|swell| (leaver.before, swell)));
+        sounds.all(|(before, swell)| swell.gone() || (swell.full() && before == landing))
+    }
+
+    pub(crate) fn faded(&self, carried: usize) -> bool {
+        self.cores[carried].as_ref().is_some_and(|held| held.landing.is_none()) && self.chain.iter().flatten().filter_map(|leaver| leaver.sounds(carried)).all(Swell::gone)
+    }
+
+    pub(crate) fn step(&mut self, carried: usize, frames: usize) {
+        for swell in self.chain.iter_mut().flatten().filter_map(|leaver| leaver.sounds_mut(carried)) {
+            swell.step(frames);
+        }
+    }
+}
 
 pub(crate) fn no_leavers() -> Leavers {
-    std::array::from_fn(|_| None)
+    Leavers { chain: std::array::from_fn(|_| None), cores: std::array::from_fn(|_| None) }
 }
 
 pub(crate) fn leavers_rank(leavers: &Leavers, at: usize) -> usize {
-    leavers.iter().take_while(|held| held.as_ref().is_some_and(|leaver| leaver.before <= at)).count()
+    leavers.chain.iter().take_while(|held| held.as_ref().is_some_and(|leaver| leaver.before <= at)).count()
 }
 
 pub(crate) fn leavers_join(leavers: &mut Leavers, rank: usize, leaver: Leaver) -> Option<Leaver> {
-    let count = leavers.iter().take_while(|held| held.is_some()).count();
+    let chain = &mut leavers.chain;
+    let count = chain.iter().take_while(|held| held.is_some()).count();
     if count == LEAVERS || rank > count {
         return Some(leaver);
     }
-    leavers[rank..=count].rotate_right(1);
-    leavers[rank] = Some(leaver);
+    chain[rank..=count].rotate_right(1);
+    chain[rank] = Some(leaver);
     None
 }
 
 pub(crate) fn leavers_compact(leavers: &mut Leavers) {
+    let chain = &mut leavers.chain;
     let mut kept = 0;
     for at in 0..LEAVERS {
-        if leavers[at].is_some() {
-            leavers.swap(kept, at);
+        if chain[at].is_some() {
+            chain.swap(kept, at);
             kept += 1;
         }
     }
 }
 
 pub(crate) fn leavers_inserted(leavers: &mut Leavers, at: usize) {
-    for leaver in leavers.iter_mut().flatten() {
+    for leaver in leavers.chain.iter_mut().flatten() {
         leaver.before += usize::from(at < leaver.before);
         leaver.landing = leaver.landing.map(|landing| landing + usize::from(at <= landing));
     }
+    for carried in leavers.cores.iter_mut().flatten() {
+        carried.home += usize::from(at < carried.home);
+        carried.landing = carried.landing.map(|landing| landing + usize::from(at <= landing));
+    }
+    follow(leavers);
 }
 
 pub(crate) fn leavers_removed(leavers: &mut Leavers, at: usize) {
-    for leaver in leavers.iter_mut().flatten() {
+    for leaver in leavers.chain.iter_mut().flatten() {
         leaver.before -= usize::from(at < leaver.before);
         leaver.landing = leaver.landing.filter(|&landing| landing != at).map(|landing| landing - usize::from(at < landing));
+    }
+    for carried in leavers.cores.iter_mut().flatten() {
+        carried.home -= usize::from(at < carried.home);
+        if carried.landing == Some(at) {
+            carried.home = at;
+        }
+        carried.landing = carried.landing.filter(|&landing| landing != at).map(|landing| landing - usize::from(at < landing));
     }
 }
 
 pub(crate) fn leavers_moved(leavers: &mut Leavers, from: usize, to: usize) {
-    for leaver in leavers.iter_mut().flatten() {
-        let carried = leaver.landing == Some(from);
+    let moved = |landing: usize| moved_index(landing, from, to);
+    for leaver in leavers.chain.iter_mut().flatten() {
         leaver.before -= usize::from(from < leaver.before);
         leaver.before += usize::from(to < leaver.before);
-        leaver.landing = if carried { Some(to) } else { leaver.landing.map(|landing| landing - usize::from(from < landing)).map(|landing| landing + usize::from(to <= landing)) };
+        leaver.landing = leaver.landing.map(moved);
+    }
+    for carried in leavers.cores.iter_mut().flatten() {
+        carried.home -= usize::from(from < carried.home);
+        carried.home += usize::from(to < carried.home);
+        carried.landing = carried.landing.map(moved);
+    }
+    follow(leavers);
+}
+
+fn follow(leavers: &mut Leavers) {
+    for carried in 0..LEAVERS {
+        let Some(row) = leavers.cores[carried].as_ref().and_then(|held| held.landing) else {
+            continue;
+        };
+        let strayed = leavers.chain.iter().position(|held| held.as_ref().is_some_and(|leaver| leaver.before != row && leaver.sounds(carried).is_some_and(|swell| swell.on)));
+        let Some(mut leaver) = strayed.and_then(|at| leavers.chain[at].take()) else {
+            continue;
+        };
+        leavers_compact(leavers);
+        leaver.before = row;
+        let rank = leavers_rank(leavers, row);
+        leavers_join(leavers, rank, leaver);
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Swell {
+    span: usize,
+    from: usize,
+    at: usize,
+    on: bool,
+}
+
+impl Swell {
+    pub(crate) fn rising(sample_rate: f64) -> Swell {
+        Swell { span: fade_span(sample_rate), from: 0, at: 0, on: true }
+    }
+
+    pub(crate) fn falling(sample_rate: f64) -> Swell {
+        let span = fade_span(sample_rate);
+        Swell { span, from: span, at: span, on: false }
+    }
+
+    pub(crate) fn turn(&mut self, on: bool) {
+        self.on = on;
+    }
+
+    pub(crate) fn step(&mut self, frames: usize) {
+        self.from = self.at;
+        self.at = if self.on { (self.at + frames).min(self.span) } else { self.at.saturating_sub(frames) };
+    }
+
+    pub(crate) fn gain(&self, frame: usize) -> f32 {
+        share(if self.on { (self.from + frame + 1).min(self.span) } else { self.from.saturating_sub(frame + 1) }, self.span)
+    }
+
+    pub(crate) fn gone(&self) -> bool {
+        !self.on && self.at == 0
+    }
+
+    pub(crate) fn full(&self) -> bool {
+        self.on && self.at == self.span
     }
 }
 

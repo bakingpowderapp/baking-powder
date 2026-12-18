@@ -102,6 +102,9 @@ impl Renderer {
     }
 
     fn install(&mut self, mut plan: Box<Plan>) {
+        if plan.moves && self.playing {
+            self.let_go_cores();
+        }
         for (index, cell) in self.table.tracks.iter().enumerate().take(self.count) {
             let Some(mut next) = plan.tracks.get_mut(index).and_then(Option::take) else {
                 continue;
@@ -379,6 +382,7 @@ impl Renderer {
         for (track, cell) in self.table.tracks.iter().enumerate().take(self.count) {
             if !self.window_open(track) {
                 release_rows(&cell.rows);
+                release_carried(&cell.leaving);
             }
         }
     }
@@ -489,8 +493,13 @@ impl Renderer {
 
     fn take_leavers(&self, leaving: &Mutex<Leavers>) {
         if let Some(mut leavers) = grab(leaving) {
-            for leaver in leavers.iter_mut().filter_map(Option::take) {
-                self.retire(Displaced::Insert(leaver.insert));
+            for leaver in leavers.chain.iter_mut().filter_map(Option::take) {
+                if let Going::Unit(insert) = leaver.going {
+                    self.retire(Displaced::Insert(insert));
+                }
+            }
+            for carried in leavers.cores.iter_mut().filter_map(Option::take) {
+                self.retire(Displaced::Insert(carried.insert));
             }
         }
     }
@@ -689,8 +698,9 @@ impl Renderer {
         self.reshape(host, |plan| plan.inserted(index));
         self.shift_leavers(host, |leavers| leavers_inserted(leavers, index));
         self.revive(host, index);
-        if notes && !joined {
-            release_rows(rows);
+        let returned = self.return_core(host, rows, index);
+        if notes && !joined && !returned {
+            self.release(host, rows);
         }
     }
 
@@ -712,21 +722,27 @@ impl Renderer {
         if index >= len {
             return;
         }
-        let notes = grab(&rows[index]).is_some_and(|row| row.as_ref().is_some_and(|insert| takes_notes(insert) && !left(insert)));
+        let notes = grab(&rows[index]).is_some_and(|row| row.as_ref().is_some_and(|insert| matches!(insert, Insert::Midi { .. }) && !left(insert)));
         let leaves = self.leaves(host, rows, index);
+        let goes = self.goes(host, rows, index, 1);
         let lag = if leaves { self.lag_at(host, index) } else { RowLag::default() };
         let rank = self.rank(host, index);
+        let landed = self.carrying(host, index);
         let gone = grab(&rows[index]).and_then(|mut row| row.take());
         shift(index, len - 1, |at| swap_slots(&rows[at], &rows[at + 1]));
         self.reshape(host, |plan| plan.removed(index));
         self.shift_leavers(host, |leavers| leavers_removed(leavers, index));
         match gone {
-            Some(insert) if leaves => self.depart(host, rank, Leaver { before: index, lag, insert, landing: None }),
+            Some(insert) if leaves => self.depart(host, rank, Leaver::unit(index, lag, insert, None)),
+            Some(insert) if goes => self.carry_off(host, rank, index, insert),
             Some(insert) => self.retire(Displaced::Insert(insert)),
             None => {}
         }
+        if let Some(carried) = landed {
+            self.shift_leavers(host, |leavers| leavers.fall(carried));
+        }
         if notes {
-            release_rows(rows);
+            self.release(host, rows);
         }
     }
 
@@ -737,28 +753,217 @@ impl Renderer {
             }
             return;
         };
-        let notes = grab(&rows[from]).is_some_and(|row| row.as_ref().is_some_and(takes_notes));
+        let midi = grab(&rows[from]).is_some_and(|row| matches!(row.as_ref(), Some(Insert::Midi { .. })));
+        let core = grab(&rows[from]).is_some_and(|row| matches!(row.as_ref(), Some(Insert::Core { held: false, .. })));
         let leaves = fresh.is_some() && self.leaves(host, rows, from);
+        let goes = fresh.is_some() && self.goes(host, rows, from, 2);
         let lag = if leaves { self.lag_at(host, from) } else { RowLag::default() };
         let rank = self.rank(host, from);
+        let landed = self.carrying(host, from);
+        let fed = feeder(rows, from);
         shift(from, to, |at| swap_slots(&rows[at], &rows[at + 1]));
         self.reshape(host, |plan| plan.moved(from, to));
-        self.shift_leavers(host, |leavers| leavers_moved(leavers, from, to));
-        if let Some(mut fresh) = fresh {
-            match self.part(rows, to, &mut fresh, leaves && !banded(rows, to)) {
-                Some(holding) => self.depart(host, rank, Leaver { before: from + usize::from(to < from), lag, insert: fresh, landing: holding.then_some(to) }),
-                None => self.retire(Displaced::Insert(fresh)),
+        self.shift_leavers(host, |leavers| {
+            if let Some(carried) = landed {
+                leavers.fall(carried);
             }
+            leavers_moved(leavers, from, to);
+        });
+        let refed = feeder(rows, to) != fed.map(|fed| moved_index(fed, from, to));
+        match fresh {
+            Some(fresh) if goes && !banded(rows, to) => self.carry_across(host, rows, rank, (from, to), fresh, refed),
+            Some(mut fresh) => {
+                match self.part(rows, to, &mut fresh, leaves && !banded(rows, to)) {
+                    Some(holding) => self.depart(host, rank, Leaver::unit(from + usize::from(to < from), lag, fresh, holding.then_some(to))),
+                    None => self.retire(Displaced::Insert(fresh)),
+                }
+                if core && refed {
+                    release_core(&rows[to]);
+                }
+            }
+            None if core && refed => release_core(&rows[to]),
+            None => {}
+        }
+        if let Some(carried) = landed {
+            self.reland(host, rows, carried, to, refed);
         }
         self.revive(host, to);
-        if notes {
-            release_rows(rows);
+        if midi {
+            self.release(host, rows);
+        }
+    }
+
+    fn release(&self, host: Host, rows: &Rows) {
+        release_rows(rows);
+        if let Some(leaving) = self.table.leaving(host) {
+            release_carried(leaving);
         }
     }
 
     fn leaves(&self, host: Host, rows: &Rows, index: usize) -> bool {
-        let room = self.table.leaving(host).and_then(grab).is_some_and(|leavers| leavers.iter().any(Option::is_none));
+        let room = self.table.leaving(host).and_then(grab).is_some_and(|leavers| leavers.room() > 0);
         room && !banded(rows, index) && grab(&rows[index]).is_some_and(|row| row.as_ref().is_some_and(|insert| insert.leaves(self.sample_rate)))
+    }
+
+    fn goes(&self, host: Host, rows: &Rows, index: usize, places: usize) -> bool {
+        let Some(cell) = host.track().and_then(|track| self.table.tracks.get(track)) else {
+            return false;
+        };
+        let room = grab(&cell.leaving).is_some_and(|leavers| leavers.room() >= places && leavers.free_core().is_some());
+        let plain = peek(&cell.strip).is_some_and(|strip| strip.plan.as_deref().is_none_or(|plan| plan.plain(index)));
+        let sounding = grab(&rows[index]).is_some_and(|row| matches!(row.as_ref(), Some(Insert::Core { core, l, r, held: false, .. }) if core.active() || l.iter().chain(r.iter()).any(|sample| sample.abs() > QUIET)));
+        room && plain && sounding && !banded(rows, index)
+    }
+
+    fn carrying(&self, host: Host, row: usize) -> Option<usize> {
+        self.table.leaving(host).and_then(grab).and_then(|leavers| leavers.carrying(row))
+    }
+
+    fn carry_off(&self, host: Host, rank: usize, index: usize, insert: Insert) {
+        let Some(mut leavers) = self.table.leaving(host).and_then(grab) else {
+            self.retire(Displaced::Insert(insert));
+            return;
+        };
+        let Some(carried) = leavers.free_core() else {
+            drop(leavers);
+            self.retire(Displaced::Insert(insert));
+            return;
+        };
+        match leavers_join(&mut leavers, rank, Leaver::sound(index, carried, Swell::falling(self.sample_rate))) {
+            None => leavers.cores[carried] = Some(Carried::new(insert, None, index)),
+            Some(_) => {
+                drop(leavers);
+                self.retire(Displaced::Insert(insert));
+                return;
+            }
+        }
+        self.leaving.set(true);
+    }
+
+    fn carry_across(&self, host: Host, rows: &Rows, rank: usize, (from, to): (usize, usize), mut fresh: Insert, refed: bool) {
+        let left = from + usize::from(to < from);
+        let taken = rows.get(to).and_then(grab).and_then(|mut row| {
+            let moved = row.as_mut().filter(|moved| matches!(moved, Insert::Core { .. }))?;
+            if let Insert::Core { held, .. } = &mut fresh {
+                *held = true;
+            }
+            std::mem::swap(moved, &mut fresh);
+            Some(fresh)
+        });
+        let Some(mut unit) = taken else {
+            if refed {
+                release_core(&rows[to]);
+            }
+            return;
+        };
+        if refed && let Insert::Core { core, .. } = &mut unit {
+            core.release_all();
+        }
+        let Some(mut leavers) = self.table.leaving(host).and_then(grab) else {
+            self.arrive(rows, to, unit);
+            return;
+        };
+        let Some(carried) = leavers.free_core() else {
+            drop(leavers);
+            self.arrive(rows, to, unit);
+            return;
+        };
+        if leavers_join(&mut leavers, rank, Leaver::sound(left, carried, Swell::falling(self.sample_rate))).is_some() {
+            drop(leavers);
+            self.arrive(rows, to, unit);
+            return;
+        }
+        leavers.cores[carried] = Some(Carried::new(unit, Some(to), to));
+        if !leavers.land(carried, to, self.sample_rate) {
+            self.settle_core(rows, &mut leavers, carried, true);
+        }
+        self.leaving.set(true);
+    }
+
+    fn reland(&self, host: Host, rows: &Rows, carried: usize, to: usize, refed: bool) {
+        let Some(mut leavers) = self.table.leaving(host).and_then(grab) else {
+            return;
+        };
+        if refed && let Some(Carried { insert: Insert::Core { core, .. }, .. }) = leavers.cores[carried].as_mut() {
+            core.release_all();
+        }
+        if !leavers.land(carried, to, self.sample_rate) {
+            self.settle_core(rows, &mut leavers, carried, true);
+        }
+    }
+
+    fn return_core(&self, host: Host, rows: &Rows, index: usize) -> bool {
+        let (Some(leaving), Some(mut row)) = (self.table.leaving(host), rows.get(index).and_then(grab)) else {
+            return false;
+        };
+        let Some(Insert::Core { layer, held, .. }) = row.as_mut().filter(|landed| matches!(landed, Insert::Core { held: false, .. })) else {
+            return false;
+        };
+        let Some(mut leavers) = grab(leaving) else {
+            return false;
+        };
+        let same = |carried: &Carried| carried.landing.is_none() && matches!(&carried.insert, Insert::Core { layer: theirs, .. } if !layer.id.is_none() && layer.id.same(theirs.id) && layer.seed == theirs.seed);
+        let found = leavers.chain.iter().flatten().filter(|leaver| leaver.before == index).find_map(|leaver| match &leaver.going {
+            Going::Sound { core, .. } if leavers.cores[*core].as_ref().is_some_and(same) => Some(*core),
+            _ => None,
+        });
+        let Some(carried) = found else {
+            return false;
+        };
+        if !leavers.land(carried, index, self.sample_rate) {
+            return false;
+        }
+        *held = true;
+        self.leaving.set(true);
+        true
+    }
+
+    fn arrive(&self, rows: &Rows, row: usize, mut unit: Insert) {
+        if let Some(mut slot) = rows.get(row).and_then(grab)
+            && let Some(Insert::Core { layer, core, stream, l, r, pass, level, heard, held: held @ true }) = slot.as_mut()
+            && let Insert::Core { layer: was, core: running, stream: fed, l: out_l, r: out_r, pass: rendered, level: glide, heard: fade, .. } = &mut unit
+        {
+            std::mem::swap(core, running);
+            std::mem::swap(stream, fed);
+            std::mem::swap(l, out_l);
+            std::mem::swap(r, out_r);
+            std::mem::swap(level, glide);
+            std::mem::swap(heard, fade);
+            *pass = *rendered;
+            *held = false;
+            if layer.patch != was.patch {
+                core.set_params(layer.patch);
+            }
+        }
+        self.retire(Displaced::Insert(unit));
+    }
+
+    fn settle_core(&self, rows: &Rows, leavers: &mut Leavers, carried: usize, all: bool) -> bool {
+        if leavers.cores[carried].is_none() {
+            return false;
+        }
+        if !all && !leavers.arrived(carried) && !leavers.faded(carried) {
+            for held in &mut leavers.chain {
+                held.take_if(|leaver| leaver.sounds(carried).is_some_and(Swell::gone));
+            }
+            leavers_compact(leavers);
+            return true;
+        }
+        for held in &mut leavers.chain {
+            held.take_if(|leaver| leaver.sounds(carried).is_some());
+        }
+        leavers_compact(leavers);
+        let Some(Carried { mut insert, landing, heard: latest, .. }) = leavers.cores[carried].take() else {
+            return false;
+        };
+        if let Insert::Core { heard, .. } = &mut insert {
+            *heard = latest;
+        }
+        match landing {
+            Some(row) => self.arrive(rows, row, insert),
+            None => self.retire(Displaced::Insert(insert)),
+        }
+        false
     }
 
     fn lag_at(&self, host: Host, index: usize) -> RowLag {
@@ -807,13 +1012,16 @@ impl Renderer {
         }
     }
 
-    fn settle_leaver(&self, rows: &Rows, mut leaver: Leaver) {
+    fn settle_leaver(&self, rows: &Rows, leaver: Leaver) {
+        let Going::Unit(mut insert) = leaver.going else {
+            return;
+        };
         if let Some(mut row) = leaver.landing.and_then(|landing| rows.get(landing)).and_then(grab)
             && let Some(landed) = row.as_mut()
         {
-            landed.take_units(&mut leaver.insert);
+            landed.take_units(&mut insert);
         }
-        self.retire(Displaced::Insert(leaver.insert));
+        self.retire(Displaced::Insert(insert));
     }
 
     fn revive(&self, host: Host, index: usize) {
@@ -826,25 +1034,25 @@ impl Renderer {
         let Some(landed) = row.as_mut() else {
             return;
         };
-        let Some(found) = leavers.iter().position(|held| held.as_ref().is_some_and(|leaver| leaver.before == index && !leaver.gone() && leaver.insert.same_row(landed))) else {
+        let chain = &mut leavers.chain;
+        let Some(found) = chain.iter().position(|held| held.as_ref().is_some_and(|leaver| leaver.before == index && !leaver.gone() && matches!(&leaver.going, Going::Unit(insert) if insert.same_row(landed)))) else {
             return;
         };
-        let Some(mut leaver) = leavers[found].take() else {
+        let Some(Leaver { going: Going::Unit(mut insert), landing, .. }) = chain[found].take() else {
             return;
         };
-        for after in leavers[found..].iter_mut().flatten().filter(|after| after.before == index) {
+        for after in chain[found..].iter_mut().flatten().filter(|after| after.before == index) {
             after.before += 1;
         }
         leavers_compact(&mut leavers);
         drop(leavers);
-        let stale = leaver.insert.adopt(landed, self.sample_rate);
-        std::mem::swap(landed, &mut leaver.insert);
+        let stale = insert.adopt(landed, self.sample_rate);
+        std::mem::swap(landed, &mut insert);
         drop(row);
         for vision in stale.into_iter().flatten() {
             self.retire(Displaced::Vision(vision));
         }
-        leaver.landing = leaver.landing.filter(|&landing| landing != index);
-        self.settle_leaver(rows, leaver);
+        self.settle_leaver(rows, Leaver::unit(index, RowLag::default(), insert, landing.filter(|&landing| landing != index)));
     }
 
     fn let_go(&self, all: bool) {
@@ -858,15 +1066,29 @@ impl Renderer {
                 left = true;
                 continue;
             };
-            for held in leavers.iter_mut() {
-                match held.take_if(|leaver| all || leaver.gone()) {
+            for held in &mut leavers.chain {
+                match held.take_if(|leaver| matches!(leaver.going, Going::Unit(_)) && (all || leaver.gone())) {
                     Some(leaver) => self.settle_leaver(rows, leaver),
-                    None => left |= held.is_some(),
+                    None => left |= held.as_ref().is_some_and(|leaver| matches!(leaver.going, Going::Unit(_))),
                 }
+            }
+            for carried in 0..LEAVERS {
+                left |= self.settle_core(rows, &mut leavers, carried, all);
             }
             leavers_compact(&mut leavers);
         }
         self.leaving.set(left);
+    }
+
+    fn let_go_cores(&self) {
+        for cell in &self.table.tracks {
+            if let Some(mut leavers) = grab(&cell.leaving) {
+                for carried in 0..LEAVERS {
+                    self.settle_core(&cell.rows, &mut leavers, carried, true);
+                }
+                leavers_compact(&mut leavers);
+            }
+        }
     }
 }
 
@@ -904,6 +1126,24 @@ fn release_rows(rows: &Rows) {
             Some(Insert::Core { core, .. }) => core.release_all(),
             Some(Insert::Effect { .. } | Insert::Bus { .. }) => {}
             None => break,
+        }
+    }
+}
+
+fn release_core(row: &Mutex<Option<Insert>>) {
+    if let Some(mut row) = grab(row)
+        && let Some(Insert::Core { core, .. }) = row.as_mut()
+    {
+        core.release_all();
+    }
+}
+
+fn release_carried(leaving: &Mutex<Leavers>) {
+    if let Some(mut leavers) = grab(leaving) {
+        for carried in leavers.cores.iter_mut().flatten() {
+            if let Insert::Core { core, .. } = &mut carried.insert {
+                core.release_all();
+            }
         }
     }
 }

@@ -184,6 +184,96 @@ impl Mix {
     }
 }
 
+fn span_of(seconds: f64, sample_rate: f64) -> usize {
+    ((seconds * sample_rate).round() as usize).max(1)
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Fade {
+    span: usize,
+    at: usize,
+}
+
+impl Fade {
+    pub fn new(seconds: f64, sample_rate: f64) -> Fade {
+        Fade { span: span_of(seconds, sample_rate), at: 0 }
+    }
+
+    fn rest(&self, on: bool) -> usize {
+        if on { self.span } else { 0 }
+    }
+
+    pub fn settle(&mut self, on: bool) {
+        self.at = self.rest(on);
+    }
+
+    pub fn restart(&mut self) {
+        self.at = 0;
+    }
+
+    pub fn done(&self, on: bool) -> bool {
+        self.at == self.rest(on)
+    }
+
+    pub fn sounding(&self) -> bool {
+        self.at > 0
+    }
+
+    pub fn tick(&mut self, on: bool) -> f64 {
+        self.at = if on { (self.at + 1).min(self.span) } else { self.at.saturating_sub(1) };
+        self.share()
+    }
+
+    pub fn share(&self) -> f64 {
+        if self.at == 0 {
+            0.0
+        } else if self.at >= self.span {
+            1.0
+        } else {
+            0.5 - 0.5 * (PI * self.at as f64 / self.span as f64).cos()
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Slide {
+    run: f32,
+    target: f32,
+    step: f32,
+    left: usize,
+    span: usize,
+}
+
+impl Slide {
+    pub fn new(value: f32, seconds: f64, sample_rate: f64) -> Slide {
+        Slide { run: value, target: value, step: 0.0, left: 0, span: span_of(seconds, sample_rate) }
+    }
+
+    pub fn snap(&mut self, value: f32) {
+        (self.run, self.target, self.step, self.left) = (value, value, 0.0, 0);
+    }
+
+    pub fn target(&self) -> f32 {
+        self.target
+    }
+
+    pub fn aim(&mut self, target: f32) {
+        if target == self.target {
+            return;
+        }
+        (self.target, self.left) = (target, self.span);
+        self.step = (target - self.run) / self.span as f32;
+    }
+
+    pub fn tick(&mut self) -> f32 {
+        if self.left > 0 {
+            self.left -= 1;
+            self.run = if self.left == 0 { self.target } else { self.run + self.step };
+        }
+        self.run
+    }
+}
+
 pub fn one_pole_lp(x: f32, coeff: f32, prev: f32) -> f32 {
     (1.0 - coeff) * x + coeff * prev
 }

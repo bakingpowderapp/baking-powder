@@ -1,5 +1,5 @@
-use sdk::dsp;
 use sdk::dsp::svf::{self, BiquadCoeffs};
+use sdk::dsp::{self, Fade, Ring, Slide};
 use crate::band_pass::BandPass;
 use crate::compressor::{gain_reduction, slope_of};
 use crate::params::{Channel, EQ_BANDS, EqBand, Shape};
@@ -7,7 +7,9 @@ use crate::silence::Silence;
 use crate::{Clock, Unit, params};
 use std::f64::consts::{FRAC_1_SQRT_2, LN_2, PI, TAU};
 
-const RAMP_SECONDS: f64 = 0.005;
+const GLIDE_SECONDS: f64 = 0.01;
+const FADE_SECONDS: f64 = 0.02;
+const HISTORY_SECONDS: f64 = 0.04;
 const PLUS_STAGES: usize = 4;
 const LEAD_STAGES: i32 = PLUS_STAGES as i32 - 1;
 const STEEP_FLAT_Q: f64 = 0.75;
@@ -30,7 +32,7 @@ const RELEASE_PERIODS: f64 = 10.0;
 const AVERAGE_CYCLES: f64 = 4.0;
 const AVERAGE_LONGEST: f64 = 0.1;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 struct Coeffs {
     b0: f32,
     b1: f32,
@@ -52,7 +54,7 @@ impl Coeffs {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 struct Pair {
     lead: Coeffs,
     last: Coeffs,
@@ -82,34 +84,69 @@ struct Glide {
     target: Pair,
     run: Pair,
     steps: f32,
+    left: usize,
 }
 
 impl Glide {
-    const FLAT: Glide = Glide { from: Pair::FLAT, delta: Pair::ZERO, target: Pair::FLAT, run: Pair::FLAT, steps: 0.0 };
-
-    fn snap(&mut self) {
-        (self.from, self.run, self.delta, self.steps) = (self.target, self.target, Pair::ZERO, 0.0);
+    const fn snap(target: Pair) -> Glide {
+        Glide { from: target, delta: Pair::ZERO, target, run: target, steps: 0.0, left: 0 }
     }
 
-    fn hold(&mut self) {
-        (self.from, self.delta, self.steps) = (self.run, Pair::ZERO, 0.0);
-    }
-
-    fn aim(&mut self, frames: usize) {
+    fn aim(&mut self, target: Pair, frames: usize) {
+        if target == self.target {
+            return;
+        }
         let step = 1.0 / frames as f32;
-        (self.from, self.delta, self.steps) = (self.run, self.target.zip(self.run, move |t, r| (t - r) * step), 0.0);
+        (self.from, self.delta, self.target, self.steps, self.left) = (self.run, target.zip(self.run, move |t, r| (t - r) * step), target, 0.0, frames);
     }
 
     fn next(&mut self) -> Pair {
-        self.steps += 1.0;
-        let steps = self.steps;
-        self.run = self.from.zip(self.delta, move |from, delta| from + delta * steps);
+        if self.left > 0 {
+            self.left -= 1;
+            self.steps += 1.0;
+            let steps = self.steps;
+            self.run = if self.left == 0 { self.target } else { self.from.zip(self.delta, move |from, delta| from + delta * steps) };
+        }
         self.run
     }
+}
 
-    fn settle(&mut self) {
-        self.run = self.target;
+fn frames_of(seconds: f64, sample_rate: f64) -> usize {
+    ((seconds * sample_rate).round() as usize).max(1)
+}
+
+struct History {
+    l: Ring,
+    r: Ring,
+    reach: usize,
+}
+
+impl History {
+    fn new(sample_rate: f64) -> History {
+        let reach = frames_of(HISTORY_SECONDS, sample_rate);
+        History { l: Ring::new(reach), r: Ring::new(reach), reach }
     }
+
+    fn push(&mut self, l: f32, r: f32) {
+        self.l.push(l);
+        self.r.push(r);
+    }
+
+    fn clear(&mut self) {
+        self.l.clear();
+        self.r.clear();
+    }
+
+    fn replay(&self, mut heard: impl FnMut(f32, f32)) {
+        for delay in (1..=self.reach).rev() {
+            heard(self.l.tap(delay), self.r.tap(delay));
+        }
+    }
+}
+
+fn crossfade(was: (f32, f32), now: (f32, f32), share: f32) -> (f32, f32) {
+    let keep = 1.0 - share;
+    (keep * was.0 + share * now.0, keep * was.1 + share * now.1)
 }
 
 #[derive(Clone, Copy)]
@@ -353,34 +390,41 @@ pub fn headroom(eq: &params::Eq, sample_rate: f64) -> f64 {
     (top / peak).min(1.0)
 }
 
-#[derive(Clone, Copy)]
-struct Ramp {
-    run: f32,
-    target: f32,
-    delta: f32,
+struct Pad {
+    slide: Slide,
+    then: f32,
+    wait: usize,
+    hold: usize,
 }
 
-impl Ramp {
-    const UNITY: Ramp = Ramp { run: 1.0, target: 1.0, delta: 0.0 };
+impl Pad {
+    fn new(sample_rate: f64) -> Pad {
+        Pad { slide: Slide::new(1.0, GLIDE_SECONDS, sample_rate), then: 1.0, wait: 0, hold: frames_of(FADE_SECONDS, sample_rate) }
+    }
 
-    fn prepare(&mut self, target: f32, block: &Block) {
-        self.target = target;
-        if block.fresh {
-            self.run = target;
-            self.delta = 0.0;
+    fn snap(&mut self, value: f32) {
+        self.slide.snap(value);
+        (self.then, self.wait) = (value, 0);
+    }
+
+    fn aim(&mut self, value: f32) {
+        self.then = value;
+        if value <= self.slide.target() {
+            self.slide.aim(value);
+            self.wait = 0;
         } else {
-            self.delta = (target - self.run) / block.frames as f32;
+            self.wait = self.hold;
         }
     }
 
-    fn next(&mut self) -> f32 {
-        self.run += self.delta;
-        self.run
-    }
-
-    fn settle(&mut self) {
-        self.run = self.target;
-        self.delta = 0.0;
+    fn tick(&mut self) -> f32 {
+        if self.wait > 0 {
+            self.wait -= 1;
+            if self.wait == 0 {
+                self.slide.aim(self.then);
+            }
+        }
+        self.slide.tick()
     }
 }
 
@@ -421,8 +465,8 @@ fn cascade(stages: &mut [Stage], x: f32, c: Pair) -> f32 {
 struct Block {
     scale: f64,
     sample_rate: f64,
-    frames: usize,
-    ramp: f32,
+    glide: usize,
+    tickle: f32,
     fresh: bool,
     rescaled: bool,
 }
@@ -468,11 +512,44 @@ impl Law {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+struct Tuning {
+    band: EqBand,
+    scale: f64,
+}
+
+impl Tuning {
+    fn toward(&self, to: &Tuning, share: f64) -> Tuning {
+        let line = |was: f64, aim: f64| was + share * (aim - was);
+        let bend = |was: f64, aim: f64| was * (aim / was).powf(share);
+        let (from, aim) = (&self.band, &to.band);
+        let band = EqBand {
+            hz: bend(from.hz, aim.hz),
+            q: bend(from.q, aim.q),
+            gain_db: line(from.gain_db * self.scale, aim.gain_db * to.scale),
+            threshold_db: line(from.threshold_db, aim.threshold_db),
+            ratio: bend(from.ratio, aim.ratio),
+            knee_db: line(from.knee_db, aim.knee_db),
+            attack_ms: bend(from.attack_ms, aim.attack_ms),
+            release_ms: bend(from.release_ms, aim.release_ms),
+            link: line(from.link, aim.link),
+            balance: line(from.balance, aim.balance),
+            ..*aim
+        };
+        Tuning { band, scale: 1.0 }
+    }
+}
+
 struct Dynamic {
     sample_rate: f64,
     law: Law,
     narrow: Coeffs,
     wide: Coeffs,
+    tuning: Tuning,
+    from: Tuning,
+    to: Tuning,
+    left: usize,
+    span: usize,
     ears: [[Stage; 2]; 2],
     power: [[f64; 2]; 2],
     held: [f64; 2],
@@ -483,25 +560,66 @@ struct Dynamic {
 }
 
 impl Dynamic {
-    fn new(sample_rate: f64) -> Dynamic {
-        Dynamic { sample_rate, law: Law::REST, narrow: Coeffs::FLAT, wide: Coeffs::FLAT, ears: [[Stage::default(); 2]; 2], power: [[0.0; 2]; 2], held: [0.0; 2], env: [0.0; 2], run: [Coeffs::FLAT; 2], delta: [Coeffs::ZERO; 2], countdown: HOP }
+    fn new(band: EqBand, sample_rate: f64) -> Dynamic {
+        let tuning = Tuning { band, scale: 1.0 };
+        Dynamic {
+            sample_rate,
+            law: Law::REST,
+            narrow: Coeffs::FLAT,
+            wide: Coeffs::FLAT,
+            tuning,
+            from: tuning,
+            to: tuning,
+            left: 0,
+            span: 1,
+            ears: [[Stage::default(); 2]; 2],
+            power: [[0.0; 2]; 2],
+            held: [0.0; 2],
+            env: [0.0; 2],
+            run: [Coeffs::FLAT; 2],
+            delta: [Coeffs::ZERO; 2],
+            countdown: HOP,
+        }
+    }
+
+    fn tune(&mut self, tuning: Tuning) {
+        let (hz, q) = clamped(&tuning.band, self.sample_rate);
+        let narrow = svf::band_pass(hz, q, self.sample_rate);
+        let wide = svf::band_pass(hz, surround_q(q), self.sample_rate);
+        self.law = Law::of(&tuning.band, tuning.scale, noise_gain(&narrow) / noise_gain(&wide), self.sample_rate);
+        self.narrow = Coeffs::narrow(narrow);
+        self.wide = Coeffs::narrow(wide);
+        self.tuning = tuning;
     }
 
     fn retune(&mut self, band: &EqBand, scale: f64) {
-        let (hz, q) = clamped(band, self.sample_rate);
-        let narrow = svf::band_pass(hz, q, self.sample_rate);
-        let wide = svf::band_pass(hz, surround_q(q), self.sample_rate);
-        self.law = Law::of(band, scale, noise_gain(&narrow) / noise_gain(&wide), self.sample_rate);
-        self.narrow = Coeffs::narrow(narrow);
-        self.wide = Coeffs::narrow(wide);
+        let tuning = Tuning { band: *band, scale };
+        (self.from, self.to, self.left) = (tuning, tuning, 0);
+        self.tune(tuning);
     }
 
-    fn reset(&mut self, band: &EqBand) {
+    fn steer(&mut self, band: &EqBand, scale: f64, frames: usize) {
+        let to = Tuning { band: *band, scale };
+        if to != self.to {
+            (self.from, self.to, self.span, self.left) = (self.tuning, to, frames, frames);
+        }
+    }
+
+    fn glide(&mut self) {
+        if self.left == 0 {
+            return;
+        }
+        self.left = self.left.saturating_sub(HOP);
+        let tuning = if self.left == 0 { self.to } else { self.from.toward(&self.to, 1.0 - self.left as f64 / self.span as f64) };
+        self.tune(tuning);
+    }
+
+    fn reset(&mut self) {
         self.ears = [[Stage::default(); 2]; 2];
         self.power = [[0.0; 2]; 2];
         self.held = [0.0; 2];
         self.env = [0.0; 2];
-        self.run = [shaped(band, 0.0, self.sample_rate); 2];
+        self.run = [shaped(&self.tuning.band, 0.0, self.sample_rate); 2];
         self.delta = [Coeffs::ZERO; 2];
         self.countdown = HOP;
     }
@@ -530,7 +648,8 @@ impl Dynamic {
         self.env[channel].min(law.range_db) * law.weight[channel]
     }
 
-    fn aim(&mut self, band: &EqBand, channels: usize) {
+    fn aim(&mut self, channels: usize) {
+        self.glide();
         let mean = [0.5 * (self.power[0][0] + self.power[1][0]), 0.5 * (self.power[0][1] + self.power[1][1])];
         let step = 1.0 / HOP as f32;
         for channel in 0..channels {
@@ -540,15 +659,15 @@ impl Dynamic {
                 wide += self.law.link * (mean[1] - wide);
             }
             let cut = self.cut_db(channel, narrow, wide);
-            let target = shaped(band, self.law.sign * cut, self.sample_rate);
+            let target = shaped(&self.tuning.band, self.law.sign * cut, self.sample_rate);
             self.delta[channel] = target.zip(self.run[channel], |t, r| (t - r) * step);
         }
         self.countdown = HOP;
     }
 
-    fn advance(&mut self, band: &EqBand, channels: usize) {
+    fn advance(&mut self, channels: usize) {
         if self.countdown == 0 {
-            self.aim(band, channels);
+            self.aim(channels);
         }
         self.countdown -= 1;
         for (run, delta) in self.run.iter_mut().zip(&self.delta).take(channels) {
@@ -557,19 +676,47 @@ impl Dynamic {
     }
 }
 
-struct Band {
+struct Voice {
     applied: EqBand,
     glide: Glide,
-    blend: f32,
-    blend_delta: f32,
     left: [Stage; PLUS_STAGES],
     right: [Stage; PLUS_STAGES],
     dynamic: Dynamic,
 }
 
-impl Band {
-    fn new(applied: EqBand, sample_rate: f64) -> Band {
-        Band { applied, glide: Glide::FLAT, blend: 0.0, blend_delta: 0.0, left: [Stage::default(); PLUS_STAGES], right: [Stage::default(); PLUS_STAGES], dynamic: Dynamic::new(sample_rate) }
+impl Voice {
+    fn idle(applied: EqBand, sample_rate: f64) -> Voice {
+        Voice { applied, glide: Glide::snap(Pair::FLAT), left: [Stage::default(); PLUS_STAGES], right: [Stage::default(); PLUS_STAGES], dynamic: Dynamic::new(applied, sample_rate) }
+    }
+
+    fn new(applied: EqBand, block: &Block) -> Voice {
+        let mut voice = Voice::idle(applied, block.sample_rate);
+        voice.glide = Glide::snap(coefficients(&applied, block.scale, block.sample_rate));
+        if applied.moving() {
+            voice.dynamic.retune(&applied, block.scale);
+            voice.dynamic.reset();
+        }
+        voice
+    }
+
+    fn primed(applied: EqBand, block: &Block, history: &History) -> Voice {
+        let mut voice = Voice::new(applied, block);
+        history.replay(|l, r| {
+            voice.tick(l, r, block.tickle, 1.0);
+        });
+        voice
+    }
+
+    fn fits(&self, next: &EqBand) -> bool {
+        next.shape == self.applied.shape && next.channel == self.applied.channel && next.moving() == self.applied.moving()
+    }
+
+    fn retarget(&mut self, next: EqBand, block: &Block) {
+        self.glide.aim(coefficients(&next, block.scale, block.sample_rate), block.glide);
+        if next.moving() {
+            self.dynamic.steer(&next, block.scale, block.glide);
+        }
+        self.applied = next;
     }
 
     fn stages(&self) -> usize {
@@ -580,44 +727,16 @@ impl Band {
         self.left = [Stage::default(); PLUS_STAGES];
         self.right = [Stage::default(); PLUS_STAGES];
         if self.applied.moving() {
-            self.dynamic.reset(&self.applied);
+            self.dynamic.reset();
         }
     }
 
-    fn blend_target(&self) -> f32 {
-        if self.applied.on { 1.0 } else { 0.0 }
-    }
-
-    fn prepare(&mut self, next: EqBand, block: &Block) {
-        let reshaped = block.fresh || next.shape != self.applied.shape || next.channel != self.applied.channel || next.moving() != self.applied.moving();
-        if block.fresh || block.rescaled || next != self.applied {
-            self.glide.target = coefficients(&next, block.scale, block.sample_rate);
-            if next.moving() {
-                self.dynamic.retune(&next, block.scale);
-            }
-            self.applied = next;
-        }
-        if reshaped {
-            self.glide.snap();
-            self.clear();
-        } else {
-            self.glide.aim(block.frames);
-        }
-        if block.fresh {
-            self.blend = self.blend_target();
-            self.blend_delta = 0.0;
-        } else {
-            self.blend_delta = (self.blend_target() - self.blend) / block.ramp;
-        }
-    }
-
-    fn tick(&mut self, l: f32, r: f32, tickle: f32) -> (f32, f32) {
+    fn tick(&mut self, l: f32, r: f32, tickle: f32, blend: f32) -> (f32, f32) {
         let coeffs = self.glide.next();
-        self.blend = (self.blend + self.blend_delta).clamp(0.0, 1.0);
         if self.applied.moving() {
-            return self.tick_moving(l, r, tickle);
+            return self.tick_moving(l, r, tickle, blend);
         }
-        let (blend, stages) = (self.blend, self.stages());
+        let stages = self.stages();
         let dry = 1.0 - blend;
         match self.applied.channel {
             Channel::Stereo => {
@@ -638,15 +757,15 @@ impl Band {
         }
     }
 
-    fn tick_moving(&mut self, l: f32, r: f32, tickle: f32) -> (f32, f32) {
-        let (blend, stages) = (self.blend, self.stages());
+    fn tick_moving(&mut self, l: f32, r: f32, tickle: f32, blend: f32) -> (f32, f32) {
+        let stages = self.stages();
         let dry = 1.0 - blend;
         match self.applied.channel {
             Channel::Stereo => {
                 let (in_l, in_r) = (l + tickle, r + tickle);
                 self.dynamic.hear(0, in_l);
                 self.dynamic.hear(1, in_r);
-                self.dynamic.advance(&self.applied, 2);
+                self.dynamic.advance(2);
                 let out_l = cascade(&mut self.left[..stages], in_l, Pair::both(self.dynamic.run[0]));
                 let out_r = cascade(&mut self.right[..stages], in_r, Pair::both(self.dynamic.run[1]));
                 (dry * in_l + blend * out_l, dry * in_r + blend * out_r)
@@ -656,7 +775,7 @@ impl Band {
                 let side = 0.5 * (l - r);
                 let (input, keep) = if channel == Channel::Mid { (mid + tickle, side) } else { (side + tickle, mid) };
                 self.dynamic.hear(0, input);
-                self.dynamic.advance(&self.applied, 1);
+                self.dynamic.advance(1);
                 let out = cascade(&mut self.left[..stages], input, Pair::both(self.dynamic.run[0]));
                 let filtered = dry * input + blend * out;
                 let (mid, side) = if channel == Channel::Mid { (filtered, keep) } else { (keep, filtered) };
@@ -664,30 +783,91 @@ impl Band {
             }
         }
     }
+}
 
-    fn settle(&mut self) {
-        self.glide.settle();
-        self.blend = self.blend_target();
+struct Band {
+    voice: Voice,
+    leaving: Option<Voice>,
+    swap: Fade,
+    on: bool,
+    blend: Fade,
+}
+
+impl Band {
+    fn new(applied: EqBand, sample_rate: f64) -> Band {
+        let fade = Fade::new(FADE_SECONDS, sample_rate);
+        Band { voice: Voice::idle(applied, sample_rate), leaving: None, swap: fade, on: applied.on, blend: fade }
+    }
+
+    fn prepare(&mut self, next: EqBand, block: &Block, history: &History) {
+        self.on = next.on;
+        if block.fresh {
+            self.voice = Voice::new(next, block);
+            self.leaving = None;
+            self.blend.settle(next.on);
+        } else if self.voice.fits(&next) {
+            if block.rescaled || next != self.voice.applied {
+                self.voice.retarget(next, block);
+            }
+        } else if self.leaving.is_none() {
+            let entering = Voice::primed(next, block, history);
+            self.leaving = Some(std::mem::replace(&mut self.voice, entering));
+            self.swap.restart();
+        }
+    }
+
+    fn tick(&mut self, l: f32, r: f32, tickle: f32) -> (f32, f32) {
+        let blend = self.blend.tick(self.on) as f32;
+        let now = self.voice.tick(l, r, tickle, blend);
+        let Some(leaving) = self.leaving.as_mut() else {
+            return now;
+        };
+        let was = leaving.tick(l, r, tickle, blend);
+        let share = self.swap.tick(true) as f32;
+        if self.swap.done(true) {
+            self.leaving = None;
+        }
+        crossfade(was, now, share)
+    }
+
+    fn clear(&mut self) {
+        self.voice.clear();
+        self.leaving = None;
     }
 
     fn sounds(&self) -> bool {
-        self.blend > 0.0 || self.blend_delta > 0.0
+        self.on || self.blend.sounding()
     }
 }
 
-struct Listen {
-    applied: Option<EqBand>,
-    heard: bool,
+struct Hearing {
+    index: usize,
+    applied: EqBand,
     glide: Glide,
-    blend: f32,
-    blend_delta: f32,
     left: [Stage; PLUS_STAGES],
     right: [Stage; PLUS_STAGES],
 }
 
-impl Listen {
-    fn new() -> Listen {
-        Listen { applied: None, heard: false, glide: Glide::FLAT, blend: 0.0, blend_delta: 0.0, left: [Stage::default(); PLUS_STAGES], right: [Stage::default(); PLUS_STAGES] }
+impl Hearing {
+    fn new(index: usize, applied: EqBand, block: &Block) -> Hearing {
+        Hearing { index, applied, glide: Glide::snap(Pair::narrow(listen(&applied, block.sample_rate))), left: [Stage::default(); PLUS_STAGES], right: [Stage::default(); PLUS_STAGES] }
+    }
+
+    fn primed(index: usize, applied: EqBand, block: &Block, history: &History) -> Hearing {
+        let mut hearing = Hearing::new(index, applied, block);
+        history.replay(|l, r| {
+            hearing.tick(l, r, block.tickle);
+        });
+        hearing
+    }
+
+    fn fits(&self, index: usize, next: &EqBand) -> bool {
+        index == self.index && next.shape == self.applied.shape && next.channel == self.applied.channel
+    }
+
+    fn retarget(&mut self, next: EqBand, block: &Block) {
+        self.glide.aim(Pair::narrow(listen(&next, block.sample_rate)), block.glide);
+        self.applied = next;
     }
 
     fn clear(&mut self) {
@@ -695,43 +875,10 @@ impl Listen {
         self.right = [Stage::default(); PLUS_STAGES];
     }
 
-    fn blend_target(&self) -> f32 {
-        if self.heard { 1.0 } else { 0.0 }
-    }
-
-    fn prepare(&mut self, next: Option<EqBand>, block: &Block) {
-        self.heard = next.is_some();
-        if let Some(band) = next {
-            let reshaped = block.fresh || self.applied.is_none_or(|applied| applied.shape != band.shape || applied.channel != band.channel);
-            if block.fresh || self.applied != Some(band) {
-                self.glide.target = Pair::narrow(listen(&band, block.sample_rate));
-                self.applied = Some(band);
-            }
-            if reshaped {
-                self.glide.snap();
-                self.clear();
-            } else {
-                self.glide.aim(block.frames);
-            }
-        } else {
-            self.glide.hold();
-        }
-        if block.fresh {
-            self.blend = self.blend_target();
-            self.blend_delta = 0.0;
-        } else {
-            self.blend_delta = (self.blend_target() - self.blend) / block.ramp;
-        }
-    }
-
-    fn tick(&mut self, dry_l: f32, dry_r: f32, eq_l: f32, eq_r: f32, tickle: f32) -> (f32, f32) {
-        let Some(band) = self.applied.filter(|_| self.blend > 0.0 || self.blend_delta > 0.0) else {
-            return (eq_l, eq_r);
-        };
+    fn tick(&mut self, dry_l: f32, dry_r: f32, tickle: f32) -> (f32, f32) {
         let coeffs = self.glide.next();
-        self.blend = (self.blend + self.blend_delta).clamp(0.0, 1.0);
-        let (blend, stages) = (self.blend, stages(band.shape));
-        let (heard_l, heard_r) = match band.channel {
+        let stages = stages(self.applied.shape);
+        match self.applied.channel {
             Channel::Stereo => (cascade(&mut self.left[..stages], dry_l + tickle, coeffs), cascade(&mut self.right[..stages], dry_r + tickle, coeffs)),
             Channel::Mid => {
                 let mid = cascade(&mut self.left[..stages], 0.5 * (dry_l + dry_r) + tickle, coeffs);
@@ -741,24 +888,86 @@ impl Listen {
                 let side = cascade(&mut self.left[..stages], 0.5 * (dry_l - dry_r) + tickle, coeffs);
                 (side, -side)
             }
-        };
-        let keep = 1.0 - blend;
-        (keep * eq_l + blend * heard_l, keep * eq_r + blend * heard_r)
-    }
-
-    fn settle(&mut self) {
-        self.glide.settle();
-        self.blend = self.blend_target();
-    }
-
-    fn sounds(&self) -> bool {
-        self.applied.is_some() && (self.blend > 0.0 || self.blend_delta > 0.0)
+        }
     }
 }
 
-fn shape(bands: &mut [Band; EQ_BANDS], listen: &mut Listen, l: f32, r: f32, tickle: f32) -> (f32, f32) {
+struct Listen {
+    hearing: Option<Hearing>,
+    leaving: Option<Hearing>,
+    swap: Fade,
+    heard: bool,
+    blend: Fade,
+}
+
+impl Listen {
+    fn new(sample_rate: f64) -> Listen {
+        let fade = Fade::new(FADE_SECONDS, sample_rate);
+        Listen { hearing: None, leaving: None, swap: fade, heard: false, blend: fade }
+    }
+
+    fn prepare(&mut self, next: Option<(usize, EqBand)>, block: &Block, history: &History) {
+        self.heard = next.is_some();
+        if block.fresh {
+            self.hearing = next.map(|(index, band)| Hearing::new(index, band, block));
+            self.leaving = None;
+            self.blend.settle(self.heard);
+            return;
+        }
+        let Some((index, band)) = next else {
+            return;
+        };
+        match self.hearing.as_mut() {
+            None => self.hearing = Some(Hearing::primed(index, band, block, history)),
+            Some(hearing) if hearing.fits(index, &band) => {
+                if hearing.applied != band {
+                    hearing.retarget(band, block);
+                }
+            }
+            Some(_) => {
+                if self.leaving.is_none() {
+                    self.leaving = self.hearing.replace(Hearing::primed(index, band, block, history));
+                    self.swap.restart();
+                }
+            }
+        }
+    }
+
+    fn tick(&mut self, dry_l: f32, dry_r: f32, eq_l: f32, eq_r: f32, tickle: f32) -> (f32, f32) {
+        let Some(hearing) = self.hearing.as_mut() else {
+            return (eq_l, eq_r);
+        };
+        let blend = self.blend.tick(self.heard) as f32;
+        let mut heard = hearing.tick(dry_l, dry_r, tickle);
+        if let Some(leaving) = self.leaving.as_mut() {
+            heard = crossfade(leaving.tick(dry_l, dry_r, tickle), heard, self.swap.tick(true) as f32);
+            if self.swap.done(true) {
+                self.leaving = None;
+            }
+        }
+        if !self.blend.sounding() {
+            (self.hearing, self.leaving) = (None, None);
+        }
+        let keep = 1.0 - blend;
+        (keep * eq_l + blend * heard.0, keep * eq_r + blend * heard.1)
+    }
+
+    fn clear(&mut self) {
+        if let Some(hearing) = self.hearing.as_mut() {
+            hearing.clear();
+        }
+        self.leaving = None;
+    }
+
+    fn sounds(&self) -> bool {
+        self.hearing.is_some()
+    }
+}
+
+fn shape(bands: &mut [Band; EQ_BANDS], histories: &mut [History], listen: &mut Listen, l: f32, r: f32, tickle: f32) -> (f32, f32) {
     let (mut x_l, mut x_r) = (l, r);
-    for band in bands.iter_mut() {
+    for (band, history) in bands.iter_mut().zip(histories.iter_mut()) {
+        history.push(x_l, x_r);
         (x_l, x_r) = band.tick(x_l, x_r, tickle);
     }
     let (out_l, out_r) = listen.tick(l, r, x_l, x_r, tickle);
@@ -768,63 +977,77 @@ fn shape(bands: &mut [Band; EQ_BANDS], listen: &mut Listen, l: f32, r: f32, tick
     for band in bands {
         band.clear();
     }
+    for history in histories {
+        history.clear();
+    }
     listen.clear();
     (0.0, 0.0)
 }
 
 pub struct Eq {
     sample_rate: f64,
+    glide: usize,
     bands: [Band; EQ_BANDS],
+    histories: Vec<History>,
     listen: Listen,
     padded: Option<params::Eq>,
     headroom: f32,
-    pad: Ramp,
+    pad: Pad,
     pass: BandPass,
-    passing: usize,
+    passing: Fade,
     scale: f64,
-    gain: f32,
+    trim: Slide,
     mix: dsp::Mix,
     tickle: f32,
     primed: bool,
     silence: Silence,
 }
 
-impl Unit for Eq {
-    type Params = params::Eq;
-
-    fn new(sample_rate: f64, _: usize) -> Eq {
+impl Eq {
+    fn with(sample_rate: f64, histories: Vec<History>) -> Eq {
         Eq {
             sample_rate,
+            glide: frames_of(GLIDE_SECONDS, sample_rate),
             bands: params::Eq::DEFAULT.bands.map(|band| Band::new(band, sample_rate)),
-            listen: Listen::new(),
+            histories,
+            listen: Listen::new(sample_rate),
             padded: None,
             headroom: 1.0,
-            pad: Ramp::UNITY,
+            pad: Pad::new(sample_rate),
             pass: BandPass::new(sample_rate),
-            passing: 0,
+            passing: Fade::new(FADE_SECONDS, sample_rate),
             scale: 1.0,
-            gain: 1.0,
+            trim: Slide::new(1.0, GLIDE_SECONDS, sample_rate),
             mix: dsp::Mix::new(sample_rate),
             tickle: TICKLE,
             primed: false,
             silence: Silence::default(),
         }
     }
+}
+
+impl Unit for Eq {
+    type Params = params::Eq;
+
+    fn new(sample_rate: f64, _: usize) -> Eq {
+        Eq::with(sample_rate, (0..EQ_BANDS).map(|_| History::new(sample_rate)).collect())
+    }
 
     fn restart(&mut self) {
         if self.silence.lasting(self.sample_rate) {
-            *self = Eq::new(self.sample_rate, 0);
+            let mut histories = std::mem::take(&mut self.histories);
+            histories.iter_mut().for_each(History::clear);
+            *self = Eq::with(self.sample_rate, histories);
         }
     }
 
     fn process(&mut self, l: &mut [f32], r: &mut [f32], params: &params::Eq, wet: f32, _: &Clock) {
         let n = l.len().min(r.len());
-        let span = ((RAMP_SECONDS * self.sample_rate) as usize).max(1);
-        let aim = if params.pass.on { span } else { 0 };
+        let on = params.pass.on;
         if !self.primed {
-            self.passing = aim;
+            self.passing.settle(on);
         }
-        let pass = (params.pass.on || self.passing > 0).then(|| self.pass.begin(&params.pass));
+        let pass = (on || self.passing.sounding()).then(|| self.pass.begin(&params.pass));
         if pass.is_none() {
             self.pass.rest();
         }
@@ -833,48 +1056,45 @@ impl Unit for Eq {
         }
         dsp::sanitize(l, r);
         let quiet = Silence::trailing(l, r);
-        let block = Block {
-            scale: params.scale,
-            sample_rate: self.sample_rate,
-            frames: n,
-            ramp: span.min(n).max(1) as f32,
-            fresh: !self.primed,
-            rescaled: params.scale != self.scale,
-        };
-        for (band, next) in self.bands.iter_mut().zip(params.bands) {
-            band.prepare(next, &block);
+        self.tickle = -self.tickle;
+        let tickle = self.tickle;
+        let block = Block { scale: params.scale, sample_rate: self.sample_rate, glide: self.glide, tickle, fresh: !self.primed, rescaled: params.scale != self.scale };
+        for ((band, next), history) in self.bands.iter_mut().zip(params.bands).zip(&self.histories) {
+            band.prepare(next, &block, history);
         }
-        self.listen.prepare(params.solo.and_then(|index| params.bands.get(index)).filter(|band| band.on).copied(), &block);
+        let soloed = params.solo.and_then(|index| params.bands.get(index).filter(|band| band.on).map(|band| (index, *band)));
+        self.listen.prepare(soloed, &block, &self.histories[0]);
         let before = self.headroom;
         if self.padded != Some(*params) {
             self.headroom = headroom(params, self.sample_rate) as f32;
             self.padded = Some(*params);
         }
-        self.pad.prepare(if block.fresh { self.headroom } else { before.min(self.headroom) }, &block);
+        if block.fresh {
+            self.pad.snap(self.headroom);
+        } else if self.headroom != before {
+            self.pad.aim(self.headroom);
+        }
         self.scale = params.scale;
         let gain_target = dsp::db_to_gain(params.trim_db) as f32;
         if block.fresh {
-            self.gain = gain_target;
+            self.trim.snap(gain_target);
+        } else {
+            self.trim.aim(gain_target);
         }
-        let gain_delta = if (gain_target - self.gain).abs() < 1e-7 { 0.0 } else { (gain_target - self.gain) / n as f32 };
         let mix_target = wet.clamp(0.0, 1.0);
-        self.tickle = -self.tickle;
-        let tickle = self.tickle;
-        let mut gain = self.gain;
         let mut done = 0;
         if let Some(trim) = pass {
-            while done < n && self.passing != aim {
-                self.passing = if params.pass.on { self.passing + 1 } else { self.passing - 1 };
-                if self.passing == aim {
+            while done < n && !self.passing.done(on) {
+                let share = self.passing.tick(on);
+                if self.passing.done(on) {
                     break;
                 }
-                let share = self.passing as f64 / span as f64;
                 let (dry_l, dry_r) = (f64::from(l[done]), f64::from(r[done]));
-                let pad = f64::from(self.pad.next());
+                let pad = f64::from(self.pad.tick());
                 let (in_l, in_r) = (pad * dry_l, pad * dry_r);
                 let passed = self.pass.tick(in_l, in_r, &params.pass, trim);
-                let (x_l, x_r) = shape(&mut self.bands, &mut self.listen, (in_l + share * (passed.gain * passed.l - in_l)) as f32, (in_r + share * (passed.gain * passed.r - in_r)) as f32, tickle);
-                gain += gain_delta;
+                let (x_l, x_r) = shape(&mut self.bands, &mut self.histories, &mut self.listen, (in_l + share * (passed.gain * passed.l - in_l)) as f32, (in_r + share * (passed.gain * passed.r - in_r)) as f32, tickle);
+                let gain = self.trim.tick();
                 let mix = f64::from(self.mix.tick(mix_target));
                 let wet = mix * f64::from(gain);
                 l[done] = ((1.0 - mix) * dry_l + wet * f64::from(x_l)) as f32;
@@ -882,13 +1102,13 @@ impl Unit for Eq {
                 done += 1;
             }
         }
-        match pass.filter(|_| params.pass.on) {
+        match pass.filter(|_| on) {
             None => {
                 for i in done..n {
                     let (dry_l, dry_r) = (l[i], r[i]);
-                    let pad = self.pad.next();
-                    let (x_l, x_r) = shape(&mut self.bands, &mut self.listen, pad * dry_l, pad * dry_r, tickle);
-                    gain += gain_delta;
+                    let pad = self.pad.tick();
+                    let (x_l, x_r) = shape(&mut self.bands, &mut self.histories, &mut self.listen, pad * dry_l, pad * dry_r, tickle);
+                    let gain = self.trim.tick();
                     let mix = self.mix.tick(mix_target);
                     let dry = 1.0 - mix;
                     l[i] = dry_l * dry + x_l * gain * mix;
@@ -899,13 +1119,13 @@ impl Unit for Eq {
                 let shaped = self.bands.iter().any(Band::sounds) || self.listen.sounds();
                 for i in done..n {
                     let (dry_l, dry_r) = (f64::from(l[i]), f64::from(r[i]));
-                    let pad = f64::from(self.pad.next());
+                    let pad = f64::from(self.pad.tick());
                     let mut passed = self.pass.tick(pad * dry_l, pad * dry_r, &params.pass, trim);
+                    let (x_l, x_r) = shape(&mut self.bands, &mut self.histories, &mut self.listen, passed.l as f32, passed.r as f32, tickle);
                     if shaped {
-                        let (x_l, x_r) = shape(&mut self.bands, &mut self.listen, passed.l as f32, passed.r as f32, tickle);
                         (passed.l, passed.r) = (f64::from(x_l), f64::from(x_r));
                     }
-                    gain += gain_delta;
+                    let gain = self.trim.tick();
                     let mix = f64::from(self.mix.tick(mix_target));
                     let wet = mix * passed.gain * f64::from(gain);
                     l[i] = ((1.0 - mix) * dry_l + wet * passed.l) as f32;
@@ -913,12 +1133,6 @@ impl Unit for Eq {
                 }
             }
         }
-        self.gain = gain_target;
-        for band in &mut self.bands {
-            band.settle();
-        }
-        self.pad.settle();
-        self.listen.settle();
         self.primed = true;
         self.silence.passed(quiet.min(Silence::trailing(l, r)), n);
     }

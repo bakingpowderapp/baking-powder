@@ -231,13 +231,23 @@ impl App {
         self.list.text_between(x, y, label, from, from + reach + 1, Tone::Ground, Tone::Ink100, TEXT_SCALE);
     }
 
-    pub(super) fn draw_control(&mut self, rect: Rect, thickness: i32, label: &str, left: bool, hover: bool, on: bool) {
+    fn draw_washed(&mut self, rect: Rect, thickness: i32, hover: bool, on: bool) -> (Rect, Tone) {
         let inner = Rect::new(rect.x + thickness, rect.y + thickness, rect.w - 2 * thickness, rect.h - 2 * thickness);
         let (wash, ink) = wash_and_ink(on, hover);
         if let Some(tone) = wash {
             self.list.fill(inner, tone);
         }
         self.list.frame(rect, thickness, Tone::Ink100);
+        (inner, ink)
+    }
+
+    pub(super) fn draw_row(&mut self, rect: Rect, label: &str, hover: bool, on: bool) {
+        let (inner, ink) = self.draw_washed(rect, CONTROL_BORDER, hover, on);
+        self.list.text(inner.x + TEXT_PAD, label_y(inner), label, ink, TEXT_SCALE);
+    }
+
+    pub(super) fn draw_control(&mut self, rect: Rect, thickness: i32, label: &str, left: bool, hover: bool, on: bool) {
+        let (inner, ink) = self.draw_washed(rect, thickness, hover, on);
         if left {
             self.list.text(inner.x + HEADER_PAD + TEXT_PAD, label_y(inner), label, ink, TEXT_SCALE);
         } else {

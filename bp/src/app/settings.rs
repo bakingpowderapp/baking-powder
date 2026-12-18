@@ -563,7 +563,7 @@ impl App {
             }).collect();
             self.list.text(saves.label_x(), label_y(row_box(0)), "SAVES", Tone::Ink50, TEXT_SCALE);
             for (index, rect, label) in &rows {
-                self.draw_control(*rect, CONTROL_BORDER, label, false, self.hover == Hover::Version(*index), *index + 1 == self.disk.versions.len());
+                self.draw_row(*rect, label, self.hover == Hover::Version(*index), *index + 1 == self.disk.versions.len());
             }
         }
         let edits = self.edits_column();
@@ -573,7 +573,7 @@ impl App {
         };
         self.list.text(edits.label_x(), label_y(row_box(0)), "EDITS", Tone::Ink50, TEXT_SCALE);
         for (index, rect, label) in &rows {
-            self.draw_control(*rect, CONTROL_BORDER, label, false, self.hover == Hover::Edit(*index), *index + 1 == self.history.steps());
+            self.draw_row(*rect, label, self.hover == Hover::Edit(*index), *index + 1 == self.history.steps());
         }
         self.draw_settings_help();
     }

@@ -928,7 +928,7 @@ impl Rack {
                 };
                 let index = first + place;
                 let on = panel.chosen == index || panel.pressed == Some(index);
-                face::draw_word_cell(list, cell, label, on, hovered == Some(index));
+                face::draw_word_row(list, cell, label, on, hovered == Some(index));
                 lit.extend(on.then_some(cell));
             }
             for pair in lit.windows(2).filter(|pair| touching(pair[0], pair[1])) {
@@ -946,11 +946,11 @@ impl Rack {
         let dragging = self.mix.is_some_and(|mix| mix.row == row && mix.moved);
         let label = if dragging { format!("{:.0}%", entry.mix() * 100.0) } else { String::from(entry.label()) };
         if entry.is_midi() {
-            face::draw_word_cell(list, name, &label, open, !open && self.hover == Hit::Name(row));
+            face::draw_word_row(list, name, &label, open, !open && self.hover == Hit::Name(row));
         } else if open {
-            face::draw_word_cell(list, name, &label, true, false);
+            face::draw_word_row(list, name, &label, true, false);
         } else {
-            face::draw_value_cell(list, name, false, entry.mix(), &label, self.hover == Hit::Name(row) || dragging);
+            face::draw_value_row(list, name, entry.mix(), &label, self.hover == Hit::Name(row) || dragging);
         }
         if curved {
             let inner = face::interior(name);

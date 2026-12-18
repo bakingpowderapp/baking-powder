@@ -213,7 +213,7 @@ impl App {
         self.list.fill(tile, Tone::Ground);
         self.list.frame(tile, BORDER, Tone::Ink100);
         for (slot, (_, label)) in ADD_ITEMS.iter().enumerate() {
-            self.draw_control(append_button(tile, slot), CONTROL_BORDER, label, false, self.hover == Hover::Append(slot), false);
+            self.draw_row(append_button(tile, slot), label, self.hover == Hover::Append(slot), false);
         }
     }
 

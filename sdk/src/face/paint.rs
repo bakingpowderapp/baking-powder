@@ -229,7 +229,8 @@ pub fn draw_options(list: &mut DrawList, popup: Popup, options: &[&str], current
         if let Some(icon) = icon {
             icon(list, index, row.x + OPTION_PAD, row.y + (row.h - ICON_H) / 2, ink);
         }
-        list.text_centered(Rect::new(row.x + lead, row.y, row.w - lead, row.h), option, ink, popup.scale);
+        let room = listed(Rect::new(row.x + lead, row.y, row.w - lead, row.h));
+        list.text(room.x, room.y + (room.h - font::GLYPH_H * popup.scale) / 2, option, ink, popup.scale);
     }
     list.frame(popup.rect, FRAME, Tone::Ink100);
 }
@@ -376,9 +377,41 @@ pub fn draw_value_cell(list: &mut DrawList, rect: Rect, centre: bool, travel: f6
     scaled_value_cell(list, rect, centre, travel, label, hovered, LABEL_SCALE);
 }
 
+pub fn draw_value_row(list: &mut DrawList, rect: Rect, travel: f64, label: &str, hovered: bool) {
+    value_cell(list, rect, false, travel, label, hovered, LABEL_SCALE, Align::Left);
+}
+
 pub(super) fn scaled_value_cell(list: &mut DrawList, rect: Rect, centre: bool, travel: f64, label: &str, hovered: bool, scale: i32) {
+    value_cell(list, rect, centre, travel, label, hovered, scale, Align::Centre);
+}
+
+#[derive(Clone, Copy)]
+enum Align {
+    Centre,
+    Left,
+}
+
+fn placed(inner: Rect, label: &str, scale: i32, align: Align) -> (String, i32) {
+    match align {
+        Align::Centre => {
+            let label = fit_scaled(label, inner.w, scale);
+            let x = inner.x + (inner.w - font::width(&label, scale)) / 2;
+            (label, x)
+        }
+        Align::Left => {
+            let room = listed(inner);
+            (fit_scaled(label, room.w, scale), room.x)
+        }
+    }
+}
+
+fn listed(inner: Rect) -> Rect {
+    Rect::new(inner.x + OPTION_PAD, inner.y, inner.w - 2 * OPTION_PAD, inner.h)
+}
+
+fn value_cell(list: &mut DrawList, rect: Rect, centre: bool, travel: f64, label: &str, hovered: bool, scale: i32, align: Align) {
     let inner = interior(rect);
-    let label = &fit_scaled(label, inner.w, scale);
+    let (label, x) = placed(inner, label, scale, align);
     list.frame(rect, FRAME, Tone::Ink100);
     if hovered {
         list.fill(inner, Tone::Ink375);
@@ -387,15 +420,14 @@ pub(super) fn scaled_value_cell(list: &mut DrawList, rect: Rect, centre: bool, t
         list.fill(Rect::new(inner.x, inner.y + inner.h / 2, inner.w, 1), Tone::Ink25);
     }
     let fill = fill_rows(centre, travel, inner.h);
-    let x = inner.x + (inner.w - font::width(label, scale)) / 2;
     let y = inner.y + (inner.h - font::GLYPH_H * scale) / 2;
     match fill {
         Some((lo, hi, cap)) => {
             list.fill(Rect::new(inner.x, inner.y + lo, inner.w, hi - lo + 1), Tone::Ink75);
             list.fill(Rect::new(inner.x, inner.y + cap, inner.w, 1), Tone::Ink100);
-            list.text_band(x, y, label, inner.y + lo, inner.y + hi + 1, Tone::Ground, Tone::Ink100, scale);
+            list.text_band(x, y, &label, inner.y + lo, inner.y + hi + 1, Tone::Ground, Tone::Ink100, scale);
         }
-        None => list.text(x, y, label, Tone::Ink100, scale),
+        None => list.text(x, y, &label, Tone::Ink100, scale),
     }
 }
 
@@ -562,6 +594,12 @@ pub(super) fn draw_title(list: &mut DrawList, rect: Rect, label: &str, scale: i3
 
 pub fn draw_word_cell(list: &mut DrawList, rect: Rect, label: &str, on: bool, hovered: bool) {
     scaled_word_cell(list, rect, None, label, on, hovered, LABEL_SCALE);
+}
+
+pub fn draw_word_row(list: &mut DrawList, rect: Rect, label: &str, on: bool, hovered: bool) {
+    let (inner, ink) = lit(list, rect, on, hovered);
+    let (label, x) = placed(inner, label, LABEL_SCALE, Align::Left);
+    list.text(x, inner.y + (inner.h - font::GLYPH_H * LABEL_SCALE) / 2, &label, ink, LABEL_SCALE);
 }
 
 pub(super) fn scaled_word_cell(list: &mut DrawList, rect: Rect, heading: Option<&str>, label: &str, on: bool, hovered: bool, scale: i32) {

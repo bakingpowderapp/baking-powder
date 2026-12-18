@@ -938,8 +938,8 @@ impl Face {
 
     fn draw_cell<P>(&self, list: &mut DrawList, rows: i32, cells: &[Cell<P>], index: usize, patch: &P) {
         let cell = &cells[index];
-        if cell.rate.is_some() {
-            return self.draw_square(list, rows, cells, index, patch);
+        if cell.half.is_some() {
+            return self.draw_pair(list, rows, cells, index, patch);
         }
         let rect = cell_rect(cell, rows);
         let zone = match self.hover {
@@ -1001,31 +1001,36 @@ impl Face {
         }
     }
 
-    fn draw_square<P>(&self, list: &mut DrawList, rows: i32, cells: &[Cell<P>], index: usize, patch: &P) {
-        let cell = &cells[index];
-        if part(cell) != Some(Part::Hertz) {
+    fn draw_pair<P>(&self, list: &mut DrawList, rows: i32, cells: &[Cell<P>], index: usize, patch: &P) {
+        let main = &cells[index];
+        if half(main) != Some(Half::Upper) {
             return;
         }
-        let rect = cell_rect(cell, rows);
-        let within = |at: usize| cells.get(at).is_some_and(|other| other.rate.is_some() && self.shows(other) && square_of(other) == square_of(cell));
+        let rect = cell_rect(main, rows);
+        let within = |at: usize| cells.get(at).is_some_and(|other| other.half.is_some() && self.shows(other) && square_of(other) == square_of(main));
         let over = match self.hover {
-            Hit::Cell(at) | Hit::End(at, _) if within(at) => part(&cells[at]),
+            Hit::Cell(at) | Hit::End(at, _) if within(at) => self.live(cells, patch, at),
             _ => None,
         };
-        let hovered = over.is_some() && !(cell.refuses)(patch);
-        let picked = self.picked.is_some_and(within);
+        let hovered = over.is_some_and(|at| !(cells[at].refuses)(patch));
         let open = self.panel.is_some_and(|panel| within(panel.cell));
-        if (cell.inert)(patch) {
-            list.frame(rect, FRAME, Tone::Ink100);
-            if hovered {
-                list.fill(interior(rect), Tone::Ink25);
-            }
-        } else if let Some(rate) = cell.rate {
-            let hertz = spell(cell.format, speed(cell, patch, self.bpm));
-            let square = Square { hertz: &hertz, division: rate.division(patch).name(), synced: rate.synced(patch), hovered, steps: hovered && !open && over == Some(Part::Division) };
-            draw_rate_cell(list, rect, square, label_scale(rect));
-        }
-        if picked {
+        let lower = (0..cells.len()).find(|&at| within(at) && half(&cells[at]) == Some(Half::Lower)).map(|at| self.live(cells, patch, at).unwrap_or(at));
+        let side = |at: usize| {
+            let cell = &cells[at];
+            let text = match cell.half {
+                Some((_, Shows::Name)) => String::from(cell.called(patch)),
+                _ => self.spelled(cell, patch),
+            };
+            let ink = if idle(cell, patch) { Tone::Ink50 } else { Tone::Ink100 };
+            let steps = hovered && !open && over == Some(at) && cell.kind == Pick && cell.span >= 2;
+            (!(cell.inert)(patch)).then_some(Side { text, ink, menu: cell.kind == Pick || cell.menu.is_some(), steps })
+        };
+        let level = match main.half {
+            Some((_, Shows::Name)) if matches!(main.kind, Rise | Centre) && !(main.inert)(patch) => fill_rows(main.kind == Centre, main.scale_of(patch).travel((main.param.get)(patch)), interior(rect).h),
+            _ => None,
+        };
+        draw_pair_cell(list, rect, Pair { upper: side(index), lower: lower.and_then(&side), level, hovered }, label_scale(rect));
+        if self.picked.is_some_and(within) {
             list.frame(interior(rect), FRAME, Tone::Ink100);
         }
     }

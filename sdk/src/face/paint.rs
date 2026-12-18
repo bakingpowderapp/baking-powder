@@ -10,6 +10,7 @@ const BRACKET_INSET: i32 = 2;
 const TITLE_INSET: i32 = 3;
 const TITLE_RISE: i32 = 4;
 const LABEL_GLYPHS: i32 = 8;
+const NO_BAND: (i32, i32) = (0, 0);
 
 pub fn draw_dot(list: &mut DrawList, x: i32, y: i32) {
     list.fill(Rect::new(x - 1, y - 1, DOT + 2, DOT + 2), Tone::Ground);
@@ -23,16 +24,15 @@ pub fn cell_rect<P>(cell: &Cell<P>, rows: i32) -> Rect {
 pub fn area<P>(cell: &Cell<P>, rows: i32) -> Rect {
     let rect = cell_rect(cell, rows);
     let upper = FRAME + interior(rect).h / 2;
-    match part(cell) {
+    match half(cell) {
         None => rect,
-        Some(Part::Hertz) => Rect::new(rect.x, rect.y, rect.w, upper),
-        Some(Part::Division) => Rect::new(rect.x, rect.y + upper, rect.w, rect.h - upper),
-        Some(Part::Sync) => Rect::new(rect.x, rect.y, 0, 0),
+        Some(Half::Upper) => Rect::new(rect.x, rect.y, rect.w, upper),
+        Some(Half::Lower) => Rect::new(rect.x, rect.y + upper, rect.w, rect.h - upper),
     }
 }
 
-pub(super) fn slot_of<P>(cell: &Cell<P>) -> (i32, i32, i32, i32, Option<Part>) {
-    (cell.row, cell.column, cell.span, cell.height, part(cell))
+pub(super) fn slot_of<P>(cell: &Cell<P>) -> (i32, i32, i32, i32, Option<Half>) {
+    (cell.row, cell.column, cell.span, cell.height, half(cell))
 }
 
 pub(super) fn label_scale(rect: Rect) -> i32 {
@@ -306,11 +306,13 @@ pub(super) fn scaled_value_cell(list: &mut DrawList, rect: Rect, centre: bool, t
     }
 }
 
-fn draw_chevron(list: &mut DrawList, x: i32, y: i32, direction: i32, ink: Tone, scale: i32) {
+fn draw_chevron(list: &mut DrawList, x: i32, y: i32, direction: i32, band: (i32, i32), ink: Tone, scale: i32) {
     for row in 0..CHEVRON_H {
         let reach = (row - CHEVRON_H / 2).abs();
         let column = if direction < 0 { reach } else { CHEVRON_W - 1 - reach };
-        list.fill(Rect::new(x + column * scale, y + row * scale, scale, scale), ink);
+        let top = y + row * scale;
+        let tone = if top >= band.0 && top < band.1 { Tone::Ground } else { ink };
+        list.fill(Rect::new(x + column * scale, top, scale, scale), tone);
     }
 }
 
@@ -326,39 +328,61 @@ pub(super) fn draw_pick_cell(list: &mut DrawList, rect: Rect, heading: Option<&s
     list.fill(Rect::new(x, inner.y, w, inner.h), Tone::Ink25);
     draw_words(list, inner, heading, label, Tone::Ink100, scale);
     let inset = CHEVRON_INSET * scale;
-    draw_chevron(list, inner.x + inset, inner.y + inset, -1, Tone::Ink100, scale);
-    draw_chevron(list, inner.x + inner.w - inset - CHEVRON_W * scale, inner.y + inset, 1, Tone::Ink100, scale);
+    draw_chevron(list, inner.x + inset, inner.y + inset, -1, NO_BAND, Tone::Ink100, scale);
+    draw_chevron(list, inner.x + inner.w - inset - CHEVRON_W * scale, inner.y + inset, 1, NO_BAND, Tone::Ink100, scale);
 }
 
-pub(super) struct Square<'a> {
-    pub hertz: &'a str,
-    pub division: &'a str,
-    pub synced: bool,
-    pub hovered: bool,
+pub(super) struct Side {
+    pub text: String,
+    pub ink: Tone,
+    pub menu: bool,
     pub steps: bool,
 }
 
-fn ink(live: bool) -> Tone {
-    if live { Tone::Ink100 } else { Tone::Ink50 }
+pub(super) struct Pair {
+    pub upper: Option<Side>,
+    pub lower: Option<Side>,
+    pub level: Option<(i32, i32, i32)>,
+    pub hovered: bool,
 }
 
-pub(super) fn draw_rate_cell(list: &mut DrawList, rect: Rect, square: Square, scale: i32) {
+pub(super) fn draw_pair_cell(list: &mut DrawList, rect: Rect, pair: Pair, scale: i32) {
     let inner = interior(rect);
     list.frame(rect, FRAME, Tone::Ink100);
-    if square.hovered {
+    if pair.hovered {
         list.fill(inner, Tone::Ink25);
     }
+    let band = match pair.level {
+        Some((lo, hi, cap)) => {
+            list.fill(Rect::new(inner.x, inner.y + lo, inner.w, hi - lo + 1), Tone::Ink75);
+            list.fill(Rect::new(inner.x, inner.y + cap, inner.w, 1), Tone::Ink100);
+            (inner.y + lo, inner.y + hi + 1)
+        }
+        None => NO_BAND,
+    };
     let half = inner.h / 2;
     let upper = Rect::new(inner.x, inner.y, inner.w, half);
     let lower = Rect::new(inner.x, inner.y + half, inner.w, inner.h - half);
-    list.text_centered(upper, &fit_scaled(square.hertz, inner.w, scale), ink(!square.synced), scale);
-    list.text_centered(lower, &fit_scaled(square.division, inner.w, scale), ink(square.synced), scale);
-    draw_arrow(list, inner, None, ink(square.synced), scale);
-    if square.steps {
+    for (room, side) in [(upper, pair.upper), (lower, pair.lower)] {
+        if let Some(side) = side {
+            draw_side(list, room, side, band, scale);
+        }
+    }
+}
+
+fn draw_side(list: &mut DrawList, room: Rect, side: Side, band: (i32, i32), scale: i32) {
+    let text = fit_scaled(&side.text, room.w, scale);
+    let x = room.x + (room.w - font::width(&text, scale)) / 2;
+    let y = room.y + (room.h - font::GLYPH_H * scale) / 2;
+    list.text_band(x, y, &text, band.0, band.1, Tone::Ground, side.ink, scale);
+    if side.menu {
+        draw_arrow(list, room, Some((band.0 - room.y, band.1 - 1 - room.y, 0)), side.ink, scale);
+    }
+    if side.steps {
         let inset = CHEVRON_INSET * scale;
-        let y = lower.y + (lower.h - CHEVRON_H * scale) / 2;
-        draw_chevron(list, inner.x + inset, y, -1, Tone::Ink100, scale);
-        draw_chevron(list, inner.x + inner.w - inset - CHEVRON_W * scale, y, 1, Tone::Ink100, scale);
+        let y = room.y + (room.h - CHEVRON_H * scale) / 2;
+        draw_chevron(list, room.x + inset, y, -1, band, Tone::Ink100, scale);
+        draw_chevron(list, room.x + room.w - inset - CHEVRON_W * scale, y, 1, band, Tone::Ink100, scale);
     }
 }
 

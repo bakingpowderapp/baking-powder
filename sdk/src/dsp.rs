@@ -110,11 +110,12 @@ pub struct Greatest {
     head: usize,
     len: usize,
     now: u64,
+    span: u64,
 }
 
 impl Clone for Greatest {
     fn clone(&self) -> Greatest {
-        Greatest { ring: self.ring.clone(), head: self.head, len: self.len, now: self.now }
+        Greatest { ring: self.ring.clone(), head: self.head, len: self.len, now: self.now, span: self.span }
     }
 
     fn clone_from(&mut self, source: &Greatest) {
@@ -127,13 +128,13 @@ impl Clone for Greatest {
             let at = (source.head + k) % room;
             self.ring[at] = source.ring[at];
         }
-        (self.head, self.len, self.now) = (source.head, source.len, source.now);
+        (self.head, self.len, self.now, self.span) = (source.head, source.len, source.now, source.span);
     }
 }
 
 impl Greatest {
     pub fn new(room: usize) -> Greatest {
-        Greatest { ring: vec![(0.0, 0); room.max(1)], head: 0, len: 0, now: 0 }
+        Greatest { ring: vec![(0.0, 0); room.max(1)], head: 0, len: 0, now: 0, span: 1 }
     }
 
     pub fn clear(&mut self) {
@@ -148,10 +149,13 @@ impl Greatest {
         }
         self.ring[(self.head + self.len) % room] = (x, self.now);
         self.len += 1;
-        while self.len > 1 && self.ring[self.head].1 + window.max(1) <= self.now {
+        let window = window.max(1);
+        self.span = self.span.max(window);
+        while self.len > 1 && self.ring[self.head].1 + self.span <= self.now {
             self.head = (self.head + 1) % room;
             self.len -= 1;
         }
+        self.span = window.max(self.now - self.ring[self.head].1 + 1);
         self.ring[self.head].0
     }
 }

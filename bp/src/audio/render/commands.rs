@@ -294,11 +294,21 @@ impl Renderer {
                 self.resettle_notes();
             }
             Message::Curves(curves, origins) => {
-                self.gliding = origins.bits(self.gliding) | regained(&self.curves, &curves, |index| origins.get(index));
+                for (index, (fresh, cell)) in curves.iter().zip(&self.table.tracks).enumerate() {
+                    let was = origins.get(index).and_then(|from| self.curves.get(from)).map_or(&[][..], Vec::as_slice);
+                    if !gain_curves(was).eq(gain_curves(fresh)) {
+                        edit_ride(cell);
+                    }
+                }
                 let old = std::mem::replace(&mut self.curves, curves);
                 self.retire(Displaced::Curves(old));
             }
             Message::Lfos(lfos, mut lagged) => {
+                for (index, (fresh, cell)) in lfos.iter().zip(&self.table.tracks).enumerate() {
+                    if regained_lfo(fresh, lagged.get(index).map_or(&[][..], Vec::as_slice), &self.lfos) {
+                        edit_ride(cell);
+                    }
+                }
                 carry(&mut lagged, &self.lagged);
                 let old = std::mem::replace(&mut self.lfos, lfos);
                 self.retire(Displaced::Lfos(old));
@@ -306,11 +316,19 @@ impl Renderer {
                 self.retire(Displaced::Lagged(old));
             }
             Message::ReturnCurves(curves) => {
-                self.return_gliding |= regained(&self.return_curves, &curves, Some);
+                let unplayed = self.unplayed();
+                for (index, (fresh, ride)) in curves.iter().zip(self.return_rides.iter_mut()).enumerate() {
+                    let was = self.return_curves.get(index).map_or(&[][..], Vec::as_slice);
+                    ride.edited |= !unplayed && !gain_curves(was).eq(gain_curves(fresh));
+                }
                 let old = std::mem::replace(&mut self.return_curves, curves);
                 self.retire(Displaced::Curves(old));
             }
             Message::ReturnLfos(lfos, mut lagged) => {
+                let unplayed = self.unplayed();
+                for (index, (fresh, ride)) in lfos.iter().zip(self.return_rides.iter_mut()).enumerate() {
+                    ride.edited |= !unplayed && regained_lfo(fresh, lagged.get(index).map_or(&[][..], Vec::as_slice), &self.return_lfos);
+                }
                 carry(&mut lagged, &self.return_lagged);
                 let old = std::mem::replace(&mut self.return_lfos, lfos);
                 self.retire(Displaced::Lfos(old));
@@ -318,6 +336,7 @@ impl Renderer {
                 self.retire(Displaced::Lagged(old));
             }
             Message::Tempo { bpm } => {
+                self.arm();
                 self.hand_over(now);
                 let ratio = frames_per_beat(self.sample_rate, bpm) / self.frames_per_beat;
                 for track in 0..self.count {
@@ -361,6 +380,7 @@ impl Renderer {
             }
             Message::Place { beat } => {
                 if !self.playing {
+                    self.arm();
                     self.position = beat;
                     self.anchor = beat;
                     self.anchor_frame = now;
@@ -450,6 +470,14 @@ impl Renderer {
         for gate in &mut self.returned {
             gate.settle();
         }
+        for ride in &mut self.return_rides {
+            ride.settle();
+        }
+        self.armed = LONG_AGO;
+    }
+
+    pub(super) fn arm(&mut self) {
+        self.armed = self.frame + (self.reach + 3 * LANE_GRID) as i64;
     }
 
     fn release_tracks(&self) {
@@ -1273,8 +1301,16 @@ fn carry(fresh: &mut Lagged, held: &Lagged) {
     }
 }
 
-fn regained(old: &Curves, new: &Curves, origin: impl Fn(usize) -> Option<usize>) -> u64 {
-    let gained = |lanes: &[Curve]| lanes.iter().any(|curve| curve.aim == Aim::Gain && curve.lfo.is_none());
-    let was_plain = |index: usize| origin(index).and_then(|from| old.get(from)).is_some_and(|old| !gained(old));
-    new.iter().enumerate().filter(|(index, new)| was_plain(*index) && gained(new)).fold(0, |mask, (index, _)| mask | 1u64.checked_shl(index as u32).unwrap_or(0))
+fn gain_curves(curves: &[Curve]) -> impl Iterator<Item = &Curve> {
+    curves.iter().filter(|curve| curve.aim == Aim::Gain)
+}
+
+fn regained_lfo(fresh: &[LaneLfo], lagged: &[Lag], held: &Lfos) -> bool {
+    fresh.iter().zip(lagged).any(|(lfo, lag)| lfo.aim == Aim::Gain && lag.from.and_then(|(index, lane)| held.get(index)?.get(lane)) != Some(lfo))
+}
+
+fn edit_ride(cell: &TrackCell) {
+    if let Some(mut strip) = hold(&cell.strip).filter(|strip| !strip.unplayed()) {
+        strip.ride.edited = true;
+    }
 }

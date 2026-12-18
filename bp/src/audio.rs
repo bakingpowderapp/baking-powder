@@ -330,10 +330,6 @@ impl Origins {
     fn get(&self, index: usize) -> Option<usize> {
         self.0.get(index).copied().flatten().map(usize::from)
     }
-
-    fn bits(&self, held: u64) -> u64 {
-        (0..TRACKS).filter(|&index| self.get(index).is_some_and(|from| held >> from & 1 != 0)).fold(0, |bits, index| bits | 1 << index)
-    }
 }
 
 impl Alone {

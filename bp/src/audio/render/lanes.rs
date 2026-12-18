@@ -138,7 +138,7 @@ impl Renderer {
 
     pub(super) fn automate(&mut self, at: f64, lane: Lane, frames: usize) {
         lane.store(&self.meters.lane);
-        let gliding = std::mem::take(&mut self.gliding);
+        let (armed, span) = (self.frame < self.armed, mix_glide(self.sample_rate));
         for index in 0..self.count {
             let Some(cell) = self.table.tracks.get(index) else {
                 break;
@@ -149,13 +149,17 @@ impl Renderer {
             let curves = self.curves.get(index).map_or(&[][..], Vec::as_slice);
             for curve in curves.iter().filter(|curve| curve.lfo.is_none()) {
                 let back = self.lag_of(cell, &curve.aim, clocking);
-                let (at, _) = self.behind(at, lane, back, clocking);
+                let (at, lane) = self.behind(at, lane, back, clocking);
                 if curve.aim != Aim::Gain {
                     self.set_lane(cell, &curve.aim, curve.at(at));
                 } else if let Some(mut strip) = hold(&cell.strip) {
-                    let (from, to) = swept(curve, at, self.segment_of(back, clocking), frames);
-                    let from = if glides(gliding, index) { strip.gain.at(0) } else { from };
-                    strip.gain.sweep(from, to, frames);
+                    let segment = self.segment_of(back, clocking);
+                    let (from, to) = swept(curve, at, segment, frames);
+                    let Strip { gain, ride, .. } = &mut *strip;
+                    if !matches!(ride.leap(Seen { frame: self.frame - back as i64, at, lane, segment }, armed, self.sample_rate), Leap::Still) {
+                        ride.lift(gain.at(0) - from, span);
+                    }
+                    ride.ride(gain, from, to, frames);
                 }
             }
         }
@@ -172,6 +176,7 @@ impl Renderer {
     }
 
     fn waves(&mut self, index: usize, row: Option<usize>, at: f64, lane: Lane, frames: usize) {
+        let (armed, span) = (self.frame < self.armed, mix_glide(self.sample_rate));
         let Some(cell) = self.table.tracks.get(index) else {
             return;
         };
@@ -191,7 +196,8 @@ impl Renderer {
             let segment = self.segment_of(back, clocking);
             let (at, lane) = self.behind(at, lane, back, clocking);
             let noted = self.noted(index, cell, lfo, notes, back, frames, segment);
-            let (sweep, seconds, cycles) = self.swept(lfo, lane, curves, at, segment, noted.as_ref().and_then(|(since, _)| *since));
+            let since = noted.as_ref().and_then(|(since, _)| *since);
+            let (sweep, seconds, cycles) = self.swept(lfo, lane, curves, at, segment, since);
             match lfo.audio_rate() {
                 Some(knob) => {
                     let restarts = noted.map_or(Restarts::NONE, |(_, restarts)| restarts);
@@ -200,8 +206,30 @@ impl Renderer {
                 None => {
                     let travel = sweep.faded(seconds).travel(cycles);
                     let alpha = lfo.lag_alpha(frames as f64 / self.sample_rate);
-                    let travel = self.lagged.get_mut(index).and_then(|lagged| lagged.get_mut(own)).map_or(travel, |lag| eased(&mut lag.held, travel, alpha));
-                    self.set_lane(cell, &lfo.aim, travel);
+                    let lag = self.lagged.get_mut(index).and_then(|lagged| lagged.get_mut(own));
+                    let held = lag.as_ref().map(|lag| lag.held);
+                    let travel = lag.map_or(travel, |lag| eased(&mut lag.held, travel, alpha));
+                    if lfo.aim != Aim::Gain {
+                        self.set_lane(cell, &lfo.aim, travel);
+                        continue;
+                    }
+                    let Some(mut strip) = hold(&cell.strip) else {
+                        continue;
+                    };
+                    let level = position_to_gain(travel as f32);
+                    let seen = Seen { frame: self.frame - back as i64, at, lane, segment };
+                    let Strip { gain, ride, .. } = &mut *strip;
+                    match ride.leap(seen, armed, self.sample_rate) {
+                        Leap::Still => {}
+                        Leap::Edited => ride.lift(gain.at(0) - level, span),
+                        Leap::Moved(was) => {
+                            let (at, lane) = was.onward(seen.frame, self.sample_rate);
+                            let (sweep, seconds, cycles) = self.swept(lfo, lane, curves, at, was.segment, since);
+                            let onward = lagged_by(held, sweep.faded(seconds).travel(cycles), alpha);
+                            ride.lift(ride.residual() + position_to_gain(onward as f32) - level, span);
+                        }
+                    }
+                    ride.hold(gain, level, frames);
                 }
             }
         }
@@ -325,58 +353,85 @@ impl Renderer {
     }
 
     pub(super) fn automate_returns(&mut self, at: f64, lane: Lane, frames: usize) {
-        let mut master = None;
         let seconds = frames as f64 / self.sample_rate;
-        let gliding = std::mem::take(&mut self.return_gliding);
+        let (armed, span, sample_rate) = (self.frame < self.armed, mix_glide(self.sample_rate), self.sample_rate);
         let mut lagged = std::mem::take(&mut self.return_lagged);
-        for index in 0..RETURNS {
+        let (mut rides, mut master) = (self.return_rides, self.master);
+        for (index, ride) in rides.iter_mut().enumerate() {
             let host = return_host(index);
             let curves = self.return_curves.get(index).map_or(&[][..], Vec::as_slice);
-            let direct = curves.iter().filter(|curve| curve.lfo.is_none()).map(|curve| {
+            for curve in curves.iter().filter(|curve| curve.lfo.is_none()) {
                 let back = self.return_lag(index, &curve.aim);
-                let (at, _) = self.behind(at, lane, back, self.clocking());
-                let (from, to) = if curve.aim == Aim::Gain { swept(curve, at, self.segment(back), frames) } else { (0.0, 0.0) };
-                (&curve.aim, curve.at(at), from, to)
-            });
-            let mut held = lagged.get_mut(index).into_iter().flatten();
-            let waved = self.return_lfos.get(index).map_or(&[][..], Vec::as_slice).iter().map(|lfo| {
-                let back = self.return_lag(index, &lfo.aim);
-                let segment = self.segment(back);
                 let (at, lane) = self.behind(at, lane, back, self.clocking());
-                let cycles = if segment.playing { lane.beats * lfo.cycles_per_beat(segment.bpm) } else { lfo.cycles_elapsed(lane.beats, lane.seconds) };
-                let travel = lfo.travel_cycles(curves, at, cycles, lane.seconds);
-                let travel = held.next().map_or(travel, |lag| eased(&mut lag.held, travel, lfo.lag_alpha(seconds)));
-                let gain = position_to_gain(travel as f32);
-                (&lfo.aim, travel, gain, gain)
-            });
-            for (aim, travel, from, to) in direct.chain(waved) {
-                if *aim != Aim::Gain {
+                if curve.aim != Aim::Gain {
                     if let Some(rows) = self.table.rows(host) {
-                        lane_row(rows, aim, travel);
+                        lane_row(rows, &curve.aim, curve.at(at));
                     }
                     continue;
                 }
-                match host {
-                    Host::Send(send) => {
-                        if let Some(mut ret) = self.table.sends.get(send).and_then(|cell| grab(&cell.strip)) {
-                            let from = if glides(gliding, index) { ret.gain.at(0) } else { from };
-                            ret.gain.sweep(from, to, frames);
+                let segment = self.segment(back);
+                let (from, to) = swept(curve, at, segment, frames);
+                let seen = Seen { frame: self.frame - back as i64, at, lane, segment };
+                self.on_fader(host, &mut master, |gain| {
+                    if !matches!(ride.leap(seen, armed, sample_rate), Leap::Still) {
+                        ride.lift(gain.at(0) - from, span);
+                    }
+                    ride.ride(gain, from, to, frames);
+                });
+            }
+            let mut held = lagged.get_mut(index).into_iter().flatten();
+            for lfo in self.return_lfos.get(index).map_or(&[][..], Vec::as_slice) {
+                let back = self.return_lag(index, &lfo.aim);
+                let segment = self.segment(back);
+                let (at, lane) = self.behind(at, lane, back, self.clocking());
+                let travel_at = |at: f64, lane: Lane, segment: Segment| {
+                    let cycles = if segment.playing { lane.beats * lfo.cycles_per_beat(segment.bpm) } else { lfo.cycles_elapsed(lane.beats, lane.seconds) };
+                    lfo.travel_cycles(curves, at, cycles, lane.seconds)
+                };
+                let alpha = lfo.lag_alpha(seconds);
+                let (lag, travel) = (held.next(), travel_at(at, lane, segment));
+                let was = lag.as_ref().map(|lag| lag.held);
+                let travel = lag.map_or(travel, |lag| eased(&mut lag.held, travel, alpha));
+                if lfo.aim != Aim::Gain {
+                    if let Some(rows) = self.table.rows(host) {
+                        lane_row(rows, &lfo.aim, travel);
+                    }
+                    continue;
+                }
+                let level = position_to_gain(travel as f32);
+                let seen = Seen { frame: self.frame - back as i64, at, lane, segment };
+                self.on_fader(host, &mut master, |gain| {
+                    match ride.leap(seen, armed, sample_rate) {
+                        Leap::Still => {}
+                        Leap::Edited => ride.lift(gain.at(0) - level, span),
+                        Leap::Moved(before) => {
+                            let (at, lane) = before.onward(seen.frame, sample_rate);
+                            let onward = lagged_by(was, travel_at(at, lane, before.segment), alpha);
+                            ride.lift(ride.residual() + position_to_gain(onward as f32) - level, span);
                         }
                     }
-                    _ => master = Some((if glides(gliding, index) { None } else { Some(from) }, to)),
-                }
+                    ride.ride(gain, level, level, frames);
+                });
             }
         }
         self.return_lagged = lagged;
-        if let Some((from, to)) = master {
-            let from = from.unwrap_or_else(|| self.master.at(0));
-            self.master.sweep(from, to, frames);
+        (self.return_rides, self.master) = (rides, master);
+    }
+
+    fn on_fader(&self, host: Host, master: &mut Fader, act: impl FnOnce(&mut Fader)) {
+        match host {
+            Host::Send(send) => {
+                if let Some(mut ret) = self.table.sends.get(send).and_then(|cell| grab(&cell.strip)) {
+                    act(&mut ret.gain);
+                }
+            }
+            _ => act(master),
         }
     }
 }
 
-fn glides(gliding: u64, index: usize) -> bool {
-    gliding & 1u64.checked_shl(index as u32).unwrap_or(0) != 0
+fn lagged_by(held: Option<Option<f64>>, travel: f64, alpha: f64) -> f64 {
+    held.map_or(travel, |mut held| eased(&mut held, travel, alpha))
 }
 
 fn eased(held: &mut Option<f64>, travel: f64, alpha: f64) -> f64 {

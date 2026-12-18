@@ -184,6 +184,7 @@ impl Renderer {
         self.position = beat;
         (self.anchor, self.anchor_frame) = (line.beat, line.frame);
         self.lanes_due = true;
+        self.arm();
         self.begin_segment();
         self.origin = self.frame;
         self.lifted = self.frame;

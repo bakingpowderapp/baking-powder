@@ -83,6 +83,90 @@ impl Fader {
     }
 }
 
+const LIFT_FLOOR: f32 = 1e-4;
+
+#[derive(Clone, Copy)]
+pub(crate) struct Seen {
+    pub(super) frame: i64,
+    pub(super) at: f64,
+    pub(super) lane: Lane,
+    pub(super) segment: Segment,
+}
+
+impl Seen {
+    pub(super) fn onward(&self, frame: i64, sample_rate: f64) -> (f64, Lane) {
+        let elapsed = (frame - self.frame) as f64;
+        let beats = elapsed / self.segment.frames_per_beat;
+        let at = if self.segment.playing { self.at + beats } else { self.at };
+        (at, Lane { beats: self.lane.beats + beats, seconds: self.lane.seconds + elapsed / sample_rate })
+    }
+
+    fn leads_to(&self, next: &Seen, sample_rate: f64) -> bool {
+        let (at, lane) = self.onward(next.frame, sample_rate);
+        [at - next.at, lane.beats - next.lane.beats, lane.seconds - next.lane.seconds].iter().all(|gap| gap.abs() <= BEAT_EPSILON)
+    }
+}
+
+pub(super) enum Leap {
+    Still,
+    Edited,
+    Moved(Seen),
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Ride {
+    by: f32,
+    left: usize,
+    over: usize,
+    seen: Option<Seen>,
+    pub(super) edited: bool,
+}
+
+impl Ride {
+    pub(super) const STILL: Ride = Ride { by: 0.0, left: 0, over: 0, seen: None, edited: false };
+
+    pub(super) fn leap(&mut self, seen: Seen, armed: bool, sample_rate: f64) -> Leap {
+        let was = self.seen.replace(seen);
+        if std::mem::take(&mut self.edited) {
+            return Leap::Edited;
+        }
+        match was {
+            Some(was) if armed && !was.leads_to(&seen, sample_rate) => Leap::Moved(was),
+            _ => Leap::Still,
+        }
+    }
+
+    pub(super) fn residual(&self) -> f32 {
+        if self.left == 0 { 0.0 } else { self.by * self.left as f32 / self.over as f32 }
+    }
+
+    pub(super) fn lift(&mut self, gap: f32, frames: usize) {
+        (self.by, self.left, self.over) = if gap.abs() > LIFT_FLOOR { (gap, frames, frames) } else { (0.0, 0, 0) };
+    }
+
+    pub(super) fn ride(&mut self, fader: &mut Fader, from: f32, to: f32, frames: usize) {
+        if self.left == 0 {
+            fader.sweep(from, to, frames);
+            return;
+        }
+        let from = from + self.residual();
+        self.left = self.left.saturating_sub(frames);
+        fader.sweep(from, to + self.residual(), frames);
+    }
+
+    pub(super) fn hold(&mut self, fader: &mut Fader, level: f32, frames: usize) {
+        if self.left == 0 {
+            fader.set(level);
+        } else {
+            self.ride(fader, level, level, frames);
+        }
+    }
+
+    pub(super) fn settle(&mut self) {
+        (self.left, self.edited) = (0, false);
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct Glide {
     sweep: Fader,
@@ -114,6 +198,7 @@ pub(crate) struct Strip {
     pub(super) pre_l: Vec<f32>,
     pub(super) pre_r: Vec<f32>,
     pub(super) gain: Fader,
+    pub(super) ride: Ride,
     pub(super) heard: Gate,
     pub(super) pours: Gate,
     pub(super) unmuted: bool,
@@ -181,7 +266,7 @@ pub(super) struct Signal<'a> {
 
 impl Strip {
     pub(super) const fn empty() -> Strip {
-        Strip { l: Vec::new(), r: Vec::new(), pre_l: Vec::new(), pre_r: Vec::new(), gain: Fader::UNITY, heard: Gate::OPEN, pours: Gate::OPEN, unmuted: true, listened: false, doubled: false, group: None, members: 0, inputs: 0, cost: 0.0, core_cost: 0.0, sends: [0.0; SEND_COUNT], core_solo: None, pass: 0, plays: Vec::new(), gone: Vec::new(), gone_at: 0, waiting: None, out: Line::empty(), pre: Line::empty(), signal_l: Vec::new(), signal_r: Vec::new(), plan: None, twin: None }
+        Strip { l: Vec::new(), r: Vec::new(), pre_l: Vec::new(), pre_r: Vec::new(), gain: Fader::UNITY, ride: Ride::STILL, heard: Gate::OPEN, pours: Gate::OPEN, unmuted: true, listened: false, doubled: false, group: None, members: 0, inputs: 0, cost: 0.0, core_cost: 0.0, sends: [0.0; SEND_COUNT], core_solo: None, pass: 0, plays: Vec::new(), gone: Vec::new(), gone_at: 0, waiting: None, out: Line::empty(), pre: Line::empty(), signal_l: Vec::new(), signal_r: Vec::new(), plan: None, twin: None }
     }
 
     pub(super) fn signal(&self) -> Signal<'_> {
@@ -201,6 +286,7 @@ impl Strip {
 
     pub(super) fn settle_mix(&mut self) {
         self.gain.settle();
+        self.ride.settle();
         self.heard.settle();
         self.pours.settle();
     }

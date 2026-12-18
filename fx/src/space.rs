@@ -4,6 +4,7 @@ use crate::space::engine::{self as space, ALIGN, Analysis, BANDS, Convolver, Des
 use sdk::dsp::{Mix, Ring, finite, sanitize};
 use sdk::spectrum::CURVE;
 use crate::params;
+use crate::silence::Silence;
 use crate::{Clock, Unit, diluted};
 
 const HISTORY: usize = ALIGN + FILTER;
@@ -58,6 +59,8 @@ pub struct Space {
     shown: [f32; CURVE],
     deepest_db: f32,
     signal_meter: f32,
+    silence: Silence,
+    stopped: bool,
 }
 
 impl Unit for Space {
@@ -118,6 +121,8 @@ impl Unit for Space {
             shown: [0.0; CURVE],
             deepest_db: 0.0,
             signal_meter: f32::NEG_INFINITY,
+            silence: Silence::default(),
+            stopped: true,
         }
     }
 
@@ -135,6 +140,10 @@ impl Unit for Space {
     }
 
     fn restart(&mut self) {
+        let emptied = self.silence.lasting(self.sample_rate) && self.silence.outlasted(HISTORY);
+        if !self.stopped && !emptied {
+            return;
+        }
         for ring in [&mut self.main_l, &mut self.main_r, &mut self.signal_ring_l, &mut self.signal_ring_r] {
             ring.clear();
         }
@@ -163,10 +172,12 @@ impl Unit for Space {
         Some(&self.shown)
     }
 
-    fn process(&mut self, l: &mut [f32], r: &mut [f32], params: &params::Space, wet: f32, _: &Clock) {
+    fn process(&mut self, l: &mut [f32], r: &mut [f32], params: &params::Space, wet: f32, clock: &Clock) {
         let n = l.len().min(r.len());
         let (l, r) = (&mut l[..n], &mut r[..n]);
         sanitize(l, r);
+        self.stopped = clock.beat.is_none();
+        let quiet = Silence::trailing(l, r);
         let (fed, read) = (self.fed, self.read);
         for i in 0..n {
             let (signal_l, signal_r) = if read + i < fed { (finite(self.signal_l[read + i]), finite(self.signal_r[read + i])) } else { (0.0, 0.0) };
@@ -183,6 +194,7 @@ impl Unit for Space {
             (l[i], r[i]) = if self.count > LATENCY { self.delayed(wet, heard) } else { (0.0, 0.0) };
         }
         self.read = (read + n).min(fed);
+        self.silence.passed(quiet.min(Silence::trailing(l, r)), n);
     }
 }
 

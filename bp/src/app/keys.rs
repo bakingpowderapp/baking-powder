@@ -34,7 +34,7 @@ pub(super) struct KeyNote {
 
 pub(super) struct Rename {
     pub(super) track: usize,
-    pub(super) text: String,
+    pub(super) text: Typed,
 }
 
 impl App {
@@ -234,7 +234,7 @@ impl App {
         if title.intersect(self.track_viewport()).h < title.h {
             self.scroll_to_selected();
         }
-        self.rename = Some(Rename { track: next, text: String::new() });
+        self.rename = Some(Rename { track: next, text: Typed::default() });
         true
     }
 

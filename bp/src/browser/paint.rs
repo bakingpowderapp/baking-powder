@@ -1,6 +1,7 @@
 use sdk::draw::{DrawList, Rect, Tone};
 use sdk::face::{self, CELL, FRAME, PITCH};
 use sdk::font;
+use sdk::typed::Typed;
 use super::tree::{Body, Line, Node};
 use super::{Bar, Browser, Cells, Ghost, Hit, ASIDE_SCALE, BIG, NAME_SCALE, PAD};
 
@@ -101,8 +102,8 @@ impl Browser {
         draw_mark(list, inner, &GLASS_MARK, GLASS_SIZE, if filtering { Tone::Ground } else { Tone::Ink100 });
         let search = self.search.as_ref();
         let text = search.map_or("", |search| search.text.as_str());
-        if search.is_some_and(|search| search.focused) {
-            draw_name(list, name, "", &self.aside(name), Some(text), false, true, hovered);
+        if let Some(search) = search.filter(|search| search.focused) {
+            draw_name(list, name, "", &self.aside(name), Some(&search.text), false, true, hovered);
         } else if text.is_empty() {
             draw_name(list, name, &self.placeholder(), "", None, true, false, hovered);
         } else {
@@ -147,7 +148,7 @@ impl Browser {
             Body::Unreadable => {}
         }
         let selected = self.selected.as_deref() == Some(line.node.path.as_str());
-        let typed = self.rename.as_ref().filter(|_| selected).map(|rename| rename.text.as_str());
+        let typed = self.rename.as_ref().filter(|_| selected).map(|rename| &rename.text);
         let faded = matches!(line.node.body, Body::Unreadable);
         draw_name(list, name, &line.node.name, line.node.aside(), typed, faded, selected, hover == Hit::Name(index));
     }
@@ -249,7 +250,7 @@ fn draw_folded(list: &mut DrawList, inner: Rect, ink: Tone) {
     }
 }
 
-fn draw_name(list: &mut DrawList, rect: Rect, name: &str, aside: &str, typed: Option<&str>, faded: bool, selected: bool, hovered: bool) {
+fn draw_name(list: &mut DrawList, rect: Rect, name: &str, aside: &str, typed: Option<&Typed>, faded: bool, selected: bool, hovered: bool) {
     let (inner, ink) = face::lit(list, rect, selected, hovered);
     let aside = &font::shortened(aside, font::glyphs_in(inner.w / 2, ASIDE_SCALE));
     let ink = if faded && !selected { Tone::Ink50 } else { ink };
@@ -261,9 +262,11 @@ fn draw_name(list: &mut DrawList, rect: Rect, name: &str, aside: &str, typed: Op
     let room = right - aside_w - if aside_w > 0 { PAD } else { 0 } - (inner.x + PAD);
     let (x, y) = (inner.x + PAD, inner.y + (inner.h - font::GLYPH_H * NAME_SCALE) / 2);
     match typed {
-        Some(text) => {
-            list.text(x, y, text, ink, NAME_SCALE);
-            list.fill(Rect::new(x + text.chars().count() as i32 * font::ADVANCE * NAME_SCALE, y, NAME_SCALE, font::GLYPH_H * NAME_SCALE), ink);
+        Some(typed) => {
+            list.text(x, y, typed, ink, NAME_SCALE);
+            if typed.caret() {
+                list.fill(Rect::new(x + typed.chars().count() as i32 * font::ADVANCE * NAME_SCALE, y, NAME_SCALE, font::GLYPH_H * NAME_SCALE), ink);
+            }
         }
         None => list.text(x, y, &font::shortened(name, font::glyphs_in(room, NAME_SCALE)), ink, NAME_SCALE),
     }

@@ -76,7 +76,7 @@ impl App {
     pub fn screenshot(&mut self, width: i32, height: i32, scale: i32) -> Vec<u8> {
         let window = (self.width, self.height);
         let theme = self.theme();
-        self.faces().into_iter().for_each(Face::show_caret);
+        self.typed_mut().for_each(Typed::show_caret);
         let mut png = Png::new(width, height, scale);
         png.paint(self.draw(width, height), theme);
         (self.width, self.height) = window;

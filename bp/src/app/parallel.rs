@@ -50,6 +50,10 @@ impl Panel {
         }
     }
 
+    pub(super) fn typed_mut(&mut self) -> impl Iterator<Item = &mut Typed> {
+        self.racks.iter_mut().filter_map(Rack::typed_mut)
+    }
+
     pub(super) fn reset(&mut self) {
         self.tv.reset();
         for rack in &mut self.racks {

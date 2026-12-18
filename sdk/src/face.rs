@@ -5,6 +5,7 @@ use crate::keyboard::Key;
 pub use crate::param::{Field, Param, UNIT, choice, ignore, linear, log, zero};
 pub use crate::param::{choose, field, flag};
 use crate::param::{Patch, release_ms};
+use crate::typed::Typed;
 
 mod cell;
 mod drawn;
@@ -53,7 +54,6 @@ const ARM: i32 = 4;
 pub const DOT: i32 = 5;
 pub const DOT_INSET: i32 = 2;
 const ENTRY_GLYPHS: usize = font::glyphs_in(W - 2 * FRAME - 2 * READOUT_PAD, VALUE_SCALE);
-const BLINK_SECONDS: f32 = 0.5;
 const TYPE_HINT: &str = "Type a value, Return sets it, Escape leaves";
 const UNREAD_HINT: &str = "Can't read that, Escape leaves";
 
@@ -334,32 +334,7 @@ fn offered_position(mask: u32, option: usize) -> Option<usize> {
 #[derive(Clone)]
 struct Entry {
     cell: usize,
-    text: String,
-    blink: f32,
-}
-
-impl Entry {
-    fn new(cell: usize, text: String) -> Entry {
-        Entry { cell, text, blink: 0.0 }
-    }
-
-    fn caret(&self) -> bool {
-        self.blink < BLINK_SECONDS
-    }
-
-    fn tick(&mut self, seconds: f32) -> bool {
-        let shown = self.caret();
-        self.blink = (self.blink + seconds) % (2.0 * BLINK_SECONDS);
-        self.caret() != shown
-    }
-
-    fn edit(&mut self, change: impl FnOnce(&mut String) -> bool) -> bool {
-        let changed = change(&mut self.text);
-        if changed {
-            self.blink = 0.0;
-        }
-        changed
-    }
+    text: Typed,
 }
 
 pub struct Kept {
@@ -616,14 +591,8 @@ impl Face {
         self.entry.take().is_some()
     }
 
-    pub fn tick(&mut self, seconds: f32) -> bool {
-        self.entry.as_mut().is_some_and(|entry| entry.tick(seconds))
-    }
-
-    pub fn show_caret(&mut self) {
-        if let Some(entry) = &mut self.entry {
-            entry.blink = 0.0;
-        }
+    pub fn typed_mut(&mut self) -> Option<&mut Typed> {
+        self.entry.as_mut().map(|entry| &mut entry.text)
     }
 
     pub fn begin<P>(&mut self, cells: &[Cell<P>], patch: &P, first: Option<char>) -> bool {
@@ -637,7 +606,7 @@ impl Face {
             return false;
         }
         self.nudged = None;
-        self.entry = Some(Entry::new(index, first.into_iter().collect()));
+        self.entry = Some(Entry { cell: index, text: Typed::new(first.into_iter().collect()) });
         true
     }
 
@@ -666,11 +635,11 @@ impl Face {
                 self.entry = None;
                 true
             }
-            Key::Delete => entry.edit(|text| text.pop().is_some()),
-            Key::Char(c) if !command && cells.get(entry.cell).is_some_and(|cell| entry.text.chars().count() < room(cell)) => entry.edit(|text| {
-                text.push(c);
+            Key::Delete => entry.text.pop().is_some(),
+            Key::Char(c) if !command && cells.get(entry.cell).is_some_and(|cell| entry.text.chars().count() < room(cell)) => {
+                entry.text.push(c);
                 true
-            }),
+            }
             Key::Char(_) | Key::Space | Key::Tab | Key::Left | Key::Right | Key::Up | Key::Down => false,
         }
     }
@@ -714,7 +683,7 @@ impl Face {
             (false, Some(preview)) => format!("Return sets {preview}, Escape leaves"),
             (false, None) => String::from(UNREAD_HINT),
         };
-        show_entry(list, rows, cell.param.band, cell.param.name, &entry.text, entry.caret(), ghost(cell), &hint);
+        show_entry(list, rows, cell.param.band, cell.param.name, &entry.text, ghost(cell), &hint);
     }
 
     pub fn nudged_cell(&self) -> Option<usize> {
@@ -932,7 +901,7 @@ impl Face {
                     self.panel = Some(Panel { cell: drag.cell, pressed: None, menu: Some(offered_mask(&menu, patch)) });
                     self.hover = self.hit(x, y, rows, cells);
                 } else if self.keyed {
-                    self.entry = Some(Entry::new(drag.cell, String::new()));
+                    self.entry = Some(Entry { cell: drag.cell, text: Typed::default() });
                 } else {
                     self.picked = None;
                     self.tray = None;

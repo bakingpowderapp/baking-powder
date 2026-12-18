@@ -11,3 +11,4 @@ pub mod notes;
 pub mod param;
 pub mod schema;
 pub mod spectrum;
+pub mod typed;

@@ -138,11 +138,11 @@ pub fn show_pictured(list: &mut DrawList, rows: i32, band: &str, param: &str, pi
     picture(list, pictured_rect(rows));
 }
 
-pub fn show_entry(list: &mut DrawList, rows: i32, band: &str, param: &str, text: &str, caret: bool, unit: &str, hint: &str) {
+pub fn show_entry(list: &mut DrawList, rows: i32, band: &str, param: &str, typed: &Typed, unit: &str, hint: &str) {
     let lines = readout_lines(list, rows, band, param);
-    list.text(lines.x, lines.value_y, text, Tone::Ink100, VALUE_SCALE);
-    let end = lines.x + text.chars().count() as i32 * font::ADVANCE * VALUE_SCALE;
-    if caret {
+    list.text(lines.x, lines.value_y, typed, Tone::Ink100, VALUE_SCALE);
+    let end = lines.x + typed.chars().count() as i32 * font::ADVANCE * VALUE_SCALE;
+    if typed.caret() {
         list.fill(Rect::new(end, lines.value_y, VALUE_SCALE, font::GLYPH_H * VALUE_SCALE), Tone::Ink100);
     }
     list.text(end + VALUE_SCALE, lines.value_y, unit, Tone::Ink50, VALUE_SCALE);
@@ -233,17 +233,19 @@ pub const fn entry_glyphs(w: i32) -> usize {
     font::glyphs_in(w - 2 * FRAME - 2 * OPTION_PAD - LABEL_SCALE, LABEL_SCALE)
 }
 
-pub fn draw_entry_cell(list: &mut DrawList, rect: Rect, text: &str, hint: &str) {
+pub fn draw_entry_cell(list: &mut DrawList, rect: Rect, typed: &Typed, hint: &str) {
     let inner = interior(rect);
     list.fill(rect, Tone::Ground);
     list.frame(rect, FRAME, Tone::Ink100);
     let x = inner.x + OPTION_PAD;
     let y = inner.y + (inner.h - font::GLYPH_H * LABEL_SCALE) / 2;
-    list.text(x, y, text, Tone::Ink100, LABEL_SCALE);
-    let caret = x + text.chars().count() as i32 * font::ADVANCE * LABEL_SCALE;
-    list.fill(Rect::new(caret, y, LABEL_SCALE, font::GLYPH_H * LABEL_SCALE), Tone::Ink100);
-    if text.is_empty() {
-        list.text(caret + 2 * LABEL_SCALE, y, hint, Tone::Ink50, LABEL_SCALE);
+    list.text(x, y, typed, Tone::Ink100, LABEL_SCALE);
+    let end = x + typed.chars().count() as i32 * font::ADVANCE * LABEL_SCALE;
+    if typed.caret() {
+        list.fill(Rect::new(end, y, LABEL_SCALE, font::GLYPH_H * LABEL_SCALE), Tone::Ink100);
+    }
+    if typed.is_empty() {
+        list.text(end + 2 * LABEL_SCALE, y, hint, Tone::Ink50, LABEL_SCALE);
     }
 }
 

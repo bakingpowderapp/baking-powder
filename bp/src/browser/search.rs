@@ -8,7 +8,9 @@ use super::{Action, Browser, ASIDE_SCALE, COUNT_ROOM, NAME_SCALE, PAD, PENDING, 
 impl Browser {
     pub(super) fn focus(&mut self) -> Option<Action> {
         self.rename = None;
-        self.search.get_or_insert_with(Search::default).focused = true;
+        let search = self.search.get_or_insert_with(Search::default);
+        search.focused = true;
+        search.text.show_caret();
         Some(Action::Search)
     }
 

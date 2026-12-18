@@ -108,7 +108,7 @@ impl App {
             }
         }
         let panned = self.throttle_pan(f64::from(seconds)) | self.throttle_wave_pan(f64::from(seconds)) | self.hold_cut(seconds) | self.disk.linger_saved(seconds) | self.linger_copied(seconds) | (self.roll_shown() && self.roll.tick(seconds)) | self.pool.tick_audition(seconds);
-        let blinked = self.faces().into_iter().fold(false, |blinked, face| face.tick(seconds) | blinked);
+        let blinked = self.typed_mut().fold(false, |blinked, typed| typed.tick(seconds) | blinked);
         if self.small() {
             self.bounce(seconds);
             return true;
@@ -116,8 +116,9 @@ impl App {
         meters || self.playing || panned || blinked || self.pool.audition.is_some() || self.lfo_shown() || exporting || served || curving
     }
 
-    pub(super) fn faces(&mut self) -> [&mut Face; 3] {
-        [&mut self.face, &mut self.lfo_face, &mut self.wave_face]
+    pub(super) fn typed_mut(&mut self) -> impl Iterator<Item = &mut Typed> {
+        let typed = [self.face.typed_mut(), self.lfo_face.typed_mut(), self.wave_face.typed_mut(), self.rack.typed_mut(), self.rename.as_mut().map(|rename| &mut rename.text), self.settings.port_typing.as_mut()];
+        typed.into_iter().flatten().chain(self.parallel.typed_mut()).chain(self.browser.typed_mut())
     }
 
     fn lfo_shown(&self) -> bool {

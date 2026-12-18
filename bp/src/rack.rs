@@ -4,6 +4,7 @@ use sdk::face::{self, CELL, FRAME, PITCH};
 use fx::Kind;
 use crate::grid;
 use sdk::keyboard::Key;
+use sdk::typed::Typed;
 use crate::project::{BUSES, Cores, RACK_ROWS, Row, RowKind, band_rows, group, idle_rows, level, set_level, shown as window, split, taken, top_of, tops};
 
 pub const H: i32 = face::H;
@@ -159,7 +160,7 @@ pub enum Action {
 #[derive(Clone)]
 struct Panel {
     pressed: Option<usize>,
-    text: String,
+    text: Typed,
     chosen: usize,
     scroll: usize,
     wheel: i32,
@@ -167,7 +168,7 @@ struct Panel {
 
 impl Panel {
     fn new() -> Panel {
-        Panel { pressed: None, text: String::new(), chosen: 0, scroll: 0, wheel: 0 }
+        Panel { pressed: None, text: Typed::default(), chosen: 0, scroll: 0, wheel: 0 }
     }
 
     fn first(&self, found: usize, sight: usize) -> usize {
@@ -400,6 +401,10 @@ impl Rack {
 
     pub fn typing(&self) -> bool {
         self.panel.is_some()
+    }
+
+    pub fn typed_mut(&mut self) -> Option<&mut Typed> {
+        self.panel.as_mut().map(|panel| &mut panel.text)
     }
 
     pub fn search(&mut self, rows: &[Row]) -> bool {

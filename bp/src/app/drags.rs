@@ -286,7 +286,7 @@ impl App {
                 if drag.armed {
                     self.drop_track(drag);
                 } else if drag.title && drag.track == self.selection.track && self.monitored.is_none() {
-                    self.rename = Some(Rename { track: drag.track, text: String::new() });
+                    self.rename = Some(Rename { track: drag.track, text: Typed::default() });
                 } else {
                     self.select(drag.track);
                 }

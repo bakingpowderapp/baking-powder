@@ -239,7 +239,9 @@ impl App {
             Some(rename) => {
                 let shown: String = rename.text.chars().take(room).collect();
                 self.list.text(x, y, &shown, ink, TEXT_SCALE);
-                self.list.fill(Rect::new(x + shown.chars().count() as i32 * font::ADVANCE * TEXT_SCALE, y, TEXT_SCALE, font::GLYPH_H * TEXT_SCALE), ink);
+                if rename.text.caret() {
+                    self.list.fill(Rect::new(x + shown.chars().count() as i32 * font::ADVANCE * TEXT_SCALE, y, TEXT_SCALE, font::GLYPH_H * TEXT_SCALE), ink);
+                }
             }
             None => {
                 let label: String = self.project.tracks[track].name.chars().take(room).collect();

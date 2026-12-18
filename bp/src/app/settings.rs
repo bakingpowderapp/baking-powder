@@ -90,7 +90,7 @@ remembered!(Settings {
     whole preview: i32 = PREVIEW_MAX, "preview", 0..=PREVIEW_MAX;
     whole scroll_step: i32 = face::WHEEL_PX, "scrollStep", SCROLL_STEP_MIN..=SCROLL_STEP_MAX;
     whole buffer: u32 = BUFFER_DEFAULT, "buffer", 0..=u32::MAX, |frames| BUFFER_LADDER[buffer_rung(frames)];
-    state port_typing: Option<String> = None;
+    state port_typing: Option<Typed> = None;
     state zoom_room: (i32, i32) = (ZOOM_DEFAULT, ZOOM_DEFAULT);
     state copied: f32 = 0.0;
     state versions_scroll: i32 = 0;
@@ -201,7 +201,7 @@ const SETTINGS: [Setting; 18] = [
     Setting { band: "SCREEN", name: "THEME", widths: &[], look: |app| Look::Button(words(app.settings.dark, "DARK", "LIGHT"), false), press: |app, _, _| flip(&mut app.settings.dark), help: |app| (words(app.settings.dark, "DARK", "LIGHT"), String::from("Switch light/dark theme.")) },
     Setting { band: "SERVER", name: "MCP", widths: &[MCP_ON, MCP_OFF], look: |app| Look::Button(String::from(app.mcp_label()), false), press: |app, _, _| served(app, |settings| &mut settings.mcp), help: |app| (app.mcp_story(), format!("Toggle local MCP access to this project; each write is undoable. HTTP address: {}", mcp::address(app.settings.port))) },
     Setting { band: "SERVER", name: PORT, widths: &[], look: |app| Look::Port(app.port_label(), app.typing_port()), press: |app, _, reset| {
-        app.settings.port_typing = (!reset).then(String::new);
+        app.settings.port_typing = (!reset).then(Typed::default);
         if reset { app.set_port(mcp::DEFAULT_PORT) }
         true
     }, help: |app| (app.port_label().trim_start_matches(PORT).trim().to_string(), String::from("Server port, 1024-65535. Press to type; Return applies, Escape cancels, double-press resets to 9393.")) },
@@ -370,14 +370,14 @@ impl App {
 
     fn port_label(&self) -> String {
         match &self.settings.port_typing {
-            Some(typed) => format!("{PORT} {typed}"),
+            Some(typed) => format!("{PORT} {}", typed.as_str()),
             None => format!("{PORT} {}", self.settings.port),
         }
     }
 
     fn draw_port(&mut self, rect: Rect, label: &str, hover: bool, typing: bool) {
         self.draw_control(rect, CONTROL_BORDER, label, false, hover, typing);
-        if typing {
+        if self.settings.port_typing.as_ref().is_some_and(Typed::caret) {
             let x = rect.x + (rect.w + font::width(label, TEXT_SCALE)) / 2 + TEXT_SCALE;
             self.list.fill(Rect::new(x, label_y(rect), TEXT_SCALE, font::GLYPH_H * TEXT_SCALE), Tone::Ground);
         }

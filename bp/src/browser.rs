@@ -2,6 +2,7 @@ use sdk::keyboard::Key;
 use sdk::draw::{Fill, Rect};
 use sdk::face::{CELL, FRAME, PITCH};
 use sdk::font;
+use sdk::typed::Typed;
 use crate::project::Preset;
 
 mod hearts;
@@ -88,7 +89,7 @@ struct Cells {
 }
 
 struct Rename {
-    text: String,
+    text: Typed,
     limit: usize,
 }
 
@@ -113,7 +114,7 @@ struct Scope {
 
 #[derive(Default)]
 struct Search {
-    text: String,
+    text: Typed,
     focused: bool,
     scroll: usize,
     scope: Option<Scope>,
@@ -560,6 +561,11 @@ impl Browser {
         self.rename.is_some() || self.search.as_ref().is_some_and(|search| search.focused)
     }
 
+    pub fn typed_mut(&mut self) -> impl Iterator<Item = &mut Typed> {
+        let search = self.search.as_mut().filter(|search| search.focused).map(|search| &mut search.text);
+        self.rename.as_mut().map(|rename| &mut rename.text).into_iter().chain(search)
+    }
+
     pub fn lifted(&self) -> Option<(Lifted<'_>, (i32, i32))> {
         let grip = self.grip.as_ref().filter(|grip| grip.armed)?;
         let node = self.node(&grip.path)?;
@@ -951,7 +957,7 @@ impl Browser {
         }
         let cell = self.cells(line, 0).name;
         let room = cell.w - 2 * FRAME - 3 * PAD - font::width(line.node.aside(), ASIDE_SCALE);
-        self.rename = Some(Rename { text: String::new(), limit: font::glyphs_in(room, NAME_SCALE) });
+        self.rename = Some(Rename { text: Typed::default(), limit: font::glyphs_in(room, NAME_SCALE) });
         true
     }
 

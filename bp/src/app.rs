@@ -13,6 +13,7 @@ use crate::grid::{self, ClipHit, ClipLook, Lane, Loop, Marks};
 use crate::history::{self, History, Step};
 use sdk::json::{self, Json};
 use sdk::keyboard::{self, Key};
+use sdk::typed::Typed;
 use crate::arp;
 use crate::mcp;
 use crate::midi;

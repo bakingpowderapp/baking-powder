@@ -46,7 +46,7 @@ impl Renderer {
         if self.closed_at.is_some() && !self.closing.silent() {
             return;
         }
-        if self.pending[..ready].iter().any(|message| matches!(message, Message::Split | Message::Mend(_) | Message::Sweep(_)) || (self.playing && matches!(message, Message::Timing(plan) if plan.moves))) {
+        if self.pending[..ready].iter().any(|message| matches!(message, Message::Split | Message::Mend(_) | Message::Sweep(_)) || (!self.quiet && matches!(message, Message::Clear)) || (self.playing && matches!(message, Message::Timing(plan) if plan.moves))) {
             self.ready = ready;
             self.splice = self.splice.down();
             return;

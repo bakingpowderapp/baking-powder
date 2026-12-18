@@ -268,6 +268,7 @@ pub struct Renderer {
     fused: bool,
     leaving: Cell<bool>,
     ebbing: Cell<bool>,
+    quiet: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -414,6 +415,7 @@ impl Renderer {
             fused: true,
             leaving: Cell::new(false),
             ebbing: Cell::new(false),
+            quiet: true,
         }
     }
 }
@@ -922,6 +924,7 @@ impl Renderer {
         self.splice = splice.advanced(n);
         self.master.advance(n);
         self.meters.master.raise(peak_l, peak_r);
+        self.quiet = peak_l.max(peak_r) <= QUIET;
         if let Some(between) = &self.between {
             self.meters.between.raise(between.peak() as f32, 0.0);
         }

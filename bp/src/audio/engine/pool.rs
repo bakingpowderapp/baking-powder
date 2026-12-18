@@ -345,7 +345,7 @@ impl Table {
     }
 
     fn feed_carried(cell: &TrackCell) -> bool {
-        let Some(mut leavers) = grab(&cell.leaving).filter(|leavers| leavers.cores.iter().any(Option::is_some)) else {
+        let Some(mut leavers) = grab(&cell.leaving).filter(|leavers| leavers.carries()) else {
             return false;
         };
         for carried in leavers.cores.iter_mut().flatten() {
@@ -465,7 +465,7 @@ impl Table {
             return;
         };
         let started = d.timed.then(Instant::now);
-        if let Some(mut leavers) = grab(&cell.leaving) {
+        if let Some(mut leavers) = grab(&cell.leaving).filter(|leavers| leavers.carries()) {
             d.on_track(|| cell.shift(), |d| play_carried(&mut leavers, track, d));
         }
         if let Some(started) = started {
@@ -523,7 +523,7 @@ impl Table {
 }
 
 fn play_carried(leavers: &mut Leavers, track: usize, d: &Dispatch) {
-    for carried in 0..LEAVERS {
+    for carried in 0..leavers.cores.len() {
         let Some(Carried { insert: Insert::Core { layer, core, stream, l, r, pass, level, .. }, landing, home, .. }) = leavers.cores[carried].as_mut() else {
             continue;
         };

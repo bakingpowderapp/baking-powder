@@ -1,9 +1,11 @@
-use super::{Insert, Line, RowLag, moved_index};
+use super::{Insert, Line, RACK_ROWS, RowLag, moved_index};
 use sdk::dsp::{Fade, Shift, blend};
 
 pub(super) const FADE_SECONDS: f64 = 0.02;
 
-pub(crate) const LEAVERS: usize = 8;
+pub(crate) const LEAVERS: usize = 2 * RACK_ROWS;
+
+pub(crate) const CARRIED: usize = RACK_ROWS;
 
 pub(crate) struct Leaver {
     pub(crate) before: usize,
@@ -72,21 +74,33 @@ impl Carried {
 }
 
 pub(crate) struct Leavers {
-    pub(crate) chain: [Option<Leaver>; LEAVERS],
-    pub(crate) cores: [Option<Carried>; LEAVERS],
+    pub(crate) chain: Vec<Option<Leaver>>,
+    pub(crate) cores: Vec<Option<Carried>>,
 }
 
 impl Leavers {
     pub(crate) fn occupied(&self) -> bool {
-        self.chain.iter().any(Option::is_some) || self.cores.iter().any(Option::is_some)
+        self.leaving() || self.cores.iter().any(Option::is_some)
+    }
+
+    pub(crate) fn leaving(&self) -> bool {
+        self.chain.first().is_some_and(Option::is_some)
+    }
+
+    pub(crate) fn carries(&self) -> bool {
+        self.chain.iter().map_while(Option::as_ref).any(|leaver| matches!(leaver.going, Going::Sound { .. }))
     }
 
     pub(crate) fn room(&self) -> usize {
-        self.chain.iter().filter(|held| held.is_none()).count()
+        self.chain.len() - self.chain.iter().take_while(|held| held.is_some()).count()
     }
 
     pub(crate) fn free_core(&self) -> Option<usize> {
         self.cores.iter().position(Option::is_none)
+    }
+
+    pub(crate) fn spare_cores(&self) -> usize {
+        self.cores.iter().filter(|held| held.is_none()).count()
     }
 
     pub(crate) fn carrying(&self, row: usize) -> Option<usize> {
@@ -138,14 +152,14 @@ impl Leavers {
     }
 
     pub(crate) fn step(&mut self, carried: usize, frames: usize) {
-        for swell in self.chain.iter_mut().flatten().filter_map(|leaver| leaver.sounds_mut(carried)) {
+        for swell in self.chain.iter_mut().map_while(Option::as_mut).filter_map(|leaver| leaver.sounds_mut(carried)) {
             swell.step(frames);
         }
     }
 }
 
-pub(crate) fn no_leavers() -> Leavers {
-    Leavers { chain: std::array::from_fn(|_| None), cores: std::array::from_fn(|_| None) }
+pub(crate) fn no_leavers(carries: bool) -> Leavers {
+    Leavers { chain: (0..LEAVERS).map(|_| None).collect(), cores: (0..if carries { CARRIED } else { 0 }).map(|_| None).collect() }
 }
 
 pub(crate) fn leavers_rank(leavers: &Leavers, at: usize) -> usize {
@@ -155,7 +169,7 @@ pub(crate) fn leavers_rank(leavers: &Leavers, at: usize) -> usize {
 pub(crate) fn leavers_join(leavers: &mut Leavers, rank: usize, leaver: Leaver) -> Option<Leaver> {
     let chain = &mut leavers.chain;
     let count = chain.iter().take_while(|held| held.is_some()).count();
-    if count == LEAVERS || rank > count {
+    if count == chain.len() || rank > count {
         return Some(leaver);
     }
     chain[rank..=count].rotate_right(1);
@@ -166,7 +180,7 @@ pub(crate) fn leavers_join(leavers: &mut Leavers, rank: usize, leaver: Leaver) -
 pub(crate) fn leavers_compact(leavers: &mut Leavers) {
     let chain = &mut leavers.chain;
     let mut kept = 0;
-    for at in 0..LEAVERS {
+    for at in 0..chain.len() {
         if chain[at].is_some() {
             chain.swap(kept, at);
             kept += 1;
@@ -216,7 +230,7 @@ pub(crate) fn leavers_moved(leavers: &mut Leavers, from: usize, to: usize) {
 }
 
 fn follow(leavers: &mut Leavers) {
-    for carried in 0..LEAVERS {
+    for carried in 0..leavers.cores.len() {
         let Some(row) = leavers.cores[carried].as_ref().and_then(|held| held.landing) else {
             continue;
         };

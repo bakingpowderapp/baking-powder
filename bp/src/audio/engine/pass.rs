@@ -321,7 +321,7 @@ fn leave(pass: &Pass, leavers: Option<&mut Leavers>, left: &mut usize, upto: usi
 }
 
 fn leavers(leaving: &Mutex<Leavers>) -> Option<MutexGuard<'_, Leavers>> {
-    grab(leaving).filter(|leavers| leavers.chain.iter().any(Option::is_some))
+    grab(leaving).filter(|leavers| leavers.leaving())
 }
 
 fn twin_group(pass: &Pass, rows: &Rows, head: &mut Insert, group: &Group, l: &mut [f32], r: &mut [f32], lag: RowLag, mut plan: Option<&mut TrackPlan>) -> bool {

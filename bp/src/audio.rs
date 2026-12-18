@@ -38,8 +38,8 @@ pub use vision::Seer;
 
 const RECLAIM: usize = 8192;
 const STRIP_PARTS: usize = 13;
-const CELL_PARTS: usize = RACK_ROWS + STRIP_PARTS + 2 * LEAVERS;
-const RETIRED_BY_ONE: usize = TRACKS * (RACK_ROWS + STRIP_PARTS) + (SEND_COUNT + 1) * RACK_ROWS + 1;
+const CELL_PARTS: usize = RACK_ROWS + STRIP_PARTS + LEAVERS + CARRIED;
+const RETIRED_BY_ONE: usize = TRACKS * CELL_PARTS + (SEND_COUNT + 1) * (RACK_ROWS + LEAVERS) + 1;
 const STRAYS: usize = 3;
 const BUDGET: usize = 2 * RECLAIM - STRAYS;
 const PENDING: usize = 1024;
@@ -686,7 +686,7 @@ impl Message {
             Message::Clear => RETIRED_BY_ONE,
             Message::Insert { .. } => CELL_PARTS + 2,
             Message::Remove { .. } => CELL_PARTS,
-            Message::Timing(_) => TRACKS * (LEAVERS + 1) + 1,
+            Message::Timing(_) => TRACKS * (CARRIED + 1) + 1,
             Message::Twins { .. } => RACK_ROWS + 2,
             Message::Mend(_) | Message::Sweep(_) | Message::RemoveRow { .. } | Message::Vision { .. } | Message::Preview(_) | Message::Rehearse(_) | Message::Song(_) | Message::Curves(..) | Message::ReturnCurves(_) => 1,
             Message::Row { .. } | Message::Forget { .. } | Message::Lfos(..) | Message::ReturnLfos(..) => 2,

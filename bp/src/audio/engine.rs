@@ -6,7 +6,7 @@ mod plan;
 mod pool;
 mod stream;
 
-pub(super) use engage::{Carried, Closing, Engage, Gate, Going, LEAVERS, Leaver, Leavers, Swell, leavers_compact, leavers_inserted, leavers_join, leavers_moved, leavers_rank, leavers_removed};
+pub(super) use engage::{CARRIED, Carried, Closing, Engage, Gate, Going, LEAVERS, Leaver, Leavers, Swell, leavers_compact, leavers_inserted, leavers_join, leavers_moved, leavers_rank, leavers_removed};
 use engage::{FADE_SECONDS, no_leavers};
 pub use pool::{Demote, Workers};
 pub(super) use pass::{band_off, banded, each_midi, each_runner, each_struck, forget_onsets, restart_rows, retime_onsets, run_rows};
@@ -710,10 +710,10 @@ pub(super) struct Table {
 impl Table {
     pub(super) fn new(max_frames: usize, cap: usize, meters: Arc<Meters>) -> Table {
         Table {
-            tracks: (0..TRACKS).map(|_| TrackCell { rows: empty_rows(), leaving: Mutex::new(no_leavers()), strip: RwLock::new(Strip::empty()), unrendered: Countdown::new(), core_nanos: AtomicU64::new(0) }).collect(),
-            sends: (0..SEND_COUNT).map(|_| SendCell { rows: empty_rows(), leaving: Mutex::new(no_leavers()), strip: Mutex::new(Return::fresh(max_frames, cap)) }).collect(),
+            tracks: (0..TRACKS).map(|_| TrackCell { rows: empty_rows(), leaving: Mutex::new(no_leavers(true)), strip: RwLock::new(Strip::empty()), unrendered: Countdown::new(), core_nanos: AtomicU64::new(0) }).collect(),
+            sends: (0..SEND_COUNT).map(|_| SendCell { rows: empty_rows(), leaving: Mutex::new(no_leavers(false)), strip: Mutex::new(Return::fresh(max_frames, cap)) }).collect(),
             master: empty_rows(),
-            master_leaving: Mutex::new(no_leavers()),
+            master_leaving: Mutex::new(no_leavers(false)),
             block: Mutex::new(Dispatch::idle()),
             generation: AtomicU64::new(0),
             mixed: AtomicU64::new(0),
@@ -1104,7 +1104,7 @@ impl Table {
             feed(insert, plan.as_deref().and_then(|plan| plan.rows.get(position)).map_or(0, |row| row.signal));
         }
         if let Some(mut leavers) = grab(&cell.leaving) {
-            for leaver in leavers.chain.iter_mut().flatten() {
+            for leaver in leavers.chain.iter_mut().map_while(Option::as_mut) {
                 if let Going::Unit(insert) = &mut leaver.going {
                     feed(insert, leaver.lag.signal);
                 }
@@ -1139,7 +1139,7 @@ impl Table {
             feed(insert, lag.signal);
         }
         if let Some(mut leavers) = grab(leaving) {
-            for leaver in leavers.chain.iter_mut().flatten() {
+            for leaver in leavers.chain.iter_mut().map_while(Option::as_mut) {
                 if let Going::Unit(insert) = &mut leaver.going {
                     feed(insert, leaver.lag.signal);
                 }
@@ -1185,7 +1185,7 @@ impl Table {
         }
         if let Some(mut leavers) = grab(&cell.leaving) {
             let Leavers { chain, cores } = &mut *leavers;
-            for leaver in chain.iter().flatten() {
+            for leaver in chain.iter().map_while(Option::as_ref) {
                 if let Going::Sound { core, swell } = &leaver.going {
                     pour_sound(cores.get_mut(*core).and_then(Option::as_mut), swell, d, (!twin).then_some(core_solo), pre_l, pre_r);
                 }

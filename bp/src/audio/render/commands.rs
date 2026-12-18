@@ -1,5 +1,74 @@
 use super::*;
 
+const CROWDED_SECONDS: f64 = 1.0;
+
+const HOSTS: usize = TRACKS + SEND_COUNT + 1;
+
+struct Room {
+    chain: [usize; HOSTS],
+    cores: [usize; HOSTS],
+}
+
+impl Room {
+    fn of(table: &Table) -> Room {
+        let mut room = Room { chain: [0; HOSTS], cores: [0; HOSTS] };
+        for at in 0..HOSTS {
+            if let Some(leavers) = table.leaving(Room::host(at)).and_then(grab) {
+                (room.chain[at], room.cores[at]) = (leavers.room(), leavers.spare_cores());
+            }
+        }
+        room
+    }
+
+    fn host(at: usize) -> Host {
+        match at.checked_sub(TRACKS) {
+            None => Host::Track(at),
+            Some(send) if send < SEND_COUNT => Host::Send(send),
+            Some(_) => Host::Master,
+        }
+    }
+
+    fn at(host: Host) -> usize {
+        match host {
+            Host::Track(track) => track.min(TRACKS - 1),
+            Host::Send(send) => TRACKS + send.min(SEND_COUNT - 1),
+            Host::Master => HOSTS - 1,
+        }
+    }
+
+    fn needed(message: &Message) -> bool {
+        matches!(message, Message::InsertRow { .. } | Message::RemoveRow { .. } | Message::MoveRow { .. })
+    }
+
+    fn take(&mut self, message: &Message) -> bool {
+        let (host, places, carries) = match message {
+            Message::Clear => {
+                for at in 0..HOSTS {
+                    (self.chain[at], self.cores[at]) = (LEAVERS, if at < TRACKS { CARRIED } else { 0 });
+                }
+                return true;
+            }
+            Message::Insert { .. } | Message::Remove { .. } | Message::Move { .. } => {
+                let (chain, cores) = (self.chain[..TRACKS].iter().min().copied().unwrap_or(0), self.cores[..TRACKS].iter().min().copied().unwrap_or(0));
+                self.chain[..TRACKS].fill(chain);
+                self.cores[..TRACKS].fill(cores);
+                return true;
+            }
+            Message::InsertRow { host, .. } => (*host, 1, false),
+            Message::RemoveRow { host, .. } => (*host, 1, true),
+            Message::MoveRow { host, insert: Some(_), .. } => (*host, 2, true),
+            Message::MoveRow { host, insert: None, .. } => (*host, 1, false),
+            _ => return true,
+        };
+        let at = Room::at(host);
+        let cores = usize::from(carries && host.track().is_some());
+        let fits = self.chain[at] >= places && self.cores[at] >= cores;
+        self.chain[at] = self.chain[at].saturating_sub(places);
+        self.cores[at] = self.cores[at].saturating_sub(cores);
+        fits
+    }
+}
+
 impl Renderer {
     fn idle(&self) -> bool {
         if self.table.idle() {
@@ -54,10 +123,36 @@ impl Renderer {
             self.splice = self.splice.down();
             return;
         }
+        let ready = self.roomy(ready);
         if self.tail_runs(ready) {
             return;
         }
         self.install_ready(ready);
+    }
+
+    fn roomy(&mut self, ready: usize) -> usize {
+        let patience = (CROWDED_SECONDS * self.sample_rate) as i64;
+        if !self.pending[..ready].iter().any(Room::needed) || self.crowded.is_some_and(|since| self.frame - since >= patience) {
+            self.crowded = None;
+            return ready;
+        }
+        let mut room = Room::of(&self.table);
+        let (mut open, mut fits) = (false, 0);
+        for (at, message) in self.pending[..ready].iter().enumerate() {
+            open = match message {
+                Message::Begin => true,
+                Message::Split | Message::Commit => false,
+                _ => open,
+            };
+            if !room.take(message) {
+                break;
+            }
+            if !open {
+                fits = at + 1;
+            }
+        }
+        self.crowded = (fits < ready).then(|| self.crowded.unwrap_or(self.frame));
+        fits
     }
 
     fn affordable(&self) -> usize {
@@ -1291,7 +1386,7 @@ impl Renderer {
                     None => left |= held.as_ref().is_some_and(|leaver| matches!(leaver.going, Going::Unit(_))),
                 }
             }
-            for carried in 0..LEAVERS {
+            for carried in 0..leavers.cores.len() {
                 left |= self.settle_core(rows, &mut leavers, carried, all);
             }
             leavers_compact(&mut leavers);
@@ -1302,7 +1397,7 @@ impl Renderer {
     fn let_go_cores(&self) {
         for cell in &self.table.tracks {
             if let Some(mut leavers) = grab(&cell.leaving) {
-                for carried in 0..LEAVERS {
+                for carried in 0..leavers.cores.len() {
                     self.settle_core(&cell.rows, &mut leavers, carried, true);
                 }
                 leavers_compact(&mut leavers);

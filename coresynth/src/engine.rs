@@ -1,5 +1,5 @@
 use crate::osc::{Cycle, Edge, Stepped, edge_share, edge_steps, naive_wave, shaped};
-use crate::params::{CombRead, Filter, FilterMode, FilterShape, GlideCurve, Modulation, Modulator, Mono, Motion, Params, Quantize, Slope, Target, WAVES, Wave};
+use crate::params::{CombRead, Filter, FilterMode, FilterShape, GlideCurve, Modulation, Modulator, Mono, Motion, Osc, Params, Quantize, Slope, Target, WAVES, Wave};
 use crate::voice::{Memo, Voice};
 use sdk::dsp::envelope::{Adsr, Phase, RELEASE, Smoother};
 use sdk::dsp::finite;
@@ -198,6 +198,7 @@ struct Sound {
     levels: [f64; WAVES],
     comp: f64,
     stepped: Stepped,
+    sign: f64,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -232,7 +233,6 @@ struct Block {
     rings: [bool; OSCS],
     bent: [bool; OSCS],
     pure: [bool; OSCS],
-    sign: [f64; OSCS],
     pulse_width: [f64; OSCS],
     audible: [bool; OSCS],
     source_audible: bool,
@@ -339,6 +339,10 @@ fn stack_turn(midi: u8, frame: i64, at: usize, osc: u64) -> f64 {
 
 fn mod_levels(modulation: &Modulation) -> [f64; OSCS] {
     [modulation.level1, modulation.level2, 0.0, 0.0]
+}
+
+fn sign(osc: &Osc) -> f64 {
+    if osc.invert { -1.0 } else { 1.0 }
 }
 
 fn level_target(osc: usize) -> Target {
@@ -585,7 +589,7 @@ impl Core {
             if swayed {
                 for osc in 0..OSCS {
                     if swaying[osc] {
-                        match ramps.sound(osc, i, &c.shapes[osc]) {
+                        match ramps.sound(osc, i, &c.sound[osc], &c.shapes[osc]) {
                             Some(now) => sound[osc] = now,
                             None => {
                                 sound[osc] = c.sound[osc];
@@ -708,7 +712,7 @@ impl Core {
                     let ph = sub.phase;
                     let dt = (sub.inc * pitch[mo]).min(INCREMENT_CEILING);
                     let share = edge_share(dt);
-                    let s = (shape_sum(&c.shapes[mo], &sound[mo].levels, &cycles[mo], ph, dt, pulse_width[mo], share) + sub.steps.edged(c.edge[mo], ph, dt, share, &sound[mo].stepped, pulse_width[mo], rise[mo])) * c.sign[mo];
+                    let s = (shape_sum(&c.shapes[mo], &sound[mo].levels, &cycles[mo], ph, dt, pulse_width[mo], share) + sub.steps.edged(c.edge[mo], ph, dt, share, &sound[mo].stepped, pulse_width[mo], rise[mo])) * sound[mo].sign;
                     *modulator = s * sound[mo].comp;
                     if u == 0 {
                         master_dt = dt;
@@ -762,7 +766,7 @@ impl Core {
                         if c.rings[osc] {
                             s += if c.edged[osc] { share } else { 1.0 } * f64::from(sub.steps.pop());
                         }
-                        let s = s * c.sign[osc];
+                        let s = s * sound[osc].sign;
                         a += s * spread[osc].gain_l[u];
                         b += s * spread[osc].gain_r[u];
                         let stepped = &sound[osc].stepped;
@@ -803,7 +807,7 @@ impl Core {
                         let ph = sub.phase;
                         let dt = (sub.inc * pitch[osc]).min(INCREMENT_CEILING);
                         let share = edge_share(dt);
-                        let s = (shape_sum(&c.shapes[osc], &sound[osc].levels, &cycles[osc], ph, dt, pulse_width[osc], share) + sub.steps.edged(c.edge[osc], ph, dt, share, &sound[osc].stepped, pulse_width[osc], rise[osc])) * c.sign[osc];
+                        let s = (shape_sum(&c.shapes[osc], &sound[osc].levels, &cycles[osc], ph, dt, pulse_width[osc], share) + sub.steps.edged(c.edge[osc], ph, dt, share, &sound[osc].stepped, pulse_width[osc], rise[osc])) * sound[osc].sign;
                         a += s * spread[osc].gain_l[u];
                         b += s * spread[osc].gain_r[u];
                         sub.phase = advanced(ph + dt);

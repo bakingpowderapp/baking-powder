@@ -1,4 +1,4 @@
-use super::{OSCS, Sound, mix_compensation, mod_levels};
+use super::{OSCS, Sound, mix_compensation, mod_levels, sign};
 use crate::osc::Stepped;
 use crate::params::{Osc, Params, WAVES, Wave};
 use sdk::dsp::envelope::{GLIDE_SECONDS, frames};
@@ -43,6 +43,17 @@ impl<T: Copy + PartialEq> Ramp<T> {
 
     fn snap(&mut self, value: T) {
         *self = Ramp::new(value, self.span);
+    }
+
+    fn set(&mut self, value: T, heard: bool)
+    where
+        T: Lerp,
+    {
+        if heard {
+            self.aim(value);
+        } else {
+            self.snap(value);
+        }
     }
 
     fn pass(&mut self, n: usize) {
@@ -93,6 +104,7 @@ impl Lerp for Mixed {
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Ramps {
     mixes: [Ramp<Mixed>; OSCS],
+    signs: [Ramp<f64>; OSCS],
 }
 
 fn mixes_of(params: &Params) -> [Mixed; OSCS] {
@@ -104,16 +116,15 @@ fn mixes_of(params: &Params) -> [Mixed; OSCS] {
 impl Ramps {
     pub(super) fn new(params: &Params, sample_rate: f64) -> Ramps {
         let span = frames(GLIDE_SECONDS, sample_rate as f32).max(1) as usize;
-        Ramps { mixes: mixes_of(params).map(|mixed| Ramp::new(mixed, span)) }
+        Ramps { mixes: mixes_of(params).map(|mixed| Ramp::new(mixed, span)), signs: params.oscs().map(|osc| Ramp::new(sign(&osc), span)) }
     }
 
     pub(super) fn aim(&mut self, params: &Params, heard: bool) {
         for (ramp, mixed) in self.mixes.iter_mut().zip(mixes_of(params)) {
-            if heard {
-                ramp.aim(mixed);
-            } else {
-                ramp.snap(mixed);
-            }
+            ramp.set(mixed, heard);
+        }
+        for (ramp, osc) in self.signs.iter_mut().zip(params.oscs()) {
+            ramp.set(sign(&osc), heard);
         }
     }
 
@@ -121,10 +132,13 @@ impl Ramps {
         for ramp in &mut self.mixes {
             ramp.pass(n);
         }
+        for ramp in &mut self.signs {
+            ramp.pass(n);
+        }
     }
 
     pub(super) fn moving(&self, osc: usize) -> bool {
-        self.mixes[osc].moving()
+        self.mixes[osc].moving() || self.signs[osc].moving()
     }
 
     pub(super) fn leaving(&self, osc: usize) -> bool {
@@ -132,8 +146,18 @@ impl Ramps {
         mix.moving() && mix.from.heard()
     }
 
-    pub(super) fn sound(&self, osc: usize, i: usize, shapes: &[Wave; WAVES]) -> Option<Sound> {
-        let mixed = self.mixes[osc].at(i)?;
-        Some(Sound { level: mixed.level, mod_level: mixed.mod_level, levels: mixed.levels, comp: mixed.comp, stepped: Stepped::of(shapes, &mixed.levels) })
+    pub(super) fn sound(&self, osc: usize, i: usize, raw: &Sound, shapes: &[Wave; WAVES]) -> Option<Sound> {
+        let (mixed, sign) = (self.mixes[osc].at(i), self.signs[osc].at(i));
+        if mixed.is_none() && sign.is_none() {
+            return None;
+        }
+        let mut sound = *raw;
+        if let Some(mixed) = mixed {
+            sound = Sound { level: mixed.level, mod_level: mixed.mod_level, levels: mixed.levels, comp: mixed.comp, stepped: Stepped::of(shapes, &mixed.levels), ..sound };
+        }
+        if let Some(sign) = sign {
+            sound.sign = sign;
+        }
+        Some(sound)
     }
 }

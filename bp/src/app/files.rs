@@ -54,10 +54,21 @@ pub(super) enum FileAction {
     ClearDefault,
     ExportProject,
     ExportAudio,
+    ExportLoop,
     Settings,
 }
 
-pub(super) const FILE_ITEMS: [(FileAction, &str); 11] = [
+impl FileAction {
+    fn extent(self) -> Option<Extent> {
+        match self {
+            FileAction::ExportAudio => Some(Extent::Song),
+            FileAction::ExportLoop => Some(Extent::Loop),
+            _ => None,
+        }
+    }
+}
+
+const FILE_ITEMS: [(FileAction, &str); 12] = [
     (FileAction::NewProject, "New Project"),
     (FileAction::NewDefaultProject, "New Default Project"),
     (FileAction::OpenProject, "Open Project"),
@@ -68,6 +79,7 @@ pub(super) const FILE_ITEMS: [(FileAction, &str); 11] = [
     (FileAction::ClearDefault, "Clear Default"),
     (FileAction::ExportProject, "Export Project"),
     (FileAction::ExportAudio, EXPORT_AUDIO),
+    (FileAction::ExportLoop, EXPORT_LOOP),
     (FileAction::Settings, "Settings"),
 ];
 
@@ -986,20 +998,22 @@ impl App {
                 self.requests.push(Request::Default { json: None });
             }
             FileAction::ExportProject => self.menu = Some(Menu::Export),
-            FileAction::ExportAudio => {
-                if self.export_span().is_some() {
-                    self.requests.push(Request::Export { name: self.disk.export_name(), message: self.export_label(EXPORT_AUDIO) });
-                }
-            }
+            FileAction::ExportAudio => self.ask_export(Extent::Song),
+            FileAction::ExportLoop => self.ask_export(Extent::Loop),
         }
     }
 
-    pub fn export_to(&mut self, path: String) {
-        let Some(span) = self.export_span() else {
+    fn ask_export(&mut self, extent: Extent) {
+        if self.export_span(extent).is_some() {
+            self.requests.push(Request::Export { name: self.disk.export_name(), message: self.export_label(extent), extent });
+        }
+    }
+
+    pub fn export_to(&mut self, path: String, extent: Extent) {
+        let Some(span) = self.export_span(extent) else {
             return;
         };
-        let tail = if self.ruler.range().is_some() { audio::Tail::Cut } else { self.song_tail() };
-        self.export_between(path, span, tail);
+        self.export_between(path, span, self.export_tail(extent));
     }
 
     pub(super) fn export_between(&mut self, path: String, span: (i32, i32), tail: audio::Tail) {
@@ -1329,10 +1343,10 @@ impl App {
         self.disk.saved_note = Some(if written { (Saved::Exported, SAVED_SECONDS) } else { (Saved::ExportFailed, FAILED_SECONDS) });
     }
 
-    pub(super) fn export_span(&self) -> Option<(i32, i32)> {
-        match self.ruler.range() {
-            Some(range) => Some((range.start, range.end)),
-            None => Some((0, self.project.end())).filter(|_| self.project.clips_end() > 0),
+    pub(super) fn export_span(&self, extent: Extent) -> Option<(i32, i32)> {
+        match extent {
+            Extent::Loop => self.ruler.range().map(|range| (range.start, range.end)),
+            Extent::Song => Some((0, self.project.end())).filter(|_| self.project.clips_end() > 0),
         }
     }
 
@@ -1340,26 +1354,52 @@ impl App {
         if self.project.has_firm_end() { audio::Tail::Cut } else { audio::Tail::Rings }
     }
 
-    pub(super) fn export_label(&self, label: &str) -> String {
-        let Some((start, end)) = self.export_span() else {
-            return String::from(label);
+    pub(super) fn export_tail(&self, extent: Extent) -> audio::Tail {
+        match extent {
+            Extent::Loop => audio::Tail::Cut,
+            Extent::Song => self.song_tail(),
+        }
+    }
+
+    fn export_label(&self, extent: Extent) -> String {
+        let label = match extent {
+            Extent::Song => EXPORT_AUDIO,
+            Extent::Loop => EXPORT_LOOP,
         };
-        let what = if self.ruler.range().is_some() { EXPORT_LOOP } else { label };
-        format!("{what} · {}", spanned(end - start))
+        match self.export_span(extent) {
+            Some((start, end)) => format!("{label} · {}", spanned(end - start)),
+            None => String::from(label),
+        }
+    }
+
+    fn file_items(&self) -> impl Iterator<Item = (FileAction, &'static str)> + '_ {
+        FILE_ITEMS.into_iter().filter(|(action, _)| *action != FileAction::ExportLoop || self.ruler.range().is_some())
+    }
+
+    pub(super) fn file_action(&self, index: usize) -> Option<FileAction> {
+        self.file_items().nth(index).map(|(action, _)| action)
+    }
+
+    pub(super) fn file_labels(&self) -> Vec<String> {
+        self.file_items().map(|(action, label)| action.extent().map_or_else(|| String::from(label), |extent| self.export_label(extent))).collect()
+    }
+
+    pub(super) fn file_row(&self, action: FileAction) -> usize {
+        self.file_items().position(|(item, _)| item == action).unwrap_or(0)
     }
 
     pub(super) fn menu_inert(&self, menu: Menu, index: usize) -> bool {
         menu == Menu::File
-            && match FILE_ITEMS[index].0 {
-                FileAction::ExportAudio => self.export_span().is_none(),
-                FileAction::OpenRecent => self.disk.recent.is_empty(),
-                _ => false,
+            && match self.file_action(index) {
+                Some(FileAction::OpenRecent) => self.disk.recent.is_empty(),
+                Some(action) => action.extent().is_some_and(|extent| self.export_span(extent).is_none()),
+                None => false,
             }
     }
 
     pub(super) fn menu_current(&self, menu: Menu) -> Option<usize> {
         match menu {
-            Menu::File => self.menu.and_then(Menu::opener).map(file_row),
+            Menu::File => self.menu.and_then(Menu::opener).map(|opener| self.file_row(opener)),
             Menu::Export => None,
             Menu::Recent => self.disk.recent.iter().position(|path| Some(path) == self.disk.path.as_ref()),
             Menu::Snap => grid::SNAPS.iter().position(|snap| *snap == self.timeline.snap),

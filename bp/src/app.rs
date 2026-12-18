@@ -159,7 +159,7 @@ pub enum Request {
     Remember { json: String },
     Default { json: Option<String> },
     Fresh,
-    Export { name: String, message: String },
+    Export { name: String, message: String, extent: Extent },
     Exported { path: String, bytes: Vec<u8> },
     Midi { name: String, bytes: Vec<u8> },
     Wave { name: String, bytes: Vec<u8> },
@@ -188,6 +188,12 @@ impl Request {
             _ => None,
         }
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Extent {
+    Song,
+    Loop,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

@@ -1,5 +1,5 @@
 use super::*;
-use super::files::{ADD_ITEMS, COPY_ID, DELAY, EXPORT_ITEMS, FILE_ITEMS, FOLLOW, FileAction};
+use super::files::{ADD_ITEMS, COPY_ID, DELAY, EXPORT_ITEMS, FOLLOW};
 use super::tracks::{DropSpot, TRACK_BUTTONS, TrackDrag};
 use crate::project::{LEAST_BPM, MOST_BPM};
 
@@ -288,10 +288,6 @@ pub(super) fn append_button(tile: Rect, slot: usize) -> Rect {
     Rect::new(inner.x - CONTROL_BORDER, inner.y - CONTROL_BORDER + slot as i32 * (CELL_H - CONTROL_BORDER), inner.w + 2 * CONTROL_BORDER, CELL_H)
 }
 
-pub(super) fn file_row(action: FileAction) -> usize {
-    FILE_ITEMS.iter().position(|(item, _)| *item == action).unwrap_or(0)
-}
-
 impl App {
     fn folded(&self) -> bool {
         let wide: i32 = HEADER.iter().filter(|head| (head.shown)(self)).map(|head| header_inner_w(head.wide) + BORDER).sum();
@@ -338,7 +334,7 @@ impl App {
 
     pub(super) fn menu_labels(&self, menu: Menu) -> Vec<String> {
         match menu {
-            Menu::File => FILE_ITEMS.iter().map(|(action, label)| if *action == FileAction::ExportAudio { self.export_label(label) } else { String::from(*label) }).collect(),
+            Menu::File => self.file_labels(),
             Menu::Export => EXPORT_ITEMS.iter().map(|(_, label)| String::from(*label)).collect(),
             Menu::Recent => self.disk.recent.iter().map(|path| font::shortened(&stem_of(path), RECENT_CHARS)).collect(),
             Menu::Snap => grid::SNAPS.iter().map(|snap| String::from(snap.name())).collect(),
@@ -355,7 +351,7 @@ impl App {
         let widest = labels.iter().map(|label| font::width(label, TEXT_SCALE)).max().unwrap_or(0) + 2 * TEXT_PAD;
         let h = 2 * CONTROL_BORDER + labels.len() as i32 * ITEM_H;
         if let Some(opener) = menu.opener() {
-            let row = self.menu_item(Menu::File, file_row(opener));
+            let row = self.menu_item(Menu::File, self.file_row(opener));
             return Rect::new(row.x + row.w, row.y - CONTROL_BORDER, widest.max(MENU_W), h);
         }
         if let Menu::Follow(track) = menu {

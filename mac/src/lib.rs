@@ -330,9 +330,9 @@ pub(crate) fn handle(request: Request) {
             }
         },
         Request::Fresh => fresh(),
-        Request::Export { name, message } => {
+        Request::Export { name, message, extent } => {
             if let Some(path) = export_panel(&name, &message) {
-                with_app(|app| app.export_to(path));
+                with_app(|app| app.export_to(path, extent));
             }
         }
         Request::Exported { path, bytes } => write_later(path, bytes, Told::Export),

@@ -1663,12 +1663,17 @@ impl Host for App {
             return Err(String::from("An export is rendering already; wait until it lands"));
         }
         let (span, lineup, passes, plain) = (mixdown.span, &mixdown.lineup, mixdown.repeat, mixdown.pcm);
+        let extent = if self.ruler.range().is_some() { Extent::Loop } else { Extent::Song };
         let ((start, end), held) = match span {
             Some(span) => self.within_song(span)?,
-            None => (self.export_span().ok_or("The song is empty with no loop; pass fromBeat and untilBeat")?, None),
+            None => (self.export_span(extent).ok_or("The song is empty with no loop; pass fromBeat and untilBeat")?, None),
         };
         let held = held.map_or_else(String::new, |held| format!(", {held}"));
-        let tail = if span.is_some_and(|(_, until)| ticks(until) < self.project.end()) || (span.is_none() && self.ruler.range().is_some()) { audio::Tail::Cut } else { self.song_tail() };
+        let tail = match span {
+            Some((_, until)) if ticks(until) < self.project.end() => audio::Tail::Cut,
+            Some(_) => self.song_tail(),
+            None => self.export_tail(extent),
+        };
         let count = self.project.tracks.len();
         if let Some(&track) = lineup.tracks().iter().find(|track| **track >= count) {
             return Err(absent((track, count)));

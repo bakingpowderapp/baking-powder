@@ -1,6 +1,6 @@
 use super::*;
 use super::clips::ChordDrag;
-use super::files::{ADD_ITEMS, EXPORT_ITEMS, FILE_ITEMS};
+use super::files::{ADD_ITEMS, EXPORT_ITEMS};
 use super::presets::{SavePanel, StockPanel};
 use super::transport::Latch;
 
@@ -689,7 +689,11 @@ impl App {
 
     pub(super) fn choose(&mut self, menu: Menu, index: usize) {
         match menu {
-            Menu::File => self.perform(FILE_ITEMS[index].0),
+            Menu::File => {
+                if let Some(action) = self.file_action(index) {
+                    self.perform(action);
+                }
+            }
             Menu::Export => self.export(EXPORT_ITEMS[index].0),
             Menu::Recent => {
                 if let Some(path) = self.disk.recent.get(index) {

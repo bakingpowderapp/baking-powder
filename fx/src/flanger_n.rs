@@ -4,6 +4,7 @@ use crate::params;
 use crate::silence::Silence;
 use crate::{Clock, Unit};
 use sdk::dsp::{self, DcBlock, Mix, Ring, settle};
+use std::f64::consts::TAU;
 
 const GLIDE_SECONDS: f64 = 0.030;
 const MIN_READ_DELAY: f64 = 1.5;
@@ -22,6 +23,8 @@ struct Knobs {
     center: f64,
     spread: f64,
     feedback: f32,
+    low_cut: f64,
+    low_cut_on: f32,
     high_cut: f32,
 }
 
@@ -33,6 +36,8 @@ impl Knobs {
             center: p.center_ms * 0.001 * sample_rate,
             spread: p.spread,
             feedback: dsp::shaped_feedback(p.feedback),
+            low_cut: (-TAU * p.low_cut_hz / sample_rate).exp(),
+            low_cut_on: f32::from(u8::from(p.cuts_lows())),
             high_cut: dsp::lp_coeff(p.high_cut_hz.min(NYQUIST_MARGIN * sample_rate), sample_rate),
         }
     }
@@ -44,6 +49,8 @@ impl Knobs {
         self.center += a * (target.center - self.center);
         self.spread += a * (target.spread - self.spread);
         self.feedback = settle(self.feedback, target.feedback, b);
+        self.low_cut += a * (target.low_cut - self.low_cut);
+        self.low_cut_on = settle(self.low_cut_on, target.low_cut_on, b);
         self.high_cut = settle(self.high_cut, target.high_cut, b);
     }
 
@@ -62,6 +69,12 @@ fn smoothed(phase: f64) -> f64 {
 
 fn slewed(from: f64, to: f64) -> f64 {
     from + (to - from).clamp(-MAX_READ_SLEW, MAX_READ_SLEW)
+}
+
+fn lows(x: f32, keep: f64, state: &mut f64) -> f64 {
+    let x = f64::from(x);
+    *state = x + keep * (*state - x);
+    *state
 }
 
 fn allpass_read(ring: &Ring, delay: f64, state: &mut f32) -> f32 {
@@ -83,12 +96,14 @@ struct Channel {
     allpass: f32,
     dc: DcBlock,
     darkened: f32,
+    swept_lows: f64,
+    dry_lows: f64,
     blown: bool,
 }
 
 impl Channel {
     fn new(samples: usize) -> Channel {
-        Channel { ring: Ring::new(samples), reading: None, allpass: 0.0, dc: DcBlock::default(), darkened: 0.0, blown: false }
+        Channel { ring: Ring::new(samples), reading: None, allpass: 0.0, dc: DcBlock::default(), darkened: 0.0, swept_lows: 0.0, dry_lows: 0.0, blown: false }
     }
 
     fn flush(&mut self) {
@@ -97,6 +112,8 @@ impl Channel {
         self.allpass = 0.0;
         self.dc = DcBlock::default();
         self.darkened = 0.0;
+        self.swept_lows = 0.0;
+        self.dry_lows = 0.0;
         self.blown = false;
     }
 
@@ -111,9 +128,12 @@ impl Channel {
         let delayed = allpass_read(&self.ring, at, &mut self.allpass);
         let back = (knobs.feedback * self.dc.tick(delayed, dc_pole)).tanh();
         self.darkened = dsp::one_pole_lp(x + back + tickle, knobs.high_cut, self.darkened);
-        self.blown |= !self.darkened.is_finite();
-        self.ring.push(dsp::finite(self.darkened));
-        0.5 * (x + delayed)
+        let on = f64::from(knobs.low_cut_on);
+        let lifted = (f64::from(self.darkened) - on * lows(self.darkened, knobs.low_cut, &mut self.swept_lows)) as f32;
+        let restored = (on * lows(x, knobs.low_cut, &mut self.dry_lows)) as f32;
+        self.blown |= !lifted.is_finite();
+        self.ring.push(dsp::finite(lifted));
+        0.5 * (x + delayed + restored)
     }
 }
 

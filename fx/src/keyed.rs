@@ -38,6 +38,7 @@ pub(crate) fn description(kind: Kind, key: &str) -> Option<&'static str> {
         (Kind::ChorusN, "highCutSlopeDb") => "how steeply highCutHz cuts the voices' summed copy, in dB per octave, flat with no bump at any",
         (Kind::FlangerN, "depth") => "sweep as a share of centerMs; 1 swings the delay from about 0 to twice centerMs",
         (Kind::FlangerN, "spread") => "right LFO phase ahead of the left; 1 is half a cycle, 180°, and 0 sweeps both alike",
+        (Kind::FlangerN, "lowCutHz") => "high-pass on the delay line's input, keeping lows out of the delayed sound and every pass of the feedback while the dry plays them at full level; 20 is off",
         (Kind::FlangerN, "highCutHz") => "low-pass on the delay line's input, darkening the delayed sound and every pass of the feedback",
         (Kind::Gate, "flip") => "invert gate: open below thresholdDb",
         (Kind::Gate, "returnDb") => "closing threshold offset below thresholdDb",

@@ -311,11 +311,6 @@ const fn squares<P, const N: usize>(mut cells: [Cell<P>; N], across: i32, span: 
     cells
 }
 
-pub const fn three_by_two<P, const N: usize>(cells: [Cell<P>; N]) -> [Cell<P>; N] {
-    let most = COLUMNS / 3;
-    squares(cells, 3, most - (COLUMNS - most) % 2)
-}
-
 pub const fn four_by_two<P, const N: usize>(cells: [Cell<P>; N]) -> [Cell<P>; N] {
     squares(cells, 4, COLUMNS / 4)
 }

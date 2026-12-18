@@ -24,7 +24,7 @@ A multi-platform DAW in Rust. Every rule here is 35 words at most.
 ## Look
 
 14. The Face is the 16 by 16 area that `coresynth` and each `fx` effect take.
-15. Drawing is rect fills in seven tones: white, black, and black at .25/.375/.5/.625/.75 (`Tone`); 
+15. Drawing is rect fills in seven tones: white, black, and black at .25/.375/.5/.625/.75 (`Tone`) 
 16. List text is left-aligned: options and names in a list start at one left edge, never centred.
 
 ## Sound

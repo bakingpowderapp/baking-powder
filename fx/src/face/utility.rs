@@ -15,7 +15,7 @@ pub(crate) const CELLS: [Cell<Utility>; 15] = [
     desc(off(inert(wide(value(Rise, 4, 10, "TAIL", params::utility::TAIL, MillisOffBelowHalf), 2), |p| !p.limit), CLIPPED), "Slow release for the SHARE of reduction; 0 is off; reads OFF while HARD CLIP is on"),
     desc(off(inert(wide(value(Rise, 4, 12, "SHARE", params::utility::SHARE, Percent), 2), |p| !p.limit), CLIPPED), "Reduction share assigned to TAIL; reads OFF while HARD CLIP is on"),
     desc(held(off(inert(wide(value(Rise, 5, 2, "LOOKAHEAD", params::utility::LOOKAHEAD, MillisTenth), 3), |p| !p.limit), CLIPPED)), "Limiter lookahead and latency; reads OFF while HARD CLIP is on"),
-    desc(off(inert(wide(switch(5, 5, LookaheadCurve::LABELS, "LIMIT", "LOOKAHEAD CURVE", choose!(LookaheadCurve::ALL, lookahead_curve)), 3), |p| !p.limit), CLIPPED), "Lookahead ramp: LINE linear in dB, CURVE smooth; reads OFF while HARD CLIP is on"),
+    desc(off(inert(wide(Cell { label: "CURVE", ..switch(5, 5, LookaheadCurve::LABELS, "LIMIT", "LOOKAHEAD CURVE", choose!(LookaheadCurve::ALL, lookahead_curve)) }, 3), |p| !p.limit), CLIPPED), "Lookahead ramp: LINE linear in dB, CURVE smooth; reads OFF while HARD CLIP is on"),
     desc(held(inert(wide(toggle(5, 8, "HARD CLIP", "LIMIT", "HARD CLIP", flag!(hard)), 3), |p| !p.limit)), "Hard-clip at the ceiling; no lookahead, release or latency"),
     desc(off(inert(wide(toggle(5, 11, "TRUE PEAK", "LIMIT", "TRUE PEAK", flag!(true_peak)), 3), |p| !p.limit), CLIPPED), "4x true-peak detection; needs about two samples of LOOKAHEAD; reads OFF while HARD CLIP is on"),
 ];

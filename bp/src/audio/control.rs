@@ -92,7 +92,7 @@ pub struct Audio {
     metronome: bool,
     range: Option<(f64, f64)>,
     end: Option<f64>,
-    swept: bool,
+    swept: u32,
     clip_hold: (Hold, Hold),
     blown: u64,
     mended: u64,
@@ -216,6 +216,7 @@ impl Audio {
             preview_progress: unpublished(),
             rehearsal_beat: unpublished(),
             ended: AtomicU32::new(UNENDED),
+            ends: AtomicU32::new(0),
             fuse: Fuse::new(),
         });
         let playhead = Arc::new(AtomicU64::new(pack(0.0, 0, 0)));
@@ -243,7 +244,7 @@ impl Audio {
             metronome: false,
             range: None,
             end: None,
-            swept: true,
+            swept: 0,
             clip_hold: (Hold::default(), Hold::default()),
             blown: 0,
             mended: 0,
@@ -336,7 +337,6 @@ impl Audio {
     pub fn play(&mut self, from: f64) {
         self.sweep();
         self.plays = self.plays.wrapping_add(1);
-        self.swept = false;
         self.from = from;
         self.mend(self.blown);
         self.link.send(Message::Play { from });
@@ -368,10 +368,11 @@ impl Audio {
     }
 
     fn sweep(&mut self) {
-        if self.swept || !self.ended() {
+        let ends = self.meters.ends.load(Ordering::Relaxed);
+        if ends == self.swept {
             return;
         }
-        self.swept = true;
+        self.swept = ends;
         self.link.send(Message::Sweep(self.fresh()));
     }
 

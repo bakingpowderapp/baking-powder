@@ -296,11 +296,17 @@ impl Renderer {
             Message::Key { bits } => self.table.key.store(bits, Ordering::Relaxed),
             Message::Metronome { on } => self.click = on,
             Message::Measure { song } => self.measuring = Some(song),
+            Message::Play { from } if self.closed_at.is_some() => {
+                self.plays = self.plays.wrapping_add(1);
+                self.deferred = Some(from);
+            }
             Message::Play { from } => {
+                self.plays = self.plays.wrapping_add(1);
                 self.span = None;
                 self.play(from);
             }
             Message::Export { from, lead, song } => {
+                self.plays = self.plays.wrapping_add(1);
                 self.span = Some((self.frame, self.frame + song as i64));
                 self.play(from);
                 self.frame -= lead as i64;
@@ -321,6 +327,7 @@ impl Renderer {
     }
 
     pub(super) fn stop(&mut self) {
+        self.deferred = None;
         self.release_active();
         self.release_tracks();
         if self.playing {
@@ -335,6 +342,7 @@ impl Renderer {
         self.stop();
         self.closed_at = Some(self.frame + self.output as i64);
         self.meters.ended.store(u32::from(self.plays), Ordering::Relaxed);
+        self.meters.ends.fetch_add(1, Ordering::Relaxed);
     }
 
     fn count_in(&self) -> usize {
@@ -361,7 +369,6 @@ impl Renderer {
             self.tail = Some(Outgoing::on(self.line().transport()));
         }
         self.playing = true;
-        self.plays = self.plays.wrapping_add(1);
         self.closed_at = None;
         self.meters.ended.store(UNENDED, Ordering::Relaxed);
         self.seek(from);
@@ -594,6 +601,10 @@ impl Renderer {
         if self.closed_at.take().is_some() {
             self.metronome.hush();
             self.closing.open();
+        }
+        if let Some(from) = self.deferred.take() {
+            self.span = None;
+            self.play(from);
         }
     }
 

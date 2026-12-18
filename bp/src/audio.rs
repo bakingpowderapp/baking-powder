@@ -229,6 +229,7 @@ struct Meters {
     preview_progress: AtomicU64,
     rehearsal_beat: AtomicU64,
     ended: AtomicU32,
+    ends: AtomicU32,
     fuse: Fuse,
 }
 

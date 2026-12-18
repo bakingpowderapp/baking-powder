@@ -337,7 +337,7 @@ impl App {
     }
 
     pub(super) fn firm_moved(&mut self, x: i32, y: i32) -> bool {
-        let lifted = self.ruler.firm_moved(self.ruler_zone(), x, y);
+        let lifted = self.ruler.firm_moved(self.ruler_zone(), y);
         self.firm_to(x) | lifted
     }
 
@@ -346,6 +346,7 @@ impl App {
             return false;
         };
         let lane = self.ruler_lane();
+        let x = x.clamp(lane.rect.x, lane.rect.x + lane.rect.w - 1);
         let end = lane.cell_end(lane.floored(x).max(0)).max(self.project.reach()).min(LONGEST_TICKS);
         if self.project.firm_end == Some(end) {
             return false;

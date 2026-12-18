@@ -103,11 +103,11 @@ impl Ruler {
         self.firm.map(|firm| firm.held)
     }
 
-    pub fn firm_moved(&mut self, zone: Rect, x: i32, y: i32) -> bool {
+    pub fn firm_moved(&mut self, zone: Rect, y: i32) -> bool {
         let Some(firm) = &mut self.firm else {
             return false;
         };
-        let lifted = !zone.contains(x, y);
+        let lifted = y < zone.y || y >= zone.y + zone.h;
         let changed = lifted != firm.lifted;
         firm.lifted = lifted;
         changed

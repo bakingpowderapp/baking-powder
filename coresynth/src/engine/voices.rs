@@ -143,7 +143,11 @@ impl Core {
     }
 
     fn motion_now(&self) -> MotionBlock {
-        MotionBlock::of(&self.params.motion, self.sample_clock, self.tempo, self.sample_rate)
+        let mut motion = MotionBlock::of(&self.params.motion, self.sample_clock, self.tempo, self.sample_rate);
+        if let Some((was, frames)) = &self.steered {
+            motion.follow(was, *frames);
+        }
+        motion
     }
 
     fn loudness(&self, voice: &Voice, motion: &MotionBlock) -> f64 {

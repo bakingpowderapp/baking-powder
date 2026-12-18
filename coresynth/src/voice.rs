@@ -1,4 +1,4 @@
-use crate::engine::{Drift, Heat, Scatter};
+use crate::engine::{Drift, Ease, Heat, Scatter};
 use crate::osc::StepRing;
 use crate::params::{Motion, Params};
 use sdk::dsp::{Halfband, OnePoleHp};
@@ -58,6 +58,7 @@ pub struct Moving {
     pub drift: [f64; Motion::LFOS],
     pub keyed: [Memo<(f64, f64), f64>; Motion::LFOS],
     pub envs: [Adsr; Motion::ENVS],
+    pub ease: Ease,
 }
 
 impl Moving {
@@ -81,6 +82,15 @@ impl Moving {
         }
     }
 
+    pub fn idle(&mut self) {
+        for env in &mut self.envs {
+            env.tick();
+        }
+        self.rate_mod = [0.0; Motion::LFOS];
+        self.amount_mod = [0.0; Motion::LFOS];
+        self.ease.play();
+    }
+
     pub fn rest(&mut self) {
         for env in &mut self.envs {
             env.rest();
@@ -88,6 +98,7 @@ impl Moving {
         self.rate_mod = [0.0; Motion::LFOS];
         self.amount_mod = [0.0; Motion::LFOS];
         self.drift = [0.0; Motion::LFOS];
+        self.ease = Ease::default();
     }
 }
 

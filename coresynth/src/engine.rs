@@ -22,6 +22,7 @@ mod voices;
 
 pub(crate) use drift::Drift;
 pub(crate) use heat::Heat;
+pub(crate) use motion::Ease;
 pub(crate) use scatter::Scatter;
 
 use amounts::Amounts;
@@ -293,6 +294,7 @@ pub struct Core {
     mix_l: Vec<f64>,
     mix_r: Vec<f64>,
     tempo: Tempo,
+    steered: Option<(MotionBlock, usize)>,
 }
 
 fn midi_to_hz(midi: f64) -> f64 {
@@ -464,6 +466,7 @@ impl Core {
             mix_l: vec![0.0; CAPACITY],
             mix_r: vec![0.0; CAPACITY],
             tempo: Tempo::new(sample_rate),
+            steered: None,
         };
         core.respread();
         core
@@ -661,6 +664,8 @@ impl Core {
             }
             if c.motion.on {
                 m = c.motion.sums(v, i, &curves.runs);
+            } else {
+                v.motion.idle();
             }
             if lagged || eased || swayed || c.motion.moves_levels {
                 (scales, audible) = levelled(&sound, osc_scale, level_mod, &m);

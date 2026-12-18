@@ -7,6 +7,7 @@ pub(super) fn slew_alpha(ms: f64, sample_rate: f64) -> Option<f64> {
 
 impl Core {
     pub(super) fn prepare(&mut self, n: usize) -> Block {
+        let motion = self.steer(n);
         let p = self.params;
         self.ramps.aim(&p, self.heard);
         let oscs = p.oscs();
@@ -17,7 +18,7 @@ impl Core {
         let mod_level = mod_levels(&modulation);
         let mod_tune = modulation.tunes();
         let pure: [bool; OSCS] = std::array::from_fn(|k| oscs[k].pure());
-        let fm_on: [bool; OSCS] = std::array::from_fn(|k| oscs[k].fm > 0.0 || p.motion.moves(Target::fm_of(k)) || self.ramps.fm_leaving(k));
+        let fm_on: [bool; OSCS] = std::array::from_fn(|k| oscs[k].fm > 0.0 || p.motion.moves(Target::fm_of(k)) || self.ramps.fm_leaving(k) || motion.holds(Target::fm_of(k)));
         let noise = p.noise;
         if noise.on && !self.last_noise_on && !self.ramps.noise_lingers() {
             self.noise_smooth = NoiseSmooth { level: noise.level, tone: noise.tone, width: noise.width, high_pass_hz: noise.high_pass_hz, low_pass_hz: noise.low_pass_hz };
@@ -33,7 +34,7 @@ impl Core {
             s.low_pass_hz += a * (noise.low_pass_hz - s.low_pass_hz);
         }
         let hissing = noise.on || self.ramps.noise_fading();
-        let noise_audible = hissing && (noise.level > 0.0 || self.noise_smooth.level > 1e-4 || p.motion.moves(Target::Noise));
+        let noise_audible = hissing && (noise.level > 0.0 || self.noise_smooth.level > 1e-4 || p.motion.moves(Target::Noise) || motion.holds(Target::Noise));
         self.drift_depth.follow(&p.analog, &self.tempo, self.sample_clock, self.heard);
         let drift = DriftPlan::of(&p.analog, &self.drift_depth);
         self.respread();
@@ -49,7 +50,7 @@ impl Core {
         }
         self.last_filter_on = filter.on;
         self.last_filter_mode = filter.mode;
-        let audible: [bool; OSCS] = std::array::from_fn(|k| comp[k] > 0.0 && (oscs[k].level > 0.0 || mod_level[k] != 0.0 || p.motion.moves(level_target(k))) || self.ramps.leaving(k));
+        let audible: [bool; OSCS] = std::array::from_fn(|k| comp[k] > 0.0 && (oscs[k].level > 0.0 || mod_level[k] != 0.0 || p.motion.moves(level_target(k)) || motion.holds(level_target(k))) || self.ramps.leaving(k));
         let source_audible = audible.contains(&true) || noise_audible;
         let filter_on = filter.on;
         let filter_fm_on = filter_on && (filter.fm != 0.0 || self.amounts.fm_sounding());
@@ -136,7 +137,6 @@ impl Core {
                 }
             }
         }
-        let motion = MotionBlock::of(&p.motion, self.sample_clock, self.tempo, sample_rate);
         if self.voices.iter().any(|voice| voice.active) {
             motion.trace(&mut self.curves.runs, n);
         }

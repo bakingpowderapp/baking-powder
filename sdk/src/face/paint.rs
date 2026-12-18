@@ -5,6 +5,10 @@ const GRIP_LINE_W: i32 = 13;
 const GRIP_LINES: [i32; 3] = [10, 14, 18];
 const ARROW_W: i32 = 5;
 const ARROW_RISE: i32 = 6;
+const MARK_W: i32 = 3;
+const MARK_H: i32 = MARK_W / 2 + 1;
+const MARK_INSET: i32 = FRAME + 1;
+const MARK_LANE: i32 = MARK_INSET + MARK_W;
 const BRACKET: i32 = 5;
 const BRACKET_INSET: i32 = 2;
 const TITLE_INSET: i32 = 3;
@@ -216,15 +220,23 @@ pub(super) fn fill_rows(centre: bool, travel: f64, height: i32) -> Option<(i32, 
     if centre { fill_centre(travel, height) } else { fill_rise(travel, height) }
 }
 
-pub(super) fn draw_arrow(list: &mut DrawList, inner: Rect, fill: Option<(i32, i32, i32)>, ink: Tone, scale: i32) {
-    for row in 0..=ARROW_W / 2 {
-        let w = (ARROW_W - 2 * row) * scale;
+fn draw_wedge(list: &mut DrawList, x: i32, y: i32, w: i32, band: (i32, i32), ink: Tone, scale: i32) {
+    for row in 0..=w / 2 {
         for line in 0..scale {
-            let y = inner.h - (ARROW_RISE - row) * scale + line;
-            let filled = fill.is_some_and(|(lo, hi, _)| (lo..=hi).contains(&y));
-            list.fill(Rect::new(inner.x + (inner.w - w) / 2, inner.y + y, w, 1), if filled { Tone::Ground } else { ink });
+            let top = y + row * scale + line;
+            let tone = if top >= band.0 && top < band.1 { Tone::Ground } else { ink };
+            list.fill(Rect::new(x + row * scale, top, (w - 2 * row) * scale, 1), tone);
         }
     }
+}
+
+pub(super) fn draw_arrow(list: &mut DrawList, inner: Rect, fill: Option<(i32, i32, i32)>, ink: Tone, scale: i32) {
+    let band = fill.map_or(NO_BAND, |(lo, hi, _)| (inner.y + lo, inner.y + hi + 1));
+    draw_wedge(list, inner.x + (inner.w - ARROW_W * scale) / 2, inner.y + inner.h - ARROW_RISE * scale, ARROW_W, band, ink, scale);
+}
+
+fn draw_mark(list: &mut DrawList, inner: Rect, band: (i32, i32), ink: Tone) {
+    draw_wedge(list, inner.x + inner.w - MARK_LANE, inner.y + (inner.h - MARK_H) / 2, MARK_W, band, ink, 1);
 }
 
 pub(super) fn draw_brackets(list: &mut DrawList, inner: Rect, ink: Tone, scale: i32) {
@@ -358,11 +370,11 @@ pub(super) struct Room {
 pub(super) fn draw_pair_cell(list: &mut DrawList, rect: Rect, main: Room, strip: Room) {
     let (upper, lower) = (part_rect(rect, Some(Place::Main)), part_rect(rect, Some(Place::Strip)));
     let scale = label_scale(upper);
-    draw_room(list, upper, main, scale);
-    draw_room(list, lower, strip, strip_scale(lower, scale));
+    draw_room(list, upper, main, Place::Main, scale);
+    draw_room(list, lower, strip, Place::Strip, strip_scale(lower, scale));
 }
 
-fn draw_room(list: &mut DrawList, rect: Rect, room: Room, scale: i32) {
+fn draw_room(list: &mut DrawList, rect: Rect, room: Room, place: Place, scale: i32) {
     let inner = interior(rect);
     list.frame(rect, FRAME, Tone::Ink100);
     if room.hovered {
@@ -370,7 +382,7 @@ fn draw_room(list: &mut DrawList, rect: Rect, room: Room, scale: i32) {
     }
     let lit = room.side.as_ref().is_some_and(|side| side.lit);
     if let Some(side) = room.side {
-        draw_side(list, inner, side, scale);
+        draw_side(list, inner, side, place, scale);
     }
     if room.picked {
         list.frame(inner, FRAME, if lit { Tone::Ground } else { Tone::Ink100 });
@@ -382,7 +394,14 @@ fn marker_fits(inner: Rect, scale: i32) -> bool {
     (inner.h - text_h) / 2 + text_h < inner.h - ARROW_RISE * scale
 }
 
-fn draw_side(list: &mut DrawList, inner: Rect, side: Side, scale: i32) {
+fn words_rect(inner: Rect, place: Place) -> Rect {
+    match place {
+        Place::Main => inner,
+        Place::Strip => Rect::new(inner.x, inner.y, inner.w - MARK_LANE, inner.h),
+    }
+}
+
+fn draw_side(list: &mut DrawList, inner: Rect, side: Side, place: Place, scale: i32) {
     if side.lit {
         list.fill(inner, Tone::Ink100);
     }
@@ -395,12 +414,15 @@ fn draw_side(list: &mut DrawList, inner: Rect, side: Side, scale: i32) {
         }
         None => NO_BAND,
     };
-    let text = fit_scaled(&side.text, inner.w, scale);
-    let x = inner.x + (inner.w - font::width(&text, scale)) / 2;
+    let words = words_rect(inner, place);
+    let text = fit_scaled(&side.text, words.w, scale);
+    let x = words.x + (words.w - font::width(&text, scale)) / 2;
     let y = inner.y + (inner.h - font::GLYPH_H * scale) / 2;
     list.text_band(x, y, &text, band.0, band.1, Tone::Ground, ink, scale);
-    if side.menu && marker_fits(inner, scale) {
-        draw_arrow(list, inner, side.level, ink, scale);
+    match place {
+        Place::Main if side.menu && marker_fits(inner, scale) => draw_arrow(list, inner, side.level, ink, scale),
+        Place::Strip if side.menu => draw_mark(list, inner, band, ink),
+        _ => {}
     }
     if side.steps {
         let inset = CHEVRON_INSET * scale;

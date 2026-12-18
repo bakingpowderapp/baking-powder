@@ -578,6 +578,14 @@ impl App {
         (x - left, y - top)
     }
 
+    pub(super) fn wave_bounds(&self) -> Rect {
+        self.window_from(self.wave_face_origin())
+    }
+
+    pub(super) fn window_from(&self, (left, top): (i32, i32)) -> Rect {
+        Rect::new(-left, -top, self.width, self.height)
+    }
+
     pub(super) fn browser_cell(&self) -> Rect {
         if self.browser_big() { Rect::new(0, RAIL_H, self.width, self.height - RAIL_H) } else { self.aside_cell() }
     }

@@ -416,6 +416,16 @@ impl App {
         face::draw_word_cell(&mut self.list, all, ALL, false, self.hover == Hover::WaveAll);
     }
 
+    pub(super) fn draw_wave_list(&mut self) {
+        let Some(file) = self.shown_file().cloned() else {
+            return;
+        };
+        let bounds = self.wave_bounds();
+        self.list.transform(self.wave_face_origin(), 1.0);
+        self.wave_face.draw_band_list(&mut self.list, &FILE_BAND, &file, bounds);
+        self.list.transform((0, 0), 1.0);
+    }
+
     fn draw_span_lane(&mut self, shown: &ShownWave, spans: &[Span], lane: Rect) {
         let inner = face::interior(lane);
         let (half, zero) = (inner.h / 2, inner.y + inner.h / 2);

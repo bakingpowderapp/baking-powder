@@ -430,6 +430,16 @@ impl App {
         self.list.clip(Some(viewport));
     }
 
+    pub(super) fn draw_lfo_list(&mut self, lane: usize) {
+        let (Some((origin, bounds)), Some((host, armed))) = (self.lfo_seat(lane), self.automations().get(lane).cloned()) else {
+            return;
+        };
+        let entry = self.lane_lfo(host, &armed);
+        self.list.transform(origin, 1.0);
+        self.lfo_face.draw_band_list(&mut self.list, lfo_band(&entry), &entry, bounds);
+        self.list.transform((0, 0), 1.0);
+    }
+
     pub(super) fn draw_volume(&mut self, track: usize, tile: Rect) {
         self.list.frame(tile_volume(tile), BORDER, Tone::Ink100);
         let inner = volume_inner(tile);

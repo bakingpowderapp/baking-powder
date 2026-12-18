@@ -418,10 +418,10 @@ impl App {
                 let (cx, cy) = self.column_point(column, x, y);
                 self.column_rack(column).on_panel(cx, cy).then_some(column.hover())
             }
-            List::Lfo(lane) => self.lfo_point(lane, x, y).filter(|&(lx, ly)| self.lfo_face.on_panel(lx, ly, face::NO_READOUT, &LFO_BAND)).map(|_| Hover::Lfo(lane)),
+            List::Lfo(lane) => self.lfo_point(lane, x, y).filter(|&((lx, ly), bounds)| self.lfo_face.on_panel(lx, ly, face::NO_READOUT, bounds, &LFO_BAND)).map(|_| Hover::Lfo(lane)),
             List::Wave => {
                 let (wx, wy) = self.wave_point(x, y);
-                self.wave_face.on_panel(wx, wy, face::NO_READOUT, &FILE_BAND).then_some(Hover::Wave)
+                (self.shown_file().is_some() && self.wave_face.on_panel(wx, wy, face::NO_READOUT, self.wave_bounds(), &FILE_BAND)).then_some(Hover::Wave)
             }
         }
     }

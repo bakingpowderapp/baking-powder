@@ -57,7 +57,7 @@ impl App {
     pub(super) fn face_hover(&mut self, x: i32, y: i32) -> bool {
         let point = (self.hover == Hover::Face).then(|| self.face_point(x, y));
         let Some((host, row)) = self.shown() else {
-            return self.face.hover(point, self.readout_rows(), &face::EMPTY);
+            return self.face.hover(point, self.readout_rows(), face::BOUNDS, &face::EMPTY);
         };
         self.project.rack(host)[row].faced().hover(&mut self.face, point)
     }

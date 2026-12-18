@@ -1098,25 +1098,25 @@ impl App {
 
     pub(super) fn wave_down(&mut self, x: i32, y: i32) -> bool {
         let unpicked = self.unpick_wave();
-        let (px, py) = self.wave_point(x, y);
+        let ((px, py), bounds) = (self.wave_point(x, y), self.wave_bounds());
         let bpm = self.project.bpm;
         if self.shift && !self.wave_face.panel_open() {
             return unpicked | self.wave_face.hovered_cell().is_some_and(|index| self.default_cell(index));
         }
-        unpicked | self.with_file(|wave_face, file| wave_face.down(px, py, face::NO_READOUT, &FILE_BAND, file, bpm))
+        unpicked | self.with_file(|wave_face, file| wave_face.down(px, py, face::NO_READOUT, bounds, &FILE_BAND, file, bpm))
     }
 
     pub(super) fn wave_moved(&mut self, x: i32, y: i32) -> bool {
-        let (px, py) = self.wave_point(x, y);
-        self.with_file(|wave_face, file| wave_face.moved(px, py, face::NO_READOUT, &FILE_BAND, file))
+        let ((px, py), bounds) = (self.wave_point(x, y), self.wave_bounds());
+        self.with_file(|wave_face, file| wave_face.moved(px, py, face::NO_READOUT, bounds, &FILE_BAND, file))
     }
 
     pub(super) fn wave_up(&mut self, x: i32, y: i32) -> bool {
         if !self.wave_face.dragging() && !self.wave_face.panel_open() {
             return false;
         }
-        let (px, py) = self.wave_point(x, y);
-        self.with_file(|wave_face, file| wave_face.up(px, py, face::NO_READOUT, &FILE_BAND, file))
+        let ((px, py), bounds) = (self.wave_point(x, y), self.wave_bounds());
+        self.with_file(|wave_face, file| wave_face.up(px, py, face::NO_READOUT, bounds, &FILE_BAND, file))
     }
 
     fn default_cell(&mut self, index: usize) -> bool {
@@ -1146,9 +1146,9 @@ impl App {
     }
 
     pub(super) fn file_wheel(&mut self, x: i32, y: i32, turn: face::Turn) -> bool {
-        let (px, py) = self.wave_point(x, y);
+        let ((px, py), bounds) = (self.wave_point(x, y), self.wave_bounds());
         let (shift, bpm) = (self.shift, self.project.bpm);
-        self.with_file(|wave_face, file| wave_face.wheel(px, py, turn, face::NO_READOUT, &FILE_BAND, file, shift, bpm))
+        self.with_file(|wave_face, file| wave_face.wheel(px, py, turn, face::NO_READOUT, bounds, &FILE_BAND, file, shift, bpm))
     }
 
     pub(super) fn head_down(&mut self, x: i32) -> bool {
@@ -1179,7 +1179,8 @@ impl App {
 
     pub(super) fn wave_hover(&mut self, x: i32, y: i32) -> bool {
         let point = (self.hover == Hover::Wave || self.wave_face.dragging()).then(|| self.wave_point(x, y));
-        self.wave_face.hover(point, face::NO_READOUT, &FILE_BAND)
+        let bounds = self.wave_bounds();
+        self.wave_face.hover(point, face::NO_READOUT, bounds, &FILE_BAND)
     }
 
     pub(super) fn wave_hover_at(&self, x: i32, y: i32) -> Option<Hover> {

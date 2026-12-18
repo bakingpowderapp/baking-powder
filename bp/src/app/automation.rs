@@ -336,10 +336,20 @@ impl App {
         self.regain_strip(held);
     }
 
-    pub(super) fn lfo_point(&self, lane: usize, x: i32, y: i32) -> Option<(i32, i32)> {
+    pub(super) fn lfo_seat(&self, lane: usize) -> Option<((i32, i32), Rect)> {
+        self.automations().get(lane).filter(|(_, armed)| armed.lfo.is_none())?;
         let slot = self.strips().into_iter().position(|strip| strip == Strip::Curve(lane))?;
-        let (ox, oy) = lfo_origin(self.track_tile(slot));
-        Some((x - ox, y - oy))
+        let origin = lfo_origin(self.track_tile(slot));
+        Some((origin, self.window_from(origin)))
+    }
+
+    pub(super) fn lfo_point(&self, lane: usize, x: i32, y: i32) -> Option<((i32, i32), Rect)> {
+        self.lfo_seat(lane).map(|((ox, oy), bounds)| ((x - ox, y - oy), bounds))
+    }
+
+    fn hover_strip(&mut self, lane: usize, x: i32, y: i32) -> bool {
+        let seat = self.lfo_point(lane, x, y);
+        self.lfo_face.hover(seat.map(|(point, _)| point), face::NO_READOUT, seat.map_or(face::BOUNDS, |(_, bounds)| bounds), &LFO_BAND)
     }
 
     fn with_lfo(&mut self, host: Host, armed: &Armed, act: impl FnOnce(&mut Face, &mut Sketch, &mut LaneLfo) -> bool) -> bool {
@@ -354,12 +364,12 @@ impl App {
         let Some((host, armed)) = self.automations().get(lane).filter(|(_, armed)| armed.lfo.is_none()).cloned() else {
             return false;
         };
-        let Some((lx, ly)) = self.lfo_point(lane, x, y) else {
+        let Some(((lx, ly), bounds)) = self.lfo_point(lane, x, y) else {
             return false;
         };
         let bpm = self.project.bpm;
         self.lfo_strip = Some(lane);
-        let changed = self.with_lfo(host, &armed, |cells, _, lfo| cells.down(lx, ly, face::NO_READOUT, lfo_band(lfo), lfo, bpm));
+        let changed = self.with_lfo(host, &armed, |cells, _, lfo| cells.down(lx, ly, face::NO_READOUT, bounds, lfo_band(lfo), lfo, bpm));
         if !self.project.lock {
             self.settle_lane(host, &armed, !self.lfo_face.dragging() && !self.lfo_face.panel_open());
         }
@@ -373,10 +383,10 @@ impl App {
         let Some((host, armed)) = self.automations().get(lane).filter(|(_, armed)| armed.lfo.is_none()).cloned() else {
             return false;
         };
-        let Some((lx, ly)) = self.lfo_point(lane, x, y) else {
+        let Some(((lx, ly), bounds)) = self.lfo_point(lane, x, y) else {
             return false;
         };
-        let changed = self.with_lfo(host, &armed, |cells, _, lfo| cells.moved(lx, ly, face::NO_READOUT, lfo_band(lfo), lfo));
+        let changed = self.with_lfo(host, &armed, |cells, _, lfo| cells.moved(lx, ly, face::NO_READOUT, bounds, lfo_band(lfo), lfo));
         if !self.project.lock {
             self.settle_lane(host, &armed, false);
         }
@@ -387,12 +397,12 @@ impl App {
         let Some((host, armed)) = self.automations().get(lane).filter(|(_, armed)| armed.lfo.is_none()).cloned() else {
             return false;
         };
-        let Some((lx, ly)) = self.lfo_point(lane, x, y) else {
+        let Some(((lx, ly), bounds)) = self.lfo_point(lane, x, y) else {
             return false;
         };
         let (shift, bpm) = (self.shift, self.project.bpm);
         self.lfo_strip = Some(lane);
-        let changed = self.with_lfo(host, &armed, |cells, _, lfo| cells.wheel(lx, ly, turn, face::NO_READOUT, lfo_band(lfo), lfo, shift, bpm));
+        let changed = self.with_lfo(host, &armed, |cells, _, lfo| cells.wheel(lx, ly, turn, face::NO_READOUT, bounds, lfo_band(lfo), lfo, shift, bpm));
         if changed && !self.project.lock {
             self.settle_lane(host, &armed, true);
         }
@@ -408,10 +418,10 @@ impl App {
             self.lfo_strip = None;
             return false;
         };
-        let Some((lx, ly)) = self.lfo_point(lane, x, y) else {
+        let Some(((lx, ly), bounds)) = self.lfo_point(lane, x, y) else {
             return false;
         };
-        let changed = self.with_lfo(host, &armed, |cells, _, lfo| cells.up(lx, ly, face::NO_READOUT, lfo_band(lfo), lfo));
+        let changed = self.with_lfo(host, &armed, |cells, _, lfo| cells.up(lx, ly, face::NO_READOUT, bounds, lfo_band(lfo), lfo));
         if !self.project.lock {
             self.settle_lane(host, &armed, true);
         }
@@ -431,15 +441,14 @@ impl App {
             let Some(row) = self.lfo_strip else {
                 return false;
             };
-            let point = self.lfo_point(row, x, y);
-            return self.lfo_face.hover(point, face::NO_READOUT, &LFO_BAND);
+            return self.hover_strip(row, x, y);
         }
         match self.hover {
             Hover::Lfo(row) => {
                 self.lfo_strip = Some(row);
-                self.lfo_face.hover(self.lfo_point(row, x, y), face::NO_READOUT, &LFO_BAND)
+                self.hover_strip(row, x, y)
             }
-            _ => self.lfo_face.hover(None, face::NO_READOUT, &LFO_BAND),
+            _ => self.lfo_face.hover(None, face::NO_READOUT, face::BOUNDS, &LFO_BAND),
         }
     }
 
@@ -447,7 +456,7 @@ impl App {
         let Some((host, parent)) = self.automations().get(lane).filter(|(_, armed)| armed.lfo.is_none()).cloned() else {
             return false;
         };
-        let Some((lx, ly)) = self.lfo_point(lane, x, y) else {
+        let Some(((lx, ly), _)) = self.lfo_point(lane, x, y) else {
             return false;
         };
         let entry = self.lane_lfo(host, &parent);

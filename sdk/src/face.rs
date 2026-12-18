@@ -23,6 +23,7 @@ use Kind::*;
 pub const FRAME: i32 = 2;
 pub const W: i32 = COLUMNS * PITCH + FRAME;
 pub const H: i32 = ROWS * PITCH + FRAME;
+pub const BOUNDS: Rect = Rect::new(0, 0, W, H);
 pub const CELL: i32 = 33;
 pub const PITCH: i32 = CELL - FRAME;
 pub const COLUMNS: i32 = 16;
@@ -217,23 +218,23 @@ impl<P: Cells> Faced for P {
     }
 
     fn hover(&self, face: &mut Face, point: Option<(i32, i32)>) -> bool {
-        face.hover(point, P::READOUT_ROWS, P::CELLS)
+        face.hover(point, P::READOUT_ROWS, BOUNDS, P::CELLS)
     }
 
     fn down(&mut self, face: &mut Face, x: i32, y: i32, bpm: f64) -> bool {
-        face.down(x, y, P::READOUT_ROWS, P::CELLS, self, bpm)
+        face.down(x, y, P::READOUT_ROWS, BOUNDS, P::CELLS, self, bpm)
     }
 
     fn moved(&mut self, face: &mut Face, x: i32, y: i32) -> bool {
-        face.moved(x, y, P::READOUT_ROWS, P::CELLS, self)
+        face.moved(x, y, P::READOUT_ROWS, BOUNDS, P::CELLS, self)
     }
 
     fn wheel(&mut self, face: &mut Face, x: i32, y: i32, turn: Turn, coarse: bool, bpm: f64) -> bool {
-        face.wheel(x, y, turn, P::READOUT_ROWS, P::CELLS, self, coarse, bpm)
+        face.wheel(x, y, turn, P::READOUT_ROWS, BOUNDS, P::CELLS, self, coarse, bpm)
     }
 
     fn up(&mut self, face: &mut Face, x: i32, y: i32) -> bool {
-        face.up(x, y, P::READOUT_ROWS, P::CELLS, self)
+        face.up(x, y, P::READOUT_ROWS, BOUNDS, P::CELLS, self)
     }
 
     fn begin(&self, face: &mut Face, first: Option<char>) -> bool {
@@ -279,11 +280,11 @@ impl<P: Cells> Faced for P {
     }
 
     fn stuck_at(&self, face: &Face, x: i32, y: i32) -> bool {
-        face.stuck_at(x, y, P::READOUT_ROWS, P::CELLS, self)
+        face.stuck_at(x, y, P::READOUT_ROWS, BOUNDS, P::CELLS, self)
     }
 
     fn on_panel(&self, face: &Face, x: i32, y: i32) -> bool {
-        face.on_panel(x, y, P::READOUT_ROWS, P::CELLS)
+        face.on_panel(x, y, P::READOUT_ROWS, BOUNDS, P::CELLS)
     }
 
     fn automatable_of(&self, band: &str, param: &str) -> Option<(usize, &'static str, &'static str)> {
@@ -446,11 +447,11 @@ impl Face {
         self.options(cell).into_iter().enumerate().filter(|(option, _)| withheld != Some(*option)).collect()
     }
 
-    fn cell_panel<P>(&self, rows: i32, cell: &Cell<P>, panel: Panel) -> Popup {
-        let (options, face) = (self.panel_options(cell, panel), Rect::new(0, 0, W, H));
+    fn cell_panel<P>(&self, rows: i32, bounds: Rect, cell: &Cell<P>, panel: Panel) -> Popup {
+        let options = self.panel_options(cell, panel);
         match cell.place {
-            Some(_) => square_panel(cell_rect(cell, rows), &options, cell.icon_w(), face),
-            None => drop_panel(area(cell, rows), &options, cell.icon_w(), face),
+            Some(_) => square_panel(cell_rect(cell, rows), &options, cell.icon_w(), bounds),
+            None => drop_panel(area(cell, rows), &options, cell.icon_w(), bounds),
         }
     }
 
@@ -501,8 +502,8 @@ impl Face {
         Moves { back: self.moves(cell, patch, -1, self.bpm), forth: self.moves(cell, patch, 1, self.bpm) }
     }
 
-    pub fn stuck_at<P>(&self, x: i32, y: i32, rows: i32, cells: &[Cell<P>], patch: &P) -> bool {
-        let Hit::End(index, direction) = self.hit(x, y, rows, cells) else {
+    pub fn stuck_at<P>(&self, x: i32, y: i32, rows: i32, bounds: Rect, cells: &[Cell<P>], patch: &P) -> bool {
+        let Hit::End(index, direction) = self.hit(x, y, rows, bounds, cells) else {
             return false;
         };
         self.live(cells, patch, index).is_some_and(|index| cells[index].kind == Pick && !self.moves(&cells[index], patch, direction, self.bpm))
@@ -712,8 +713,11 @@ impl Face {
         for index in 0..cells.len() {
             self.draw_cell(list, NO_READOUT, cells, index, patch);
         }
+    }
+
+    pub fn draw_band_list<P>(&self, list: &mut DrawList, cells: &[Cell<P>], patch: &P, bounds: Rect) {
         if let Some(panel) = self.panel {
-            self.draw_panel(list, NO_READOUT, cells, panel, patch);
+            self.draw_panel(list, NO_READOUT, bounds, cells, panel, patch);
         }
     }
 
@@ -725,17 +729,17 @@ impl Face {
         self.panel.take().is_some()
     }
 
-    pub fn on_panel<P>(&self, x: i32, y: i32, rows: i32, cells: &[Cell<P>]) -> bool {
-        matches!(self.hit(x, y, rows, cells), Hit::Choice(..) | Hit::Panel)
+    pub fn on_panel<P>(&self, x: i32, y: i32, rows: i32, bounds: Rect, cells: &[Cell<P>]) -> bool {
+        matches!(self.hit(x, y, rows, bounds, cells), Hit::Choice(..) | Hit::Panel)
     }
 
     pub fn take_act(&mut self) -> Option<Act> {
         self.act.take()
     }
 
-    fn hit<P>(&self, x: i32, y: i32, rows: i32, cells: &[Cell<P>]) -> Hit {
+    fn hit<P>(&self, x: i32, y: i32, rows: i32, bounds: Rect, cells: &[Cell<P>]) -> Hit {
         if let Some(panel) = self.panel {
-            let popup = cells.get(panel.cell).map(|cell| self.cell_panel(rows, cell, panel)).filter(|popup| popup.rect.contains(x, y));
+            let popup = cells.get(panel.cell).map(|cell| self.cell_panel(rows, bounds, cell, panel)).filter(|popup| popup.rect.contains(x, y));
             return match popup {
                 Some(popup) => option_at(popup, x, y).map_or(Hit::Panel, |index| Hit::Choice(panel.cell, index)),
                 None => Hit::Nothing,
@@ -758,15 +762,15 @@ impl Face {
         Hit::Cell(index)
     }
 
-    pub fn hover<P>(&mut self, point: Option<(i32, i32)>, rows: i32, cells: &[Cell<P>]) -> bool {
-        let hit = point.map_or(Hit::Nothing, |(x, y)| self.hit(x, y, rows, cells));
+    pub fn hover<P>(&mut self, point: Option<(i32, i32)>, rows: i32, bounds: Rect, cells: &[Cell<P>]) -> bool {
+        let hit = point.map_or(Hit::Nothing, |(x, y)| self.hit(x, y, rows, bounds, cells));
         let changed = hit != self.hover || self.nudged.take().is_some();
         self.hover = hit;
         changed
     }
 
-    pub fn down<P>(&mut self, x: i32, y: i32, rows: i32, cells: &[Cell<P>], patch: &mut P, bpm: f64) -> bool {
-        let hit = self.hit(x, y, rows, cells);
+    pub fn down<P>(&mut self, x: i32, y: i32, rows: i32, bounds: Rect, cells: &[Cell<P>], patch: &mut P, bpm: f64) -> bool {
+        let hit = self.hit(x, y, rows, bounds, cells);
         self.hover = hit;
         self.nudged = None;
         if let Some(panel) = self.panel {
@@ -862,11 +866,11 @@ impl Face {
         true
     }
 
-    pub fn wheel<P>(&mut self, x: i32, y: i32, turn: Turn, rows: i32, cells: &[Cell<P>], patch: &mut P, coarse: bool, bpm: f64) -> bool {
+    pub fn wheel<P>(&mut self, x: i32, y: i32, turn: Turn, rows: i32, bounds: Rect, cells: &[Cell<P>], patch: &mut P, coarse: bool, bpm: f64) -> bool {
         if self.drag.is_some() {
             return false;
         }
-        let index = match self.hit(x, y, rows, cells) {
+        let index = match self.hit(x, y, rows, bounds, cells) {
             Hit::Cell(index) | Hit::End(index, _) => index,
             Hit::Choice(..) | Hit::Panel | Hit::Nothing => return false,
         };
@@ -884,9 +888,9 @@ impl Face {
         (0..steps.abs()).fold(false, |turned, _| self.nudge_at(cells, patch, index, steps.signum(), coarse, bpm) | turned)
     }
 
-    pub fn moved<P>(&mut self, x: i32, y: i32, rows: i32, cells: &[Cell<P>], patch: &mut P) -> bool {
+    pub fn moved<P>(&mut self, x: i32, y: i32, rows: i32, bounds: Rect, cells: &[Cell<P>], patch: &mut P) -> bool {
         let Some(drag) = &mut self.drag else {
-            return self.hover(Some((x, y)), rows, cells);
+            return self.hover(Some((x, y)), rows, bounds, cells);
         };
         let Some(cell) = cells.get(drag.cell) else {
             return false;
@@ -904,13 +908,13 @@ impl Face {
         true
     }
 
-    pub fn up<P>(&mut self, x: i32, y: i32, rows: i32, cells: &[Cell<P>], patch: &mut P) -> bool {
+    pub fn up<P>(&mut self, x: i32, y: i32, rows: i32, bounds: Rect, cells: &[Cell<P>], patch: &mut P) -> bool {
         if let Some(drag) = self.drag.take() {
-            self.hover = self.hit(x, y, rows, cells);
+            self.hover = self.hit(x, y, rows, bounds, cells);
             if !drag.armed && drag.again {
                 if let Some(menu) = cells.get(drag.cell).and_then(|cell| cell.menu) {
                     self.panel = Some(Panel { cell: drag.cell, pressed: None, menu: Some(offered_mask(&menu, patch)) });
-                    self.hover = self.hit(x, y, rows, cells);
+                    self.hover = self.hit(x, y, rows, bounds, cells);
                 } else if self.keyed {
                     self.entry = Some(Entry { cell: drag.cell, text: Typed::default() });
                 } else {
@@ -926,7 +930,7 @@ impl Face {
         let Some(pressed) = panel.pressed else {
             return false;
         };
-        if self.hit(x, y, rows, cells) == Hit::Choice(panel.cell, pressed)
+        if self.hit(x, y, rows, bounds, cells) == Hit::Choice(panel.cell, pressed)
             && let Some(cell) = cells.get(panel.cell)
         {
             match (panel.menu, cell.menu) {
@@ -946,7 +950,7 @@ impl Face {
         } else {
             self.panel = Some(Panel { pressed: None, ..panel });
         }
-        self.hover = self.hit(x, y, rows, cells);
+        self.hover = self.hit(x, y, rows, bounds, cells);
         true
     }
 
@@ -983,7 +987,7 @@ impl Face {
             }
         }
         if let Some(panel) = self.panel {
-            self.draw_panel(list, rows, cells, panel, patch);
+            self.draw_panel(list, rows, BOUNDS, cells, panel, patch);
         }
     }
 
@@ -1136,7 +1140,7 @@ impl Face {
         draw_pair_cell(list, cell_rect(main, rows), room(index), strip.map_or(empty, room));
     }
 
-    fn draw_panel<P>(&self, list: &mut DrawList, rows: i32, cells: &[Cell<P>], panel: Panel, patch: &P) {
+    fn draw_panel<P>(&self, list: &mut DrawList, rows: i32, bounds: Rect, cells: &[Cell<P>], panel: Panel, patch: &P) {
         let Some(cell) = cells.get(panel.cell) else {
             return;
         };
@@ -1148,6 +1152,6 @@ impl Face {
             (Some(mask), Some(menu)) => offered_position(mask, (menu.get)(patch).round() as usize),
             _ => self.offered(cell).iter().position(|(option, _)| *option == option_of_value(cell, (cell.param.get)(patch))),
         };
-        draw_options(list, self.cell_panel(rows, cell, panel), &self.panel_options(cell, panel), current, hovered, panel.pressed, cell.icon);
+        draw_options(list, self.cell_panel(rows, bounds, cell, panel), &self.panel_options(cell, panel), current, hovered, panel.pressed, cell.icon);
     }
 }

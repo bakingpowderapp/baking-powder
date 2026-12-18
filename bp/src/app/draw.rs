@@ -1,5 +1,6 @@
 use super::*;
 use super::clips::CUT_HOLD_SECONDS;
+use super::input::List;
 use super::presets::{SavePanel, StockPanel};
 use super::region::Region;
 
@@ -27,6 +28,11 @@ impl App {
                 self.draw_menu(menu.root());
             }
             self.draw_menu(menu);
+        }
+        match self.open_list() {
+            Some(List::Lfo(lane)) => self.draw_lfo_list(lane),
+            Some(List::Wave) => self.draw_wave_list(),
+            _ => {}
         }
         self.draw_ask();
         self.draw_export();

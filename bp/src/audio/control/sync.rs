@@ -22,7 +22,7 @@ pub(in crate::audio) fn plays(index: usize, track: &Track, waves: &[Arc<Wave>], 
             let gain = file.gain() as f32;
             let (lids, swap) = lidding.of((index, at), wave, gain, &regions, file.fades, &file.ceilings);
             let warp = file.warp.then(|| Warped { beats: beats_of(cache, wave), ratio: file.warp_ratio(bpm), mode: file.gap, tau: warp::decay_frames(file.envelope as f32, wave.rate) });
-            Some(Play { start: beats(clip.start), end: beats(clip.end()), anchor: file.anchor(beats(clip.start), bpm), ratio: file.ratio(), stop: file.stop(wave.frames(), wave.rate), gain, wave: Arc::clone(wave), regions, fades: file.fades, lids, swap, warp })
+            Some(Play { start: beats(clip.start), end: beats(clip.end()), anchor: file.anchor(beats(clip.start), bpm), ratio: file.ratio(), stop: file.stop(wave.frames(), wave.rate), gain, wave: Arc::clone(wave), regions, fades: file.fades, lids, swap, warp, came: LONG_AGO, went: NEVER })
         })
         .collect();
     plays.sort_by(|a, b| a.start.total_cmp(&b.start));

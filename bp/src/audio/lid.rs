@@ -20,7 +20,7 @@ pub(super) struct Lid {
 
 #[derive(Clone)]
 pub(super) struct Swap {
-    was: Vec<Arc<Lid>>,
+    was: Arc<[Arc<Lid>]>,
     from: i64,
 }
 
@@ -169,15 +169,29 @@ impl Play {
     }
 }
 
-pub(super) fn swap_in(old: &mut [Play], plays: &mut [Play], now: i64, sample_rate: f64) {
-    for play in plays {
-        if let Some(swap) = &mut play.swap {
+impl Play {
+    pub(super) fn swapping(&self, now: i64, sample_rate: f64) -> bool {
+        self.swap.as_ref().is_some_and(|swap| swapping(swap, now, sample_rate) < 1.0)
+    }
+
+    fn shares_lids(&self, other: &Play) -> bool {
+        Arc::ptr_eq(&self.wave, &other.wave) && self.lids.len() == other.lids.len() && self.lids.iter().zip(&other.lids).all(|(a, b)| Arc::ptr_eq(a, b))
+    }
+
+    pub(super) fn swap_in(&mut self, old: &[Play], now: i64, sample_rate: f64) {
+        if let Some(swap) = &mut self.swap {
             swap.from = now;
-            continue;
+            return;
         }
-        let running = |old: &Play| old.swap.as_ref().is_some_and(|swap| swapping(swap, now, sample_rate) < 1.0);
-        let same = |old: &Play| Arc::ptr_eq(&old.wave, &play.wave) && old.lids.len() == play.lids.len() && old.lids.iter().zip(&play.lids).all(|(a, b)| Arc::ptr_eq(a, b));
-        play.swap = old.iter_mut().find(|old| running(old) && same(old)).and_then(|old| old.swap.take());
+        self.swap = old.iter().find(|old| old.swapping(now, sample_rate) && old.shares_lids(self)).and_then(|old| old.swap.clone());
+    }
+
+    pub(super) fn carry(&mut self, old: &Play, now: i64) {
+        self.came = old.came;
+        match &mut self.swap {
+            Some(swap) => swap.from = now,
+            None => self.swap = old.swap.clone(),
+        }
     }
 }
 
@@ -246,7 +260,7 @@ impl Lids {
             return (held.lids.clone(), None);
         }
         let was = std::mem::replace(&mut held.lids, lids.clone());
-        let swap = (live && !same_lids(&was, &lids)).then_some(Swap { was, from: 0 });
+        let swap = (live && !same_lids(&was, &lids)).then(|| Swap { was: was.into(), from: 0 });
         (lids, swap)
     }
 

@@ -28,7 +28,7 @@ mod render;
 use engine::*;
 use fuse::{Blown, Fuse, TRIP_LEVEL, fade_frames, scrub};
 pub use fuse::{Cause, TRIP_DB, Trip};
-use lid::{Lid, Lids, Swap, same_lids, swap_in};
+use lid::{Lid, Lids, Swap, same_lids};
 use render::*;
 pub use control::{Audio, Light};
 pub use engine::{Demote, Workers};
@@ -37,7 +37,7 @@ use vision::{Capture, Progress, Recipe, Rendered, Vision};
 pub use vision::Seer;
 
 const RECLAIM: usize = 8192;
-const STRIP_PARTS: usize = 11;
+const STRIP_PARTS: usize = 13;
 const RETIRED_BY_ONE: usize = TRACKS * (RACK_ROWS + STRIP_PARTS) + (SEND_COUNT + 1) * RACK_ROWS + 1;
 const STRAYS: usize = 3;
 const BUDGET: usize = 2 * RECLAIM - STRAYS;
@@ -55,6 +55,8 @@ const PRINT_TAIL_SECONDS: f64 = 600.0;
 const BEAT_EPSILON: f64 = 1e-6;
 const FADE: f32 = 64.0;
 const SPLICE: usize = FADE as usize;
+const LONG_AGO: i64 = i64::MIN;
+const NEVER: i64 = i64::MAX;
 const EVERY_CLASS: u16 = 0x0fff;
 type Song = Vec<Vec<SongNote>>;
 
@@ -441,11 +443,19 @@ pub(crate) struct Play {
     lids: Vec<Arc<Lid>>,
     swap: Option<Swap>,
     warp: Option<Warped>,
+    came: i64,
+    went: i64,
 }
 
 impl PartialEq for Play {
     fn eq(&self, other: &Play) -> bool {
-        self.start == other.start && self.end == other.end && self.anchor == other.anchor && self.ratio == other.ratio && self.stop == other.stop && self.gain == other.gain && Arc::ptr_eq(&self.wave, &other.wave) && self.regions == other.regions && self.fades == other.fades && same_lids(&self.lids, &other.lids) && self.warp == other.warp
+        self.start == other.start && self.end == other.end && self.alike(other)
+    }
+}
+
+impl Play {
+    fn alike(&self, other: &Play) -> bool {
+        self.anchor == other.anchor && self.ratio == other.ratio && self.stop == other.stop && self.gain == other.gain && Arc::ptr_eq(&self.wave, &other.wave) && self.regions == other.regions && self.fades == other.fades && same_lids(&self.lids, &other.lids) && self.warp == other.warp
     }
 }
 
@@ -671,9 +681,9 @@ impl Message {
             Message::Remove { .. } => RACK_ROWS + STRIP_PARTS,
             Message::Timing(_) => TRACKS * (LEAVERS + 1) + 1,
             Message::Twins { .. } => RACK_ROWS + 2,
-            Message::Mend(_) | Message::Sweep(_) | Message::RemoveRow { .. } | Message::Vision { .. } | Message::Plays { .. } | Message::Preview(_) | Message::Rehearse(_) | Message::Song(_) | Message::Curves(..) | Message::ReturnCurves(_) => 1,
+            Message::Mend(_) | Message::Sweep(_) | Message::RemoveRow { .. } | Message::Vision { .. } | Message::Preview(_) | Message::Rehearse(_) | Message::Song(_) | Message::Curves(..) | Message::ReturnCurves(_) => 1,
             Message::Row { .. } | Message::Forget { .. } | Message::Lfos(..) | Message::ReturnLfos(..) => 2,
-            Message::RenewRow { .. } | Message::InsertRow { .. } => 3,
+            Message::RenewRow { .. } | Message::InsertRow { .. } | Message::Plays { .. } => 3,
             Message::MoveRow { .. } => 4,
             Message::Move { .. } | Message::Strip { .. } | Message::Sends { .. } | Message::Master { .. } | Message::Return { .. } | Message::SendSolo { .. } | Message::CoreSolo { .. } | Message::PreviewGain { .. } | Message::PreviewFrom { .. } | Message::NoteOn { .. } | Message::NoteOff { .. } | Message::Leaders { .. } | Message::Tempo { .. } | Message::Key { .. } | Message::Metronome { .. } | Message::Play { .. } | Message::Export { .. } | Message::Measure { .. } | Message::Place { .. } | Message::Stop | Message::Loop { .. } | Message::End { .. } | Message::Begin | Message::Split | Message::Commit => 0,
         }
@@ -1033,7 +1043,7 @@ pub fn bounce(name: String, clips: &[Clip], waves: &[Arc<Wave>], bpm: f64, start
             let n = EXPORT_BLOCK.min(frames - done);
             left[..n].fill(0.0);
             right[..n].fill(0.0);
-            pour(&plays, Transport { beat: beats(start), frame: 0, frames_per_beat }, done as i64, Ramp::Up(f64::from(FADE)), rate, &mut left[..n], &mut right[..n]);
+            pour(&plays, Among::ALL, Transport { beat: beats(start), frame: 0, frames_per_beat }, done as i64, Ramp::Up(f64::from(FADE)), rate, &mut left[..n], &mut right[..n]);
             for (at, (l, r)) in left[..n].iter().zip(&right[..n]).enumerate() {
                 let fade = faded(done + at);
                 let (l, r) = (l / fade * scale, r / fade * scale);

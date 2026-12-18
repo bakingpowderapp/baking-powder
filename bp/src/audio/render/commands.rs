@@ -26,6 +26,7 @@ impl Renderer {
         if self.leaving.get() {
             self.let_go(false);
         }
+        self.settle_plays();
         if matches!(self.splice, Splice::Down(_)) {
             return;
         }
@@ -211,17 +212,7 @@ impl Renderer {
                     strip.core_solo = solo;
                 }
             }
-            Message::Plays { track, mut plays } => {
-                if let Some(cell) = self.table.tracks.get(track)
-                    && let Some(mut strip) = hold(&cell.strip)
-                {
-                    swap_in(&mut strip.plays, &mut plays, now, self.sample_rate);
-                    let old = std::mem::replace(&mut strip.plays, plays);
-                    self.retire(Displaced::Plays(old));
-                } else {
-                    self.retire(Displaced::Plays(plays));
-                }
-            }
+            Message::Plays { track, plays } => self.land_plays(track, plays, now),
             Message::Preview(cue) => {
                 if let Some(retired) = self.fading.take() {
                     self.retire(Displaced::Preview(retired.cue));
@@ -443,14 +434,16 @@ impl Renderer {
     }
 
     fn reclaim_strip(&self, strip: Strip) {
-        let Strip { l, r, pre_l, pre_r, signal_l, signal_r, plays, out, pre, plan, twin, .. } = strip;
+        let Strip { l, r, pre_l, pre_r, signal_l, signal_r, plays, gone, waiting, out, pre, plan, twin, .. } = strip;
         for buffer in [l, r, pre_l, pre_r, signal_l, signal_r] {
             if buffer.capacity() > 0 {
                 self.retire(Displaced::Buffer(buffer));
             }
         }
-        if plays.capacity() > 0 {
-            self.retire(Displaced::Plays(plays));
+        for plays in [plays, gone].into_iter().chain(waiting) {
+            if plays.capacity() > 0 {
+                self.retire(Displaced::Plays(plays));
+            }
         }
         for line in [out, pre] {
             if line.len() > 0 {

@@ -112,6 +112,9 @@ pub(crate) struct Strip {
     pub(super) core_solo: Option<Alone>,
     pub(super) pass: u64,
     pub(super) plays: Vec<Play>,
+    pub(super) gone: Vec<Play>,
+    pub(super) gone_at: i64,
+    pub(super) waiting: Option<Vec<Play>>,
     pub(super) out: Line,
     pub(super) pre: Line,
     pub(super) signal_l: Vec<f32>,
@@ -157,7 +160,7 @@ pub(super) struct Signal<'a> {
 
 impl Strip {
     pub(super) const fn empty() -> Strip {
-        Strip { l: Vec::new(), r: Vec::new(), pre_l: Vec::new(), pre_r: Vec::new(), gain: Fader::UNITY, heard: true, pours: true, unmuted: true, listened: false, doubled: false, group: None, members: 0, inputs: 0, cost: 0.0, core_cost: 0.0, sends: [0.0; SEND_COUNT], core_solo: None, pass: 0, plays: Vec::new(), out: Line::empty(), pre: Line::empty(), signal_l: Vec::new(), signal_r: Vec::new(), plan: None, twin: None }
+        Strip { l: Vec::new(), r: Vec::new(), pre_l: Vec::new(), pre_r: Vec::new(), gain: Fader::UNITY, heard: true, pours: true, unmuted: true, listened: false, doubled: false, group: None, members: 0, inputs: 0, cost: 0.0, core_cost: 0.0, sends: [0.0; SEND_COUNT], core_solo: None, pass: 0, plays: Vec::new(), gone: Vec::new(), gone_at: 0, waiting: None, out: Line::empty(), pre: Line::empty(), signal_l: Vec::new(), signal_r: Vec::new(), plan: None, twin: None }
     }
 
     pub(super) fn signal(&self) -> Signal<'_> {
@@ -472,6 +475,10 @@ impl Ramp {
             Ramp::Down { done, .. } => -(done as i64),
         }
     }
+
+    fn began(self, now: i64) -> i64 {
+        now.saturating_add(self.cut())
+    }
 }
 
 pub(super) fn shaped(regions: &[Region], smear: f64, frame: f64) -> f32 {
@@ -578,11 +585,37 @@ fn faded(l: &mut [f32], r: &mut [f32], gain: &mut Fader, fuse: &Fuse, host: Host
     (peak_l, peak_r)
 }
 
-pub(super) fn pour(plays: &[Play], transport: Transport, now: i64, ramp: Ramp, sample_rate: f64, l: &mut [f32], r: &mut [f32]) {
+#[derive(Clone, Copy)]
+pub(super) struct Among {
+    pub(super) before: i64,
+    pub(super) after: i64,
+}
+
+impl Among {
+    pub(super) const ALL: Among = Among { before: NEVER, after: LONG_AGO };
+
+    pub(super) fn holds(self, play: &Play, now: i64) -> bool {
+        play.came < self.before && play.went > self.after && play.went.saturating_add(SPLICE as i64) > now
+    }
+}
+
+impl Play {
+    fn lapping(&self, now: i64) -> bool {
+        self.came > now - SPLICE as i64 || self.went != NEVER
+    }
+
+    fn lap(&self, frame: i64) -> f32 {
+        let risen = frame.saturating_sub(self.came).saturating_add(1);
+        let falling = self.went.saturating_sub(frame).saturating_add(SPLICE as i64 - 1);
+        (risen.min(falling) as f64 / f64::from(FADE)) as f32
+    }
+}
+
+pub(super) fn pour(plays: &[Play], among: Among, transport: Transport, now: i64, ramp: Ramp, sample_rate: f64, l: &mut [f32], r: &mut [f32]) {
     let n = l.len().min(r.len()) as i64;
     let since = now - transport.frame;
     let cut = ramp.cut();
-    for play in plays {
+    for play in plays.iter().filter(|play| among.holds(play, now)) {
         let first = transport.frame_of(play.start) - now;
         let last = transport.frame_of(play.end) - now;
         let (from, to) = (first.max(0), last.min(n));
@@ -599,6 +632,7 @@ pub(super) fn pour(plays: &[Play], transport: Transport, now: i64, ramp: Ramp, s
             None => play.stop / step,
         };
         let mut cursor = play.warp.as_ref().map_or(0, |warp| warp.cursor_at(elapsed_at(from) * rate));
+        let lapping = play.lapping(now);
         for i in from..to {
             let elapsed = elapsed_at(i);
             let left_to_play = stop - elapsed;
@@ -616,7 +650,9 @@ pub(super) fn pour(plays: &[Play], transport: Transport, now: i64, ramp: Ramp, s
                 }
             };
             let risen = i.min(cut - 1) - first + 1;
-            let gain = (risen.min(last - i) as f32 / FADE).min(ramp.at(i)).min(left_to_play as f32 / FADE).clamp(0.0, 1.0) * play.gain * shaped(&play.regions, smear, frame) * play.fades.gain(frame / play.wave.rate) as f32 * play.lid(frame, now + i, sample_rate);
+            let edge = (risen.min(last - i) as f32 / FADE).min(ramp.at(i)).min(left_to_play as f32 / FADE);
+            let edge = if lapping { edge.min(play.lap(now + i)) } else { edge };
+            let gain = edge.clamp(0.0, 1.0) * play.gain * shaped(&play.regions, smear, frame) * play.fades.gain(frame / play.wave.rate) as f32 * play.lid(frame, now + i, sample_rate);
             let at = i as usize;
             l[at] += left * gain;
             r[at] += right * gain;
@@ -632,7 +668,7 @@ fn pour_window(plays: &[Play], window: Window, d: &Dispatch, l: &mut [f32], r: &
     }
     let at = d.now + first;
     let (first, last) = (first as usize, last as usize);
-    pour(plays, d.line.transport(), at, Ramp::Up((at - window.from).max(0) as f64), d.clock.sample_rate, &mut l[first..last], &mut r[first..last]);
+    pour(plays, Among::ALL, d.line.transport(), at, Ramp::Up((at - window.from).max(0) as f64), d.clock.sample_rate, &mut l[first..last], &mut r[first..last]);
 }
 
 fn won<G>(tried: std::sync::TryLockResult<G>) -> Option<G> {
@@ -886,19 +922,24 @@ impl Table {
         let n = d.frames;
         self.feed_signals(cell, strip, index, d);
         let core_solo = strip.core_solo;
-        let Strip { l, r, pre_l, pre_r, signal_l, signal_r, out, pre, plan, plays, members, gain, heard, listened, doubled, twin, pass: rendered, .. } = strip;
+        let Strip { l, r, pre_l, pre_r, signal_l, signal_r, out, pre, plan, plays, gone, members, gain, heard, listened, doubled, twin, pass: rendered, .. } = strip;
         let (l, r) = (&mut l[..n], &mut r[..n]);
         let (pre_l, pre_r) = (&mut pre_l[..n], &mut pre_r[..n]);
         l.fill(0.0);
         r.fill(0.0);
         if let Some(window) = d.window {
             pour_window(&plays[..], window, d, l, r);
+            pour_window(&gone[..], window, d, l, r);
         }
         if let Some(live) = d.pour {
-            pour(&plays[..], live.transport, d.now, Ramp::Up((d.now - live.origin).max(0) as f64), d.clock.sample_rate, l, r);
+            let among = Among { before: NEVER, after: live.origin };
+            pour(&plays[..], among, live.transport, d.now, Ramp::Up((d.now - live.origin).max(0) as f64), d.clock.sample_rate, l, r);
+            pour(&gone[..], among, live.transport, d.now, Ramp::Up((d.now - live.origin).max(0) as f64), d.clock.sample_rate, l, r);
         }
         if let Some((tail, ramp)) = d.tail {
-            pour(&plays[..], tail, d.now, ramp, d.clock.sample_rate, l, r);
+            let among = Among { before: ramp.began(d.now), after: LONG_AGO };
+            pour(&plays[..], among, tail, d.now, ramp, d.clock.sample_rate, l, r);
+            pour(&gone[..], among, tail, d.now, ramp, d.clock.sample_rate, l, r);
         }
         let mut twin = twin.as_deref_mut().filter(|twin| *listened && twin.holds(n));
         if let Some(twin) = twin.as_deref_mut() {

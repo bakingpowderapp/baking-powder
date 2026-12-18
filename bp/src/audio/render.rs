@@ -2,6 +2,7 @@ use super::*;
 
 mod commands;
 mod lanes;
+mod plays;
 mod rehearsal;
 mod transport;
 
@@ -265,6 +266,7 @@ pub struct Renderer {
     blown: Option<Blown>,
     fused: bool,
     leaving: Cell<bool>,
+    ebbing: Cell<bool>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -409,6 +411,7 @@ impl Renderer {
             blown: None,
             fused: true,
             leaving: Cell::new(false),
+            ebbing: Cell::new(false),
         }
     }
 }

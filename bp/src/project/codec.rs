@@ -447,6 +447,7 @@ type Rows<'a> = &'a dyn Fn(usize) -> Option<Row>;
 type Landing<'a> = &'a dyn Fn(usize) -> Option<(usize, Row)>;
 
 pub(crate) const TRACK_GAIN: &str = "gain";
+pub(crate) const CENTER_TRAVEL: &str = "centerTravel";
 const ROUNDER: f64 = 1e9;
 
 #[derive(Clone, Copy)]
@@ -642,7 +643,7 @@ fn stray(json: &Json, host: Host, rows: Landing) -> Laned {
     match (param, indexed(param, "sendLevels"), indexed(param, "lfos")) {
         ("sendLevels", ..) => Laned::Routed(Route::Send(None)),
         (_, Some((send, "")), _) => Laned::Routed(Route::Send(Some(send))),
-        (_, _, Some((_, field))) if LfoField::from_name(field).is_some() => Laned::Routed(Route::Setting),
+        (_, _, Some((_, field))) if LfoField::from_name(field).is_some() || field == CENTER_TRAVEL => Laned::Routed(Route::Setting),
         _ => Laned::Laneless,
     }
 }
@@ -693,7 +694,7 @@ pub(crate) fn lfo_to_json(lfo: &LaneLfo, rows: Rows) -> Option<Json> {
     fields.push("amount", Json::Number(lfo.amount));
     fields.push("center", Json::Number(units.value(lfo.centre)));
     if units.spoken(lfo.centre) != lfo.centre {
-        fields.push("centerTravel", Json::Number(lfo.centre));
+        fields.push(CENTER_TRAVEL, Json::Number(lfo.centre));
     }
     lfo.fields(&LaneLfo::blank(Aim::Gain), &mut fields);
     Some(fields.into_json())
@@ -716,7 +717,7 @@ pub(crate) fn lfo_from_json(json: &Json, rows: Landing) -> Option<LaneLfo> {
     let mut lfo = LaneLfo { amount, ..LaneLfo::blank(aim) };
     lfo.read(Some(json));
     lfo.set_audio(lfo.audio);
-    lfo.centre = json.get("center").and_then(Json::as_f64).map_or(lfo.centre, |center| units.centred().position(center, json.get("centerTravel").and_then(Json::as_f64)));
+    lfo.centre = json.get("center").and_then(Json::as_f64).map_or(lfo.centre, |center| units.centred().position(center, json.get(CENTER_TRAVEL).and_then(Json::as_f64)));
     Some(lfo)
 }
 

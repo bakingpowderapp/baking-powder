@@ -13,6 +13,7 @@ const TWO_POLE_Q: f64 = 0.5;
 const SMOOTH_SECONDS: f64 = 0.030;
 const WARM_SECONDS: f64 = 0.050;
 const FADE_SECONDS: f64 = 0.020;
+const LINEAR_SECONDS: f64 = 0.005;
 pub(crate) const DENORMAL: f32 = 1e-20;
 const TOP_SHARE: f64 = 0.45;
 const FLOOR_HZ: f64 = 20.0;
@@ -106,32 +107,59 @@ pub(crate) struct Crossover {
     leaving: Option<Leaving>,
     warm: usize,
     fade: Fade,
+    linear: Option<Fade>,
+    turn: Fade,
 }
 
 impl Clone for Crossover {
     fn clone(&self) -> Crossover {
-        Crossover { stages: self.stages, line: self.line.clone(), leaving: self.leaving, warm: self.warm, fade: self.fade }
+        Crossover { stages: self.stages, line: self.line.clone(), leaving: self.leaving, warm: self.warm, fade: self.fade, linear: self.linear, turn: self.turn }
     }
 
     fn clone_from(&mut self, source: &Crossover) {
-        (self.stages, self.leaving, self.warm, self.fade) = (source.stages, source.leaving, source.warm, source.fade);
+        (self.stages, self.leaving, self.warm, self.fade, self.linear, self.turn) = (source.stages, source.leaving, source.warm, source.fade, source.linear, source.turn);
         self.line.clone_from(&source.line);
     }
+}
+
+fn fir_bands(windows: [&[f32]; 2], count: usize, fir: &FirSplit) -> [[f32; 2]; BANDS] {
+    let mut split = [[0.0f32; BANDS]; 2];
+    let [split_l, split_r] = &mut split;
+    fir.split_each(windows, [&mut split_l[..count], &mut split_r[..count]]);
+    std::array::from_fn(|b| [split[0][b], split[1][b]])
 }
 
 impl Crossover {
     pub(crate) fn new(fir: &FirSplit, sample_rate: f64) -> Crossover {
         let warm = (WARM_SECONDS * sample_rate).round() as usize;
-        Crossover { stages: Stages::default(), line: std::array::from_fn(|_| Line::new(fir.taps())), leaving: None, warm, fade: Fade::new(FADE_SECONDS, sample_rate) }
+        Crossover { stages: Stages::default(), line: std::array::from_fn(|_| Line::new(fir.taps())), leaving: None, warm, fade: Fade::new(FADE_SECONDS, sample_rate), linear: None, turn: Fade::new(LINEAR_SECONDS, sample_rate) }
     }
 
     fn split(&mut self, x: [f32; 2], tickle: f32, count: usize, run: usize, f: &Filters, fir: &FirSplit) -> [[f32; 2]; BANDS] {
         let fed = [x[0] + tickle, x[1] + tickle];
-        self.divide_running(fed, fed.map(f64::from), count, run, f, fir).0.map(|band| band.map(|y| y as f32))
+        let live = self.heard(fed.map(f64::from), count, run, f);
+        let [line_l, line_r] = &mut self.line;
+        let windows = [line_l.push(fed[0]), line_r.push(fed[1])];
+        let turn = self.turn;
+        let linear = self.linear.get_or_insert_with(|| {
+            let mut linear = turn;
+            linear.settle(f.linear);
+            linear
+        });
+        if linear.done(f.linear) {
+            return if f.linear { fir_bands(windows, count, fir) } else { live.map(|band| band.map(|y| y as f32)) };
+        }
+        let share = linear.tick(f.linear);
+        let phased = fir_bands(windows, count, fir);
+        std::array::from_fn(|b| std::array::from_fn(|side| (live[b][side] + share * (f64::from(phased[b][side]) - live[b][side])) as f32))
     }
 
     pub(crate) fn glide(&mut self, filters: &mut Filters, target: &Filters, a: f64, count: usize) {
-        if filters.shape != target.shape && count > 1 && !target.linear {
+        self.ease(filters, target, a, count > 1 && !target.linear);
+    }
+
+    fn ease(&mut self, filters: &mut Filters, target: &Filters, a: f64, leave: bool) {
+        if filters.shape != target.shape && leave {
             match self.leaving.as_mut() {
                 None => self.leaving = Some(Leaving { stages: self.stages, filters: *filters, wait: self.warm, fade: self.fade }),
                 Some(leaving) if leaving.wait > 0 => leaving.wait = self.warm,
@@ -142,12 +170,16 @@ impl Crossover {
     }
 
     pub(crate) fn divide(&mut self, fed: [f32; 2], rest: [f64; 2], count: usize, f: &Filters, fir: &FirSplit) -> ([[f64; 2]; BANDS], Option<[f32; 2]>) {
-        self.divide_running(fed, rest, count, count, f, fir)
-    }
-
-    fn divide_running(&mut self, fed: [f32; 2], rest: [f64; 2], count: usize, run: usize, f: &Filters, fir: &FirSplit) -> ([[f64; 2]; BANDS], Option<[f32; 2]>) {
+        let bands = self.heard(rest, count, count, f);
         let [line_l, line_r] = &mut self.line;
         let windows = [line_l.push(fed[0]), line_r.push(fed[1])];
+        if f.linear {
+            return (fir_bands(windows, count, fir).map(|band| band.map(f64::from)), Some([windows[0][fir.half()], windows[1][fir.half()]]));
+        }
+        (bands, None)
+    }
+
+    fn heard(&mut self, rest: [f64; 2], count: usize, run: usize, f: &Filters) -> [[f64; 2]; BANDS] {
         let mut bands = self.stages.divide(rest, count, run, f);
         if let Some(leaving) = self.leaving.as_mut() {
             let before = leaving.stages.divide(rest, count, run, &leaving.filters);
@@ -165,13 +197,7 @@ impl Crossover {
                 }
             }
         }
-        if f.linear {
-            let mut split = [[0.0f32; BANDS]; 2];
-            let [split_l, split_r] = &mut split;
-            fir.split_each(windows, [&mut split_l[..count], &mut split_r[..count]]);
-            return (std::array::from_fn(|b| [f64::from(split[0][b]), f64::from(split[1][b])]), Some([windows[0][fir.half()], windows[1][fir.half()]]));
-        }
-        (bands, None)
+        bands
     }
 
     fn warm(&mut self, x: [f32; 2], tickle: f32, run: usize, f: &Filters) {
@@ -179,6 +205,7 @@ impl Crossover {
         line_l.push(x[0]);
         line_r.push(x[1]);
         self.leaving = None;
+        self.linear = None;
         if run > 1 {
             self.stages.divide([x[0] + tickle, x[1] + tickle].map(f64::from), 1, run, f);
         }
@@ -197,6 +224,7 @@ impl Crossover {
             line.clear();
         }
         self.leaving = None;
+        self.linear = None;
     }
 }
 
@@ -398,7 +426,7 @@ impl Split {
             }
             self.until_hop -= 1;
             if filters_move {
-                self.crossover.glide(&mut filters, &design, glide, count);
+                self.crossover.ease(&mut filters, &design, glide, true);
             }
             tickle = -tickle;
             let split = self.crossover.split([l[i], r[i]], tickle, count, run, &filters, &self.fir);

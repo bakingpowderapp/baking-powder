@@ -314,8 +314,68 @@ fn leave(pass: &Pass, leavers: Option<&mut Leavers>, left: &mut usize, upto: usi
         let lag = leaver.lag;
         match &mut leaver.going {
             Going::Sound { core, swell } => pour_sound(cores.get_mut(*core).and_then(Option::as_mut), swell, pass.d, (!twin).then_some(pass.solo), l, r),
+            Going::Unit(Insert::Bus { glides, l: aside_l, r: aside_r, .. }) => {
+                if !twin {
+                    for glide in glides.iter_mut() {
+                        glide.aim(1.0, l.len(), pass.d.clock.sample_rate);
+                    }
+                }
+                bus_aside(&glides[0], l, r, aside_l, aside_r);
+            }
             Going::Unit(insert) if twin => twin_fade_out(pass, lag, insert, l, r),
             Going::Unit(insert) => fade_out(pass, lag, insert, l, r),
+        }
+    }
+}
+
+fn bus_aside(glide: &Glide, l: &mut [f32], r: &mut [f32], aside_l: &mut [f32], aside_r: &mut [f32]) {
+    let n = l.len().min(r.len()).min(aside_l.len()).min(aside_r.len());
+    match glide.steady() {
+        Some(level) => {
+            for i in 0..n {
+                aside_l[i] = l[i] * level;
+                aside_r[i] = r[i] * level;
+            }
+        }
+        None => {
+            for i in 0..n {
+                let level = glide.sweep.at(i);
+                aside_l[i] = l[i] * level;
+                aside_r[i] = r[i] * level;
+            }
+        }
+    }
+    l.fill(0.0);
+    r.fill(0.0);
+}
+
+fn bus_join(glide: &Glide, l: &mut [f32], r: &mut [f32], aside_l: &[f32], aside_r: &[f32]) {
+    let n = l.len().min(r.len()).min(aside_l.len()).min(aside_r.len());
+    match glide.steady() {
+        Some(level) => {
+            for i in 0..n {
+                l[i] = l[i] * level + aside_l[i];
+                r[i] = r[i] * level + aside_r[i];
+            }
+        }
+        None => {
+            for i in 0..n {
+                let level = glide.sweep.at(i);
+                l[i] = l[i] * level + aside_l[i];
+                r[i] = r[i] * level + aside_r[i];
+            }
+        }
+    }
+}
+
+fn rejoin(leavers: Option<&Leavers>, l: &mut [f32], r: &mut [f32]) {
+    let Some(leavers) = leavers else {
+        return;
+    };
+    let count = leavers.chain.iter().take_while(|held| held.is_some()).count();
+    for leaver in leavers.chain[..count].iter().rev().flatten() {
+        if let Going::Unit(Insert::Bus { glides, l: aside_l, r: aside_r, .. }) = &leaver.going {
+            bus_join(&glides[1], l, r, aside_l, aside_r);
         }
     }
 }
@@ -349,7 +409,6 @@ fn twin_group(pass: &Pass, rows: &Rows, head: &mut Insert, group: &Group, l: &mu
 }
 
 pub(super) fn run_twin(rows: &Rows, leaving: &Mutex<Leavers>, pass: &Pass, l: &mut [f32], r: &mut [f32], (aside_l, aside_r): (&mut [f32], &mut [f32]), mut plan: Option<&mut TrackPlan>) -> bool {
-    let n = l.len();
     let (mut split, mut whole) = (None, true);
     let (mut leavers, mut left) = (leavers(leaving), 0);
     let mut next = 0;
@@ -384,22 +443,18 @@ pub(super) fn run_twin(rows: &Rows, leaving: &Mutex<Leavers>, pass: &Pass, l: &m
                     pour_core(level, core_l, core_r, l, r);
                 }
             }
-            Insert::Bus { levels, .. } if split.is_none() => {
+            Insert::Bus { glides, .. } if split.is_none() => {
                 if let Some(fold) = fold {
                     fold.twin_lane.apply(l, r);
                 }
-                for i in 0..n {
-                    aside_l[i] = l[i] * levels[0];
-                    aside_r[i] = r[i] * levels[0];
-                }
-                l.fill(0.0);
-                r.fill(0.0);
+                bus_aside(&glides[0], l, r, aside_l, aside_r);
                 split = Some(position);
             }
             Insert::Midi { .. } | Insert::Bus { .. } => {}
         }
     }
     leave(pass, leavers.as_deref_mut(), &mut left, usize::MAX, true, l, r);
+    rejoin(leavers.as_deref(), l, r);
     drop(leavers);
     let Some(position) = split else {
         return whole;
@@ -408,12 +463,9 @@ pub(super) fn run_twin(rows: &Rows, leaving: &Mutex<Leavers>, pass: &Pass, l: &m
         fold.twin_sum.apply(l, r);
     }
     if let Some(row) = grab(&rows[position])
-        && let Some(Insert::Bus { levels, .. }) = row.as_ref()
+        && let Some(Insert::Bus { glides, .. }) = row.as_ref()
     {
-        for i in 0..n {
-            l[i] = l[i] * levels[1] + aside_l[i];
-            r[i] = r[i] * levels[1] + aside_r[i];
-        }
+        bus_join(&glides[1], l, r, aside_l, aside_r);
     }
     whole
 }
@@ -452,6 +504,7 @@ pub(in crate::audio) fn run_rows(rows: &Rows, leaving: &Mutex<Leavers>, host: Ho
         pour(&pass, insert, position, l, r);
     }
     leave(&pass, leavers.as_deref_mut(), &mut left, usize::MAX, false, l, r);
+    rejoin(leavers.as_deref(), l, r);
 }
 
 fn lingers(insert: &Insert, n: usize) -> bool {
@@ -511,22 +564,21 @@ pub(super) fn run_routed(rows: &Rows, leaving: &Mutex<Leavers>, pass: &Pass, l: 
                 }
                 pour(pass, insert, position, l, r);
             }
-            Insert::Bus { levels, l: aside_l, r: aside_r, .. } if split.is_none() && aside_l.len() >= n => {
+            Insert::Bus { levels, glides, l: aside_l, r: aside_r, .. } if split.is_none() && aside_l.len() >= n => {
                 if let Some(fold) = fold {
                     fold.lane.apply(l, r);
                 }
-                for i in 0..n {
-                    aside_l[i] = l[i] * levels[0];
-                    aside_r[i] = r[i] * levels[0];
+                for (glide, level) in glides.iter_mut().zip(levels.iter()) {
+                    glide.aim(*level, n, pass.d.clock.sample_rate);
                 }
-                l.fill(0.0);
-                r.fill(0.0);
+                bus_aside(&glides[0], l, r, aside_l, aside_r);
                 split = Some(position);
             }
             Insert::Midi { .. } | Insert::Effect { .. } | Insert::Bus { .. } => {}
         }
     }
     leave(pass, leavers.as_deref_mut(), &mut left, usize::MAX, false, l, r);
+    rejoin(leavers.as_deref(), l, r);
     drop(leavers);
     pass.meters.gauges(pass.host).linger(sounding, pass.d.batches);
     let Some(position) = split else {
@@ -536,12 +588,9 @@ pub(super) fn run_routed(rows: &Rows, leaving: &Mutex<Leavers>, pass: &Pass, l: 
         fold.sum.apply(l, r);
     }
     if let Some(row) = grab(&rows[position])
-        && let Some(Insert::Bus { levels, l: aside_l, r: aside_r, .. }) = row.as_ref()
+        && let Some(Insert::Bus { glides, l: aside_l, r: aside_r, .. }) = row.as_ref()
     {
-        for i in 0..n {
-            l[i] = l[i] * levels[1] + aside_l[i];
-            r[i] = r[i] * levels[1] + aside_r[i];
-        }
+        bus_join(&glides[1], l, r, &aside_l[..n], &aside_r[..n]);
     }
 }
 
@@ -616,6 +665,11 @@ pub(in crate::audio) fn restart_rows(rows: &Rows, cold: bool, effects: bool) {
             && cold
         {
             *heard = None;
+        }
+        if let Some(Insert::Bus { levels, glides, .. }) = row.as_mut()
+            && cold
+        {
+            *glides = levels.map(Glide::at);
         }
         if let Some(Insert::Effect { slot, unit, warm, engage, twin, .. }) = row.as_mut() {
             unit.restart();

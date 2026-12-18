@@ -1039,6 +1039,7 @@ impl Renderer {
         let notes = grab(&rows[index]).is_some_and(|row| row.as_ref().is_some_and(|insert| matches!(insert, Insert::Midi { .. }) && !left(insert)));
         let leaves = self.leaves(host, rows, index);
         let goes = self.goes(host, rows, index, 1);
+        let splits = self.splits(host, rows, index, len);
         let lag = if leaves { self.lag_at(host, index) } else { RowLag::default() };
         let rank = self.rank(host, index);
         let landed = self.carrying(host, index);
@@ -1048,6 +1049,7 @@ impl Renderer {
         self.shift_leavers(host, |leavers| leavers_removed(leavers, index));
         match gone {
             Some(insert) if leaves => self.depart(host, rank, Leaver::unit(index, lag, insert, None)),
+            Some(insert) if splits => self.depart(host, rank, Leaver::unit(index + 1, RowLag::default(), insert, None)),
             Some(insert) if goes => self.carry_off(host, rank, index, insert),
             Some(insert) => self.retire(Displaced::Insert(insert)),
             None => {}
@@ -1117,6 +1119,12 @@ impl Renderer {
     fn leaves(&self, host: Host, rows: &Rows, index: usize) -> bool {
         let room = self.table.leaving(host).and_then(grab).is_some_and(|leavers| leavers.room() > 0);
         room && !banded(rows, index) && grab(&rows[index]).is_some_and(|row| row.as_ref().is_some_and(|insert| insert.leaves(self.sample_rate)))
+    }
+
+    fn splits(&self, host: Host, rows: &Rows, index: usize, len: usize) -> bool {
+        let room = self.table.leaving(host).and_then(grab).is_some_and(|leavers| leavers.room() > 0);
+        let bus = |row: &Mutex<Option<Insert>>| grab(row).is_some_and(|row| matches!(row.as_ref(), Some(Insert::Bus { .. })));
+        room && host.track().is_some() && index + 1 == len && bus(&rows[index]) && !rows[..index].iter().any(bus)
     }
 
     fn goes(&self, host: Host, rows: &Rows, index: usize, places: usize) -> bool {
@@ -1380,8 +1388,10 @@ impl Renderer {
                 left = true;
                 continue;
             };
-            for held in &mut leavers.chain {
-                match held.take_if(|leaver| matches!(leaver.going, Going::Unit(_)) && (all || leaver.gone())) {
+            for at in 0..leavers.chain.len() {
+                let waits = leavers.chain[at].as_ref().is_some_and(Leaver::splits) && !leavers.chain[at + 1..].iter().map_while(Option::as_ref).all(Leaver::gone);
+                let held = &mut leavers.chain[at];
+                match held.take_if(|leaver| matches!(leaver.going, Going::Unit(_)) && (all || (leaver.gone() && !waits))) {
                     Some(leaver) => self.settle_leaver(rows, leaver),
                     None => left |= held.as_ref().is_some_and(|leaver| matches!(leaver.going, Going::Unit(_))),
                 }

@@ -31,9 +31,14 @@ impl Leaver {
     pub(crate) fn gone(&self) -> bool {
         match &self.going {
             Going::Unit(Insert::Effect { engage, .. }) => !engage.sounding(),
+            Going::Unit(Insert::Bus { glides, .. }) => glides.iter().all(|glide| glide.steady() == Some(1.0)),
             Going::Unit(_) => true,
             Going::Sound { swell, .. } => swell.gone(),
         }
+    }
+
+    pub(crate) fn splits(&self) -> bool {
+        matches!(self.going, Going::Unit(Insert::Bus { .. }))
     }
 
     pub(crate) fn sounds(&self, carried: usize) -> Option<&Swell> {

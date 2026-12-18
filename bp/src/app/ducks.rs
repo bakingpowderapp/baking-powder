@@ -159,7 +159,7 @@ impl App {
             return landed;
         }
         self.ducks.seen = Some((stamp, self.pool.waves.clone()));
-        let end = self.project.end();
+        let end = self.project.clips_end();
         let mut old = std::mem::take(&mut self.ducks.signals);
         let drawn = !old.is_empty();
         let shown: Vec<((usize, usize), Arc<Trace>)> = old.iter().flat_map(|signal| signal.users.iter().filter_map(|user| signal.trace().map(|trace| (*user, Arc::clone(trace))))).collect();
@@ -294,7 +294,7 @@ impl App {
             return;
         }
         let recipe = duck::recipe(&self.project, host, source, pre);
-        let (end, waves) = (self.project.end(), used(&recipe, &self.pool.waves));
+        let (end, waves) = (self.project.clips_end(), used(&recipe, &self.pool.waves));
         let found = self.ducks.signals.iter().filter(|signal| signal.renders(&recipe, end, &waves)).find_map(|signal| match &signal.sought {
             Sought::Rendering(_) => None,
             Sought::Found(trace) => trace.clone(),
@@ -319,9 +319,9 @@ impl App {
             return;
         };
         let aim = duck_lane(self.project.rack(host), row);
-        let gains = trace.gains(&automated);
+        let (per_beat, limit) = (duck::blocks_per_beat(self.project.bpm), self.project.limit());
+        let gains: Vec<f32> = trace.gains(&automated).into_iter().enumerate().take_while(|(block, _)| ticks(*block as f64 / per_beat) <= limit).map(|(_, gain)| gain).collect();
         if gains.iter().any(|gain| *gain < 1.0) {
-            let per_beat = duck::blocks_per_beat(self.project.bpm);
             let volume = self.volume(host, &aim);
             let mut points: Vec<(i32, f32)> = Vec::with_capacity(gains.len());
             for (block, gain) in gains.iter().enumerate() {

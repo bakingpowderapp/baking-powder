@@ -91,6 +91,7 @@ pub struct Audio {
     solo: Option<usize>,
     metronome: bool,
     range: Option<(f64, f64)>,
+    end: Option<f64>,
     clip_hold: (Hold, Hold),
     blown: u64,
     mended: u64,
@@ -213,6 +214,7 @@ impl Audio {
             sequenced: (0..TRACKS).map(|_| std::array::from_fn(|_| Lane::UNCLOCKED.cells())).collect(),
             preview_progress: unpublished(),
             rehearsal_beat: unpublished(),
+            ended: AtomicU32::new(UNENDED),
             fuse: Fuse::new(),
         });
         let playhead = Arc::new(AtomicU64::new(pack(0.0, 0, 0)));
@@ -239,6 +241,7 @@ impl Audio {
             solo: None,
             metronome: false,
             range: None,
+            end: None,
             clip_hold: (Hold::default(), Hold::default()),
             blown: 0,
             mended: 0,
@@ -339,6 +342,10 @@ impl Audio {
         self.link.send(Message::Stop);
     }
 
+    pub fn ended(&self) -> bool {
+        self.meters.ended.load(Ordering::Relaxed) == u32::from(self.plays)
+    }
+
     pub fn tripped(&mut self) -> Option<Trip> {
         let word = self.meters.fuse.blown();
         if word == self.blown {
@@ -410,6 +417,13 @@ impl Audio {
         if self.range != range {
             self.range = range;
             self.link.send(Message::Loop { range });
+        }
+    }
+
+    pub fn set_end(&mut self, end: Option<f64>) {
+        if self.end != end {
+            self.end = end;
+            self.link.send(Message::End { beat: end });
         }
     }
 

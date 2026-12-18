@@ -1,6 +1,6 @@
 use crate::arp::MidiRow;
 use fx::Kind;
-use crate::project::{self, Aim, Automation, BEATS_PER_BAR, Clip, Host, LONGEST_TICKS, Layer, Note, Project, Row, SongNote, Track, copies, places};
+use crate::project::{self, Aim, Automation, BEATS_PER_BAR, Clip, Host, Layer, Note, Project, Row, SongNote, Track, copies, places};
 
 pub struct Sent {
     tracks: Vec<Vec<Vec<SongNote>>>,
@@ -136,16 +136,16 @@ fn noted(note: &SongNote, from: f64) -> Note {
     Note { pitch: note.pitch, start, length, velocity: note.velocity, articulation: note.articulation }
 }
 
-pub fn print(template: &[Clip], notes: &[SongNote]) -> Vec<Clip> {
+pub fn print(template: &[Clip], notes: &[SongNote], end: i32) -> Vec<Clip> {
     let mut laid: Vec<Clip> = spans(template.iter());
-    for note in notes {
+    for note in notes.iter().filter(|note| note.start < project::beats(end)) {
         let holder = laid.iter().position(|clip| project::beats(clip.start) <= note.start && note.start < project::beats(clip.end()));
-        let reach = project::ticks(note.end.ceil()).min(LONGEST_TICKS);
+        let reach = project::ticks(note.end.ceil()).min(end);
         match holder {
             Some(at) => laid[at].length = laid[at].length.max(reach - laid[at].start),
             None => {
                 let start = bar_below(note.start);
-                laid.push(Clip { start, length: bar_above(note.end).max(reach).min(LONGEST_TICKS) - start, label: String::new(), notes: Vec::new(), file: None });
+                laid.push(Clip { start, length: bar_above(note.end).max(reach).min(end) - start, label: String::new(), notes: Vec::new(), file: None });
             }
         }
         laid = spans(laid.iter());
@@ -249,7 +249,7 @@ pub fn row(project: &mut Project, index: usize, row: usize, sent: &Sent) -> Flat
     let outside = left_outside(&rack, &chain);
     let fed = project.fed_by(index);
     let template = if fed == 0 { track.clips.clone() } else { spans(project.tracks.iter().enumerate().filter(|(source, _)| (fed | 1 << index) & (1 << source) != 0).flat_map(|(_, source)| &source.clips)) };
-    let clips = print(&template, &printed);
+    let clips = print(&template, &printed, project.limit());
     if !outside {
         let feeders: Vec<usize> = feeding(&rack, row).filter(|&at| rack[at].is_midi()).collect();
         let track = &mut project.tracks[index];

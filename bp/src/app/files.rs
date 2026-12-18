@@ -998,7 +998,7 @@ impl App {
         let Some(span) = self.export_span() else {
             return;
         };
-        let tail = if self.ruler.range().is_some() { audio::Tail::Cut } else { audio::Tail::Rings };
+        let tail = if self.ruler.range().is_some() { audio::Tail::Cut } else { self.song_tail() };
         self.export_between(path, span, tail);
     }
 
@@ -1171,7 +1171,7 @@ impl App {
         let least = (f64::from(wav::SAMPLE_RATE) * 60.0 / bpm * beats(flattening.song)).round() as usize;
         let wave = Wave::parse(self.pool.fresh_name(&original.name), String::new(), &bytes).map(|wave| trimmed(wave, least)).map_err(|_| Unflat::Unreadable)?;
         let name = wave.name.clone();
-        let length = (wave.seconds() * bpm / 60.0 * f64::from(TICKS_PER_BEAT)).ceil().max(1.0) as i32;
+        let length = ((wave.seconds() * bpm / 60.0 * f64::from(TICKS_PER_BEAT)).ceil() as i32).min(self.project.limit() - flattening.start).max(1);
         self.pool.keep(wave, None);
         let clip = Clip::audio(flattening.start, length, original.name.clone(), name);
         self.project.tracks[flattening.head] = Track { id: original.id, name: original.name, brief: original.brief, solo: original.solo, mute: original.mute, gain: original.gain, delay_ms: original.delay_ms, sends: original.sends, clips: vec![clip], automation: mix_lanes(&original.automation), inside: original.inside, ..Track::audio() };
@@ -1332,8 +1332,12 @@ impl App {
     pub(super) fn export_span(&self) -> Option<(i32, i32)> {
         match self.ruler.range() {
             Some(range) => Some((range.start, range.end)),
-            None => Some((0, self.project.end())).filter(|(_, end)| *end > 0),
+            None => Some((0, self.project.end())).filter(|_| self.project.clips_end() > 0),
         }
+    }
+
+    pub(super) fn song_tail(&self) -> audio::Tail {
+        if self.project.has_firm_end() { audio::Tail::Cut } else { audio::Tail::Rings }
     }
 
     pub(super) fn export_label(&self, label: &str) -> String {

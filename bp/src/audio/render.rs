@@ -232,6 +232,7 @@ pub struct Renderer {
     fading: Option<Preview>,
     preview_gain: f32,
     range: Option<(f64, f64)>,
+    end: Option<f64>,
     playhead: Arc<AtomicU64>,
     wraps: u16,
     plays: u16,
@@ -371,6 +372,7 @@ impl Renderer {
             fading: None,
             preview_gain: 1.0,
             range: None,
+            end: None,
             playhead,
             wraps: 0,
             plays: 0,
@@ -730,8 +732,9 @@ impl Renderer {
         let mut done = 0;
         while done < n && self.splice != Splice::Held {
             let seek = self.frames_to_seek();
+            let ending = self.frames_to_end().filter(|frames| seek.is_none_or(|seek| *frames < seek));
             let step = self.frames_to_lane_grid().min(self.frames_to_window_grid());
-            let cut = seek.unwrap_or(usize::MAX).min(step).min(self.splice.holds()).min(self.frames_to_shift());
+            let cut = seek.unwrap_or(usize::MAX).min(ending.unwrap_or(usize::MAX)).min(step).min(self.splice.holds()).min(self.frames_to_shift());
             let span = cut.min(n - done);
             if span > 0 {
                 self.render_span(&mut out_l[done..done + span], &mut out_r[done..done + span], (step != usize::MAX).then_some(cut));
@@ -741,6 +744,9 @@ impl Renderer {
             if self.splice.reached() && self.table.idle() {
                 self.install_pending();
                 self.splice = if self.parted { Splice::Held } else { Splice::Up(0) };
+            }
+            if ending == Some(span) {
+                self.end_play();
             }
             if seek.is_some_and(|frames| frames == span) && let Some((start, _)) = self.range {
                 self.wraps = self.wraps.wrapping_add(1);

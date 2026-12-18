@@ -468,7 +468,7 @@ fn render(recipe: &Recipe, sample_rate: f64, seen: (f64, f64), known: &Analyses,
     let project = &recipe.project;
     let (from, until) = seen;
     let frames_per_beat = frames_per_beat(sample_rate, project.bpm);
-    let song = (frames_per_beat * beats(project.end()).max(until)).round() as usize;
+    let song = (frames_per_beat * beats(project.clips_end()).max(until)).round() as usize;
     let skipped = (frames_per_beat * from).round() as usize;
     let total = (song + (sample_rate * TAIL_SECONDS).round() as usize).saturating_sub(skipped);
     let clock = Clock { sample_rate, bpm: project.bpm, beat: None };

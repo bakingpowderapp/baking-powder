@@ -96,7 +96,7 @@ impl App {
             audio.aim(Scope::Output, output);
             audio.tick(seconds)
         }) | self.tick_deepest(seconds);
-        let tripped = self.tick_fuse();
+        let halted = self.tick_fuse() | self.tick_end();
         let playing = self.playing;
         let curving = self.audio.as_ref().is_some_and(Audio::curving);
         if self.audio.as_mut().is_some_and(|audio| audio.settled(playing)) {
@@ -114,7 +114,7 @@ impl App {
             self.bounce(seconds);
             return true;
         }
-        meters || tripped || self.playing || panned || blinked || self.pool.audition.is_some() || self.lfo_shown() || exporting || served || curving
+        meters || halted || self.playing || panned || blinked || self.pool.audition.is_some() || self.lfo_shown() || exporting || served || curving
     }
 
     pub(super) fn typed_mut(&mut self) -> impl Iterator<Item = &mut Typed> {
@@ -265,6 +265,18 @@ impl App {
         }
     }
 
+    fn tick_end(&mut self) -> bool {
+        if !self.playing || !self.audio.as_ref().is_some_and(Audio::ended) {
+            return false;
+        }
+        let taken = self.live.takes.is_some();
+        self.stop();
+        if taken {
+            self.finish_edit();
+        }
+        true
+    }
+
     pub(super) fn halt(&mut self) {
         self.play_from = 0;
         self.ruler.remember(None);
@@ -382,6 +394,7 @@ impl App {
             audio.grip(grips);
             audio.install(&self.project, self.soloed, &solos, &self.pool.waves);
             audio.set_loop(range);
+            audio.set_end(self.project.firm_end.map(beats));
             audio.place(self.playhead);
             audio.preview_gain(preview);
         }
@@ -417,6 +430,7 @@ impl App {
             audio.grip(grips);
             audio.sync(&self.project, self.soloed, &solos, &self.pool.waves);
             audio.set_loop(range);
+            audio.set_end(self.project.firm_end.map(beats));
         }
         self.sync_notes();
     }

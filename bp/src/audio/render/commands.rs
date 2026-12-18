@@ -304,18 +304,26 @@ impl Renderer {
                     self.publish();
                 }
             }
-            Message::Stop => {
-                self.release_active();
-                self.release_tracks();
-                if self.playing {
-                    self.tail = Some(Outgoing::on(self.line().transport()));
-                    self.rest();
-                    self.playing = false;
-                    self.begin_segment();
-                }
-            }
+            Message::Stop => self.stop(),
             Message::Loop { range } => self.range = range.filter(|(start, end)| *end > *start),
+            Message::End { beat } => self.end = beat,
         }
+    }
+
+    pub(super) fn stop(&mut self) {
+        self.release_active();
+        self.release_tracks();
+        if self.playing {
+            self.tail = Some(Outgoing::on(self.line().transport()));
+            self.rest();
+            self.playing = false;
+            self.begin_segment();
+        }
+    }
+
+    pub(super) fn end_play(&mut self) {
+        self.stop();
+        self.meters.ended.store(u32::from(self.plays), Ordering::Relaxed);
     }
 
     fn count_in(&self) -> usize {
@@ -342,6 +350,7 @@ impl Renderer {
         }
         self.playing = true;
         self.plays = self.plays.wrapping_add(1);
+        self.meters.ended.store(UNENDED, Ordering::Relaxed);
         self.seek(from);
     }
 

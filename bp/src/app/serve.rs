@@ -1627,10 +1627,14 @@ impl Host for App {
         }
         let (span, lineup, passes, plain) = (mixdown.span, &mixdown.lineup, mixdown.repeat, mixdown.pcm);
         let (start, end) = match span {
-            Some((from, until)) => (ticks(from.max(0.0)), ticks(until).min(LONGEST_TICKS)),
+            Some((from, until)) => (ticks(from.max(0.0)), ticks(until).min(self.project.limit())),
             None => self.export_span().ok_or("The song is empty with no loop; pass fromBeat and untilBeat")?,
         };
-        let tail = if span.is_some_and(|(_, until)| ticks(until) < self.project.end()) || (span.is_none() && self.ruler.range().is_some()) { audio::Tail::Cut } else { audio::Tail::Rings };
+        if let Some(firm) = self.project.firm_end.filter(|firm| start >= *firm) {
+            return Err(format!("fromBeat {} lies at or past the song's firm end at beat {}, so there is nothing to render", beats(start), beats(firm)));
+        }
+        let held = if span.is_some_and(|(_, until)| ticks(until) > end) && self.project.has_firm_end() { ", stopping at the song's firm end" } else { "" };
+        let tail = if span.is_some_and(|(_, until)| ticks(until) < self.project.end()) || (span.is_none() && self.ruler.range().is_some()) { audio::Tail::Cut } else { self.song_tail() };
         let count = self.project.tracks.len();
         if let Some(&track) = lineup.tracks().iter().find(|track| **track >= count) {
             return Err(absent((track, count)));
@@ -1661,7 +1665,7 @@ impl Host for App {
             mcp::Sink::File(path) => format!(", into {path}"),
             mcp::Sink::Held { .. } => String::new(),
         };
-        Ok(format!("Rendered beats {} to {} {times}{told}{header}{into}", beats(start), beats(end)))
+        Ok(format!("Rendered beats {} to {} {times}{held}{told}{header}{into}", beats(start), beats(end)))
     }
 
     fn swell(&mut self, clip: Option<(usize, usize)>) -> Result<String, String> {

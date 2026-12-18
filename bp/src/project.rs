@@ -167,7 +167,7 @@ impl Project {
         self.firm_end.unwrap_or_else(|| self.clips_end())
     }
 
-    fn clips_end(&self) -> i32 {
+    pub fn clips_end(&self) -> i32 {
         self.tracks.iter().flat_map(|track| &track.clips).map(Clip::end).max().unwrap_or(0)
     }
 

@@ -228,8 +228,11 @@ struct Meters {
     sequenced: Vec<[[AtomicU64; 2]; RACK_ROWS]>,
     preview_progress: AtomicU64,
     rehearsal_beat: AtomicU64,
+    ended: AtomicU32,
     fuse: Fuse,
 }
+
+const UNENDED: u32 = u32::MAX;
 
 fn unpublished() -> AtomicU64 {
     AtomicU64::new(f64::NAN.to_bits())
@@ -590,6 +593,7 @@ pub(crate) enum Message {
     Place { beat: f64 },
     Stop,
     Loop { range: Option<(f64, f64)> },
+    End { beat: Option<f64> },
     Timing(Box<Plan>),
     Begin,
     Split,
@@ -607,7 +611,7 @@ impl Message {
             Message::Mend(_) | Message::InsertRow { .. } | Message::RemoveRow { .. } | Message::Vision { .. } | Message::Plays { .. } | Message::Preview(_) | Message::Rehearse(_) | Message::Song(_) | Message::Curves(..) | Message::ReturnCurves(_) => 1,
             Message::Row { .. } | Message::Forget { .. } | Message::Lfos(..) | Message::ReturnLfos(..) => 2,
             Message::RenewRow { .. } => 3,
-            Message::Move { .. } | Message::MoveRow { .. } | Message::Strip { .. } | Message::Sends { .. } | Message::Master { .. } | Message::Return { .. } | Message::SendSolo { .. } | Message::CoreSolo { .. } | Message::PreviewGain { .. } | Message::PreviewFrom { .. } | Message::NoteOn { .. } | Message::NoteOff { .. } | Message::Leaders { .. } | Message::Tempo { .. } | Message::Key { .. } | Message::Metronome { .. } | Message::Play { .. } | Message::Export { .. } | Message::Measure { .. } | Message::Place { .. } | Message::Stop | Message::Loop { .. } | Message::Begin | Message::Split | Message::Commit => 0,
+            Message::Move { .. } | Message::MoveRow { .. } | Message::Strip { .. } | Message::Sends { .. } | Message::Master { .. } | Message::Return { .. } | Message::SendSolo { .. } | Message::CoreSolo { .. } | Message::PreviewGain { .. } | Message::PreviewFrom { .. } | Message::NoteOn { .. } | Message::NoteOff { .. } | Message::Leaders { .. } | Message::Tempo { .. } | Message::Key { .. } | Message::Metronome { .. } | Message::Play { .. } | Message::Export { .. } | Message::Measure { .. } | Message::Place { .. } | Message::Stop | Message::Loop { .. } | Message::End { .. } | Message::Begin | Message::Split | Message::Commit => 0,
         }
     }
 }
@@ -715,6 +719,15 @@ impl Reach {
         Some(Reach { pass, passes, song: song.min(most), hold, most })
     }
 
+    fn within(project: &Project, span: (i32, i32), tail: Tail, passes: usize) -> Option<Reach> {
+        let reach = Reach::of(project.bpm, span, tail, passes)?;
+        let Some(end) = project.firm_end.filter(|_| tail == Tail::Rings) else {
+            return Some(reach);
+        };
+        let ends = Transport::through(beats(span.0), 0, frames_per_beat(EXPORT_SAMPLE_RATE, project.bpm)).frame_of(beats(end)).max(0) as usize;
+        Some(Reach { most: reach.most.min(reach.last_pass().saturating_add(ends).max(reach.song)), ..reach })
+    }
+
     pub(crate) fn expected(self) -> usize {
         self.song.saturating_add(self.hold).min(self.most)
     }
@@ -770,7 +783,7 @@ impl Export {
     }
 
     pub fn looped(project: &Project, waves: &[Arc<Wave>], known: Analyses, span: (i32, i32), tail: Tail, passes: usize, plain: bool) -> Option<Export> {
-        let expected = Reach::of(project.bpm, span, tail, passes)?.expected();
+        let expected = Reach::within(project, span, tail, passes)?.expected();
         let (project, waves) = (project.clone(), waves.to_vec());
         Job::spawn("bp-export", expected, move |counted, watch| {
             let mut file = Wav::headed(wav::SAMPLE_RATE, expected, plain);
@@ -816,7 +829,7 @@ impl<T: Send + 'static> Job<T> {
 }
 
 pub(crate) fn render_span(project: &Project, waves: &[Arc<Wave>], known: &Analyses, span: (i32, i32), (tail, passes): (Tail, usize), (solo, solos): (Option<usize>, &[Option<CoreSolo>]), counted: &AtomicUsize, watch: &Watch, measuring: Option<usize>, mut heard: impl FnMut(&[f32], &[f32]), mut gauged: impl FnMut(&Audio, usize), finished: impl FnOnce(&Audio)) -> Option<()> {
-    let reach = Reach::of(project.bpm, span, tail, passes)?;
+    let reach = Reach::within(project, span, tail, passes)?;
     let Reach { song, hold, most, .. } = reach;
     let (looped, last) = (passes > 1, reach.last_pass());
     let until = match tail {
@@ -906,7 +919,7 @@ pub fn sent(project: &Project) -> Sent {
     let timing = audio.timing();
     let shifts: Vec<(isize, isize)> = (0..timing.tracks.len()).map(|track| shift(timing, project, track)).collect();
     let early = shifts.iter().map(|&(_, latest)| latest).fold(0, isize::max).unsigned_abs();
-    let song = (frames_per_beat(EXPORT_SAMPLE_RATE, project.bpm) * beats(project.end())).round() as usize;
+    let song = (frames_per_beat(EXPORT_SAMPLE_RATE, project.bpm) * beats(project.clips_end())).round() as usize;
     let most = song + (EXPORT_SAMPLE_RATE * PRINT_TAIL_SECONDS) as usize;
     audio.link.send(Message::Metronome { on: false });
     if shifts.iter().any(|&shift| shift != (0, 0)) {

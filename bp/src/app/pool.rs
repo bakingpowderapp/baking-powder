@@ -1,4 +1,5 @@
 use super::*;
+use crate::project::TRACKS;
 use crate::project::warp::{self, ENVELOPE_MAX, Warped};
 use crate::wav::Print;
 
@@ -847,6 +848,11 @@ impl App {
             self.no_room(stem);
             return;
         }
+        let opening = clips.len().saturating_sub(usize::from(landing.track.is_some()));
+        if self.project.tracks.len() + opening > TRACKS {
+            self.notice = Some(Notice { band: TRACK, name: String::from(stem), reason: NO_ROOM });
+            return;
+        }
         let at = landing.at.min(self.project.tracks.len());
         let mut clips = clips.into_iter();
         let mut placed = Vec::new();
@@ -856,13 +862,8 @@ impl App {
             placed.push((track, clip));
         }
         for (opened, clip) in clips.enumerate() {
-            if !self.insert_track(at + opened, Track::blank(), landing.joins) {
-                break;
-            }
+            self.insert_track(at + opened, Track::blank(), landing.joins);
             placed.push((at + opened, clip));
-        }
-        if placed.is_empty() {
-            return;
         }
         if landing.track.is_none() {
             self.select(at);

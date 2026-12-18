@@ -159,6 +159,6 @@ fn emit(pixels: &mut [u32], sums: &[u32], taps: &[(u32, u32)], stride: usize) {
     let level: &[u8] = &LEVEL;
     for (pixel, taps) in pixels.iter_mut().zip(taps.chunks_exact(stride)) {
         let sum: u32 = taps.iter().map(|&(unit, weight)| weight * sums[unit as usize]).sum();
-        *pixel = OPAQUE | GREY * u32::from(level[((sum + WHOLE / 2) / WHOLE) as usize]);
+        *pixel = OPAQUE | (GREY * u32::from(level[((sum + WHOLE / 2) / WHOLE) as usize]));
     }
 }

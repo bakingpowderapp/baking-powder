@@ -35,4 +35,5 @@ pub mod ruler;
 pub use sdk::schema;
 pub use sdk::spectrum;
 pub mod theory;
+pub use sdk::typed;
 pub mod wav;

@@ -671,10 +671,6 @@ impl Track {
         Some(piece)
     }
 
-    pub fn lay(&mut self, piece: Piece, carry: bool, bpm: f64) {
-        self.lay_within(piece, carry, bpm, i32::MAX);
-    }
-
     pub fn lay_within(&mut self, piece: Piece, carry: bool, bpm: f64, limit: i32) {
         let Piece { clip, curves, edges } = piece;
         let (start, end) = (clip.start, clip.end());

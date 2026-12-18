@@ -226,10 +226,6 @@ impl Noise {
         self.side.flush_denormals();
     }
 
-    pub fn tick(&mut self) -> Stereo {
-        self.tick_from(None)
-    }
-
     pub fn tick_from(&mut self, from: Option<(NoiseColor, f64)>) -> Stereo {
         let primary = self.colored_and_shaped(false, from);
         if self.width <= 0.0 {

@@ -40,7 +40,6 @@ fn heard(params: &params::Parallel) -> bool {
 }
 
 pub struct Band {
-    pub index: usize,
     pub rows: Range<usize>,
     pub on: bool,
 }
@@ -50,7 +49,7 @@ fn bands(layout: &params::Parallel) -> [Band; BANDS] {
     std::array::from_fn(|index| {
         let rows = start..start + chains[index];
         start = rows.end;
-        Band { index, rows, on: layout.bands[index].on }
+        Band { rows, on: layout.bands[index].on }
     })
 }
 

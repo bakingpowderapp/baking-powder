@@ -91,11 +91,12 @@ impl Fader {
 #[derive(Clone, Copy)]
 pub(crate) struct Sends {
     levels: [Fader; SEND_COUNT],
+    rides: [Ride; SEND_COUNT],
     owed: usize,
 }
 
 impl Sends {
-    const SHUT: Sends = Sends { levels: [Fader::SHUT; SEND_COUNT], owed: 0 };
+    const SHUT: Sends = Sends { levels: [Fader::SHUT; SEND_COUNT], rides: [Ride::STILL; SEND_COUNT], owed: 0 };
 
     fn catch_up(&mut self) {
         for level in &mut self.levels {
@@ -123,10 +124,19 @@ impl Sends {
         }
     }
 
-    pub(super) fn set(&mut self, send: usize, amount: f32) {
+    pub(super) fn lane(&mut self, send: usize, amount: f32, frames: usize, span: usize) {
         self.catch_up();
-        if let Some(level) = self.levels.get_mut(send) {
-            level.set(amount);
+        if let (Some(level), Some(ride)) = (self.levels.get_mut(send), self.rides.get_mut(send)) {
+            if std::mem::take(&mut ride.edited) {
+                ride.lift(level.at(0) - amount, span);
+            }
+            ride.hold(level, amount, frames);
+        }
+    }
+
+    pub(super) fn lift(&mut self, added: u64) {
+        for (send, ride) in self.rides.iter_mut().enumerate() {
+            ride.edited |= added & (1 << send) != 0;
         }
     }
 
@@ -134,6 +144,9 @@ impl Sends {
         self.catch_up();
         for level in &mut self.levels {
             level.settle();
+        }
+        for ride in &mut self.rides {
+            ride.settle();
         }
     }
 

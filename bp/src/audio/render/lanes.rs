@@ -151,7 +151,7 @@ impl Renderer {
                 let back = self.lag_of(cell, &curve.aim, clocking);
                 let (at, lane) = self.behind(at, lane, back, clocking);
                 if curve.aim != Aim::Gain {
-                    self.set_lane(cell, &curve.aim, curve.at(at));
+                    self.set_lane(cell, &curve.aim, curve.at(at), frames);
                 } else if let Some(mut strip) = hold(&cell.strip) {
                     let segment = self.segment_of(back, clocking);
                     let (from, to) = swept(curve, at, segment, frames);
@@ -210,7 +210,7 @@ impl Renderer {
                     let held = lag.as_ref().map(|lag| lag.held);
                     let travel = lag.map_or(travel, |lag| eased(&mut lag.held, travel, alpha));
                     if lfo.aim != Aim::Gain {
-                        self.set_lane(cell, &lfo.aim, travel);
+                        self.set_lane(cell, &lfo.aim, travel, frames);
                         continue;
                     }
                     let Some(mut strip) = hold(&cell.strip) else {
@@ -334,7 +334,7 @@ impl Renderer {
         core.bend(osc, &semitones[..frames]);
     }
 
-    pub(super) fn set_lane(&self, cell: &TrackCell, aim: &Aim, travel: f64) {
+    pub(super) fn set_lane(&self, cell: &TrackCell, aim: &Aim, travel: f64, frames: usize) {
         match aim {
             Aim::Gain => {
                 if let Some(mut strip) = hold(&cell.strip) {
@@ -343,7 +343,7 @@ impl Renderer {
             }
             Aim::Send(send) => {
                 if let Some(mut strip) = hold(&cell.strip) {
-                    strip.sends.set(*send, travel as f32);
+                    strip.sends.lane(*send, travel as f32, frames, mix_glide(self.sample_rate));
                 }
             }
             Aim::Level(_) | Aim::Wet(_) | Aim::Knob { .. } => lane_row(&cell.rows, aim, travel),

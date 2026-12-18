@@ -308,15 +308,18 @@ impl Renderer {
                     if !gain_curves(was).eq(gain_curves(fresh)) {
                         edit_ride(cell);
                     }
+                    lift_sends(cell, sent(fresh) & !sent(was));
                 }
                 let old = std::mem::replace(&mut self.curves, curves);
                 self.retire(Displaced::Curves(old));
             }
             Message::Lfos(lfos, mut lagged) => {
                 for (index, (fresh, cell)) in lfos.iter().zip(&self.table.tracks).enumerate() {
-                    if regained_lfo(fresh, lagged.get(index).map_or(&[][..], Vec::as_slice), &self.lfos) {
+                    let lags = lagged.get(index).map_or(&[][..], Vec::as_slice);
+                    if regained_lfo(fresh, lags, &self.lfos) {
                         edit_ride(cell);
                     }
+                    lift_sends(cell, sent_lfos(fresh, lags, &self.lfos));
                 }
                 carry(&mut lagged, &self.lagged);
                 let old = std::mem::replace(&mut self.lfos, lfos);
@@ -1419,6 +1422,29 @@ fn gain_curves(curves: &[Curve]) -> impl Iterator<Item = &Curve> {
 
 fn regained_lfo(fresh: &[LaneLfo], lagged: &[Lag], held: &Lfos) -> bool {
     fresh.iter().zip(lagged).any(|(lfo, lag)| lfo.aim == Aim::Gain && lag.from.and_then(|(index, lane)| held.get(index)?.get(lane)) != Some(lfo))
+}
+
+fn sent(curves: &[Curve]) -> u64 {
+    curves.iter().filter(|curve| curve.lfo.is_none()).fold(0, |mask, curve| match curve.aim {
+        Aim::Send(send) => mask | 1u64.checked_shl(send as u32).unwrap_or(0),
+        _ => mask,
+    })
+}
+
+fn sent_lfos(fresh: &[LaneLfo], lagged: &[Lag], held: &Lfos) -> u64 {
+    fresh.iter().zip(lagged).fold(0, |mask, (lfo, lag)| match lfo.aim {
+        Aim::Send(send) if lag.from.and_then(|(index, lane)| held.get(index)?.get(lane)).is_none_or(|was| was.aim != lfo.aim) => mask | 1u64.checked_shl(send as u32).unwrap_or(0),
+        _ => mask,
+    })
+}
+
+fn lift_sends(cell: &TrackCell, added: u64) {
+    if added == 0 {
+        return;
+    }
+    if let Some(mut strip) = hold(&cell.strip).filter(|strip| !strip.unplayed()) {
+        strip.sends.lift(added);
+    }
 }
 
 fn edit_ride(cell: &TrackCell) {

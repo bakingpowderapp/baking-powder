@@ -156,8 +156,18 @@ pub struct Popup {
     scale: i32,
 }
 
-fn stacked(rows: usize) -> i32 {
-    rows as i32 * PITCH + FRAME
+fn stacked(rows: usize, bounds: Rect) -> i32 {
+    (rows as i32 * PITCH + FRAME).min(bounds.h)
+}
+
+fn inside(y: i32, h: i32, bounds: Rect) -> i32 {
+    y.clamp(bounds.y, bounds.y + bounds.h - h)
+}
+
+fn opening(anchor: Rect, h: i32, bounds: Rect) -> i32 {
+    let (drop, rise) = (anchor.y + anchor.h - FRAME, anchor.y + FRAME - h);
+    let (past_bottom, past_top) = (drop + h - (bounds.y + bounds.h), bounds.y - rise);
+    inside(if past_bottom <= past_top.max(0) { drop } else { rise }, h, bounds)
 }
 
 fn row_h(h: i32, rows: usize) -> i32 {
@@ -176,14 +186,9 @@ fn strip_print() -> i32 {
     clear_scale(CELL - 2 * FRAME).max(LABEL_SCALE)
 }
 
-fn rising_room(strip: Rect, bounds: Rect) -> i32 {
-    strip.y + FRAME - bounds.y
-}
-
 pub fn drop_panel(anchor: Rect, options: &[&str], icon_w: i32, bounds: Rect) -> Popup {
-    let rows = options.len();
-    let (top, full) = (anchor.y + anchor.h - FRAME, stacked(rows));
-    let (y, h) = if top + full <= bounds.y + bounds.h { (top, full) } else { (bounds.y, bounds.h) };
+    let (rows, h) = (options.len(), stacked(options.len(), bounds));
+    let y = opening(anchor, h, bounds);
     let scale = option_scale(options, icon_w, row_h(h, rows), bounds.w, strip_print());
     let w = anchor.w.max(PANEL_MIN_W).max(needed_w(options, icon_w, scale)).min(bounds.w);
     Popup { rect: Rect::new(anchor.x.min(bounds.x + bounds.w - w).max(bounds.x), y, w, h), rows, scale }
@@ -191,8 +196,8 @@ pub fn drop_panel(anchor: Rect, options: &[&str], icon_w: i32, bounds: Rect) -> 
 
 pub(super) fn square_panel(square: Rect, options: &[&str], icon_w: i32, bounds: Rect) -> Popup {
     let (main, strip) = (part_rect(square, Some(Place::Main)), part_rect(square, Some(Place::Strip)));
-    let (rows, full) = (options.len(), stacked(options.len()));
-    let (y, h) = if full <= rising_room(strip, bounds) { (strip.y + FRAME - full, full) } else { (bounds.y, bounds.h) };
+    let (rows, h) = (options.len(), stacked(options.len(), bounds));
+    let y = inside(strip.y + FRAME - h, h, bounds);
     let scale = option_scale(options, icon_w, row_h(h, rows), square.w, strip_scale(strip, label_scale(main)));
     Popup { rect: Rect::new(square.x, y, square.w, h), rows, scale }
 }

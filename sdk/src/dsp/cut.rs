@@ -7,6 +7,8 @@ const SLOPES: usize = Slope::ALL.len();
 const BUTTERWORTH_TWELVE: f64 = SQRT_2;
 const BUTTERWORTH_TWENTY_FOUR: [f64; 2] = [1.847_759_065_022_573_5, 0.765_366_864_730_179_5];
 const SILENT_SVF: Svf = Svf { s1: 0.0, s2: 0.0 };
+const RILEY_TWELVE: Riley = Riley { damping: 2.0, turn: 1.0 };
+const RILEY_TWENTY_FOUR: Riley = Riley { damping: BUTTERWORTH_TWELVE, turn: 0.0 };
 
 fn settled(now: f64, aim: f64, coeff: f64) -> f64 {
     let next = now + coeff * (aim - now);
@@ -31,6 +33,10 @@ impl Corner {
         }
     }
 
+    pub fn lifted(&self, floor_hz: f64, lift: f64) -> Corner {
+        Corner { hz: floor_hz + lift * (self.hz - floor_hz), shares: self.shares }
+    }
+
     pub fn warped(&self, sample_rate: f64) -> Warped {
         Warped { g: (PI * self.hz.min(sample_rate * NYQUIST_GUARD) / sample_rate).tan(), shares: self.shares }
     }
@@ -42,7 +48,7 @@ pub struct Warped {
     shares: [f64; SLOPES],
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 struct OnePole {
     s: f64,
 }
@@ -84,5 +90,55 @@ impl Cut {
         }
         *self = Cut::keeping(keeps);
         0.0
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Riley {
+    damping: f64,
+    turn: f64,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Bands {
+    pub lows: f64,
+    pub highs: f64,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct Sections {
+    first: Svf,
+    second: Svf,
+}
+
+impl Sections {
+    fn split(&mut self, x: f64, g: f64, riley: Riley) -> Bands {
+        let first = self.first.tick(x, g, riley.damping);
+        let lows = self.second.tick(first.lp - riley.turn * first.hp, g, riley.damping).lp;
+        let whole = x - 2.0 * riley.damping * first.bp;
+        Bands { lows, highs: whole - lows }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Split {
+    six: OnePole,
+    twelve: Sections,
+    twenty_four: Sections,
+}
+
+impl Split {
+    pub fn tick(&mut self, x: f64, warped: &Warped) -> Bands {
+        let g = warped.g;
+        let low = self.six.tick(x, g, Tap::Low);
+        let six = Bands { lows: low, highs: x - low };
+        let twelve = self.twelve.split(x, g, RILEY_TWELVE);
+        let twenty_four = self.twenty_four.split(x, g, RILEY_TWENTY_FOUR);
+        let bands = [six, twelve, twenty_four].into_iter().zip(warped.shares).fold(Bands::default(), |sum, (bands, share)| Bands { lows: sum.lows + share * bands.lows, highs: sum.highs + share * bands.highs });
+        if (bands.lows + bands.highs).is_finite() {
+            return bands;
+        }
+        *self = Split::default();
+        Bands::default()
     }
 }

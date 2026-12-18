@@ -394,10 +394,6 @@ impl Split {
         }
     }
 
-    pub(crate) fn run(&mut self, l: &[f32], r: &[f32], voicing: Voicing) {
-        self.run_toward(l, r, voicing, voicing.count);
-    }
-
     pub(crate) fn run_toward(&mut self, l: &[f32], r: &[f32], voicing: Voicing, coming: usize) {
         let n = l.len();
         let count = voicing.count;

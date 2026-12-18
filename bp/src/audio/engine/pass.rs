@@ -50,6 +50,11 @@ impl Group {
     fn rows(&self) -> Range<usize> {
         self.bands[0].start..self.end
     }
+
+    fn span(&self, band: &fx::Band) -> Range<usize> {
+        let first = self.bands[0].start;
+        (first + band.rows.start).min(self.end)..(first + band.rows.end).min(self.end)
+    }
 }
 
 fn enclosing(rows: &Rows, index: usize) -> Option<Group> {
@@ -127,7 +132,7 @@ fn run_group(pass: &Pass, rows: &Rows, head: &mut Insert, position: usize, group
         }
         before
     };
-    let mut chain = |band: usize, l: &mut [f32], r: &mut [f32]| run_band(rows, group.bands[band].clone(), group.on[band], pass.d.clock.sample_rate, l, r, &mut play);
+    let mut chain = |band: &fx::Band, l: &mut [f32], r: &mut [f32]| run_band(rows, group.span(band), band.on, pass.d.clock.sample_rate, l, r, &mut play);
     apply(pass, head, position, l, r, stamped, lag, true, Some(&mut chain));
     for at in group.rows().filter(|at| ran & (1 << at) == 0) {
         rest(pass, rows, at, l.len());
@@ -333,7 +338,7 @@ fn twin_group(pass: &Pass, rows: &Rows, head: &mut Insert, group: &Group, l: &mu
         ran |= 1 << at;
         before
     };
-    let mut chain = |band: usize, l: &mut [f32], r: &mut [f32]| run_band(rows, group.bands[band].clone(), group.on[band], pass.d.clock.sample_rate, l, r, &mut play);
+    let mut chain = |band: &fx::Band, l: &mut [f32], r: &mut [f32]| run_band(rows, group.span(band), band.on, pass.d.clock.sample_rate, l, r, &mut play);
     let routed = twin_apply(pass, head, l, r, lag, true, Some(&mut chain));
     for at in group.rows().filter(|at| ran & (1 << at) == 0) {
         if let Some(planned) = plan.as_deref_mut().and_then(|plan| plan.rows.get_mut(at)) {

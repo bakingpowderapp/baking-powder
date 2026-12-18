@@ -41,7 +41,7 @@ use sdk::param::{self, Knob, Patch};
 pub use params::Slot;
 pub use picture::{Picture, QUIET_STRIPS, Rebanded, STRIP_FLOOR_DB};
 pub use face::Readings;
-pub use parallel::Chain;
+pub use parallel::{Band, Chain};
 pub use sidechain::{Heard, duck};
 use std::sync::OnceLock;
 

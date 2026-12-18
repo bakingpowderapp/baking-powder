@@ -232,6 +232,7 @@ impl Core {
     fn start_one(&mut self, vi: usize, onset: Onset) {
         let Onset { midi, vel_norm, cents, modulation, transpose, from, lagged, glide, frame: seed_frame } = onset;
         let was_active = self.voices[vi].active;
+        let moving = if was_active { self.motion_before(vi) } else { None };
         let continuing_same_pitch = was_active && self.voices[vi].env.phase != Phase::Idle && self.voices[vi].midi == midi;
         let (tunes, quantize) = (self.params.modulation.tunes(), self.params.modulation.quantize);
         let motion = self.params.motion;
@@ -287,6 +288,9 @@ impl Core {
         }
         voice.filter_env.trigger();
         voice.motion.trigger();
+        if let Some(before) = moving {
+            self.ease_motion(vi, before);
+        }
     }
 
     fn mono_winner(&self) -> Held {
@@ -486,6 +490,7 @@ impl Core {
             self.fade_mono_voice();
         }
         let fresh = !self.voices[0].active;
+        let moving = if !fresh && retrigger { self.motion_before(0) } else { None };
         let vel_norm = f64::from(velocity.max(1)) / 127.0;
         let (from, lagged) = self.take_modulation(modulation);
         let (tunes, quantize) = (self.params.modulation.tunes(), self.params.modulation.quantize);
@@ -542,6 +547,9 @@ impl Core {
             voice.age = 0;
             voice.motion.start(&motion, midi, seed_frame);
             voice.motion.trigger();
+        }
+        if let Some(before) = moving {
+            self.ease_motion(0, before);
         }
     }
 

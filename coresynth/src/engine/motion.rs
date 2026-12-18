@@ -398,7 +398,7 @@ impl MotionBlock {
         }
         for (env, level) in self.envs.iter().zip(levels) {
             if env.aimed {
-                sums.add(env.target, env.amount * level * (1.0 + env.velocity * (v.vel_target - 1.0)));
+                sums.add(env.target, env.amount * level * (1.0 + env.velocity * (v.vel - 1.0)));
             }
         }
         sums
@@ -444,5 +444,18 @@ impl Core {
         motion.gather(&self.voices);
         self.steered = Some((motion, n));
         motion
+    }
+
+    pub(super) fn motion_before(&self, vi: usize) -> Option<Sums> {
+        let voice = &self.voices[vi];
+        self.steered.as_ref().filter(|_| voice.motion.ease.played).map(|(motion, frames)| motion.glance(voice, *frames))
+    }
+
+    pub(super) fn ease_motion(&mut self, vi: usize, before: Sums) {
+        if let Some((motion, frames)) = &self.steered {
+            let voice = &mut self.voices[vi];
+            let after = motion.glance(voice, *frames);
+            voice.motion.ease.add(&before.apart(&after), motion.span);
+        }
     }
 }

@@ -5,7 +5,7 @@ use crate::arp::Arp;
 use crate::grid::Marks;
 use sdk::json::{Json, tidy};
 use sdk::schema::Fields;
-use crate::project::codec::{Laned, clip_from_json, fade_to_json, fades_from_json, ceiling_from_json, lanes_landed, palette_column, palette_spelled, seed_from_json, span_from_json, takes_decibels};
+use crate::project::codec::{FIRM_END, Laned, clip_from_json, clip_span, fade_to_json, firm_end_of, fades_from_json, ceiling_from_json, lanes_landed, palette_column, palette_spelled, seed_from_json, span_from_json, takes_decibels};
 use crate::project::{BEATS_PER_BAR, Ceiling, Clip, DECKS, DEFAULT_BPM, File, Host as Owner, LEAST_BPM, LONGEST_TICKS, LfoField, MOST_BPM, Note, Project, RACK_ROWS, Rebanded, Row, SEND_COUNT, Slope, SongNote, Span, TRACKS, beats, fresh_id, fresh_seed, is_track_id, moved_index, plays_no_core, removed_index, ticks, warp};
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -40,6 +40,8 @@ const WAVE: &str = "wave";
 const SPANS: &str = "spans";
 const CEILINGS: &str = "ceilings";
 const LANES: [&str; 2] = [CURVES, "lfos"];
+const LOOP_KEYS: [&str; 2] = ["loopStartBeat", "loopEndBeat"];
+const PLAYHEAD: &str = "playheadBeat";
 const BANDS: &str = "bands";
 const CROSSOVERS: &str = "crossoversHz";
 const IMPORTING: &str = "importing ";
@@ -508,6 +510,7 @@ fn applied(host: &mut dyn Host, args: &Json) -> Result<String, String> {
     let mut open = notes::Open::of(&current);
     let mut seeds = Seeds::of(&current);
     let mut identities = identity::Identities::of(&current);
+    let mut bound = firm_end_of(&current).unwrap_or(LONGEST_TICKS);
     for (asked, missing) in requests {
         let inserting = matches!(asked.get("insert"), Some(Json::Object(_)));
         let mut at = path::steps(text_arg(asked, "path").unwrap_or(""));
@@ -600,10 +603,18 @@ fn applied(host: &mut dyn Host, args: &Json) -> Result<String, String> {
                 return Err(format!("Nothing written: {over}"));
             }
             ledger.record(&mut edit, &typed[edits.len()], &mut sounds);
+            let firm = edit.did.is_none() && matches!(edit.steps.as_slice(), [] | [_]) && edit.steps.iter().all(|key| key == FIRM_END);
             if marked {
-                spanned_whole(&*host, &mut next, &waves, &mut ledger.wholes);
+                spanned_whole(&*host, &mut next, &waves, (!firm && bound < LONGEST_TICKS).then_some(bound), &mut ledger.wholes);
                 path::locate_mut(&mut next, &edit.steps).into_iter().for_each(unmarked);
                 unmarked(&mut edit.sent);
+            }
+            if firm {
+                bound = firm_end_of(&next).map_or(LONGEST_TICKS, |end| end.max(reached(&next, LONGEST_TICKS).0));
+            } else if bound < LONGEST_TICKS
+                && let (_, Some(past)) = reached(&next, bound)
+            {
+                return Err(format!("Nothing written: {past}, past {}", arrange::no_room(Some(bound))));
             }
             identified(&mut next, &current);
             seeds.settle(&mut next, &edit)?;
@@ -668,7 +679,7 @@ fn applied(host: &mut dyn Host, args: &Json) -> Result<String, String> {
     };
     if preview {
         let revision = host.revisions().mark(&current);
-        let (asked, landed) = (stopped.as_ref().unwrap_or(&next), settled(&current, stopped.as_ref().unwrap_or(&next)));
+        let (asked, landed) = (stopped.as_ref().unwrap_or(&next), settled(&current, stopped.as_ref().unwrap_or(&next), host.snap_step()));
         let mut after = landed.clone();
         let told = identities.tell(&after, true);
         drawn(&mut after, &current, &given);
@@ -681,9 +692,10 @@ fn applied(host: &mut dyn Host, args: &Json) -> Result<String, String> {
         let relaid = inner.relaid(laid)?;
         let reported = ledger.reported(&racks, &clips, &inner);
         let sent = |at: &[String]| edits.iter().any(|edit| edit.did.is_none() && edit.sent != Json::Null && at.starts_with(&edit.steps));
-        let differing = differing(Meant { edits: &edits, typed: &typed, as_sent: &sounds.as_sent, next: &next, asked: &relaid }, &landed, &manual, (&racks, &clips, &inner), &displaced);
+        let (ends, covered) = ends_told(asked, &after);
+        let differing = uncovered(differing(Meant { edits: &edits, typed: &typed, as_sent: &sounds.as_sent, next: &next, asked: &relaid }, &landed, &manual, (&racks, &clips, &inner), &displaced), &covered);
         let dropped = [racks.dropped(&next, &sent, &displaced), clips.dropped(&next, &sent, &racks), inner.dropped(&next, &sent, &racks)].concat().into_iter().map(said_at);
-        let kept: Vec<String> = reported.dropped.iter().cloned().chain(seeds.tell(&after)).chain(told).chain(dropped).chain(differing).collect();
+        let kept: Vec<String> = reported.dropped.iter().cloned().chain(seeds.tell(&after)).chain(told).chain(dropped).chain(ends).chain(differing).collect();
         listed(&mut out, WHOLES, &whole_lines(&ledger.wholes, &clips));
         listed(&mut out, ROWS_LANDED, &[reported.rows, racks.relanded(&after)].concat());
         listed(&mut out, CLIPS_LANDED, &[reported.clips, clips.relanded()].concat());
@@ -713,9 +725,10 @@ fn applied(host: &mut dyn Host, args: &Json) -> Result<String, String> {
     let before = compared.aligned(&current);
     let changes = compared.values();
     let sent = |at: &[String]| edits.iter().any(|edit| edit.did.is_none() && edit.sent != Json::Null && at.starts_with(&edit.steps));
-    let differing = differing(Meant { edits: &edits, typed: &typed, as_sent: &sounds.as_sent, next: &next, asked: &asked }, &kept, &manual, (&racks, &clips, &inner), &displaced);
+    let (ends, covered) = ends_told(stopped.as_ref().unwrap_or(&next), &kept);
+    let differing = uncovered(differing(Meant { edits: &edits, typed: &typed, as_sent: &sounds.as_sent, next: &next, asked: &asked }, &kept, &manual, (&racks, &clips, &inner), &displaced), &covered);
     let dropped = [racks.dropped(&next, &sent, &displaced), clips.dropped(&next, &sent, &racks), inner.dropped(&next, &sent, &racks)].concat().into_iter().map(said_at);
-    let lines: Vec<String> = reported.dropped.iter().cloned().chain(seeds.tell(&kept)).chain(identities.tell(&kept, false)).chain(dropped).chain(differing).collect();
+    let lines: Vec<String> = reported.dropped.iter().cloned().chain(seeds.tell(&kept)).chain(identities.tell(&kept, false)).chain(dropped).chain(ends).chain(differing).collect();
     let unheard = unheard_lines(&kept, &changes, &reported.arps, &reported.written, &clips);
     let relanded: Vec<String> = reported.rows.iter().cloned().chain(racks.relanded(&kept)).collect();
     let overlaps = overlapping(&kept, &changes);
@@ -1992,14 +2005,15 @@ fn parted<'a>(next: &'a Json, edits: &[Edit]) -> Result<Cow<'a, Json>, String> {
     Ok(parted)
 }
 
-fn settled(current: &Json, document: &Json) -> Json {
+fn settled(current: &Json, document: &Json, step: i32) -> Json {
     let song = |document: &Json| Project::from_json(document).map(|project| project.to_json());
     let (Some(Json::Object(was)), Some(Json::Object(now)), Json::Object(held), Json::Object(asked)) = (song(current), song(document), current, document) else {
         return document.clone();
     };
     let has = |fields: &[(String, Json)], key: &str| fields.iter().any(|(known, _)| known == key);
+    let firm = now.iter().find(|(key, _)| key == FIRM_END).and_then(|(_, beat)| beat.as_f64()).map(ticks);
     let mut marks = Fields::new();
-    Marks::read(document).spell(&mut marks);
+    firm.map_or_else(|| Marks::read(document), |end| Marks::read(document).trimmed(end, step)).spell(&mut marks);
     let marks = marks.into_json();
     let mut fields: Vec<(String, Json)> = asked
         .iter()
@@ -2008,6 +2022,75 @@ fn settled(current: &Json, document: &Json) -> Json {
         .collect();
     fields.extend(now);
     Json::Object(fields)
+}
+
+fn items<'a>(owner: &'a Json, key: &str) -> &'a [Json] {
+    owner.get(key).and_then(Json::as_array).unwrap_or(&[])
+}
+
+fn reached(document: &Json, bound: i32) -> (i32, Option<String>) {
+    let listed = |key: &str| document.get(key).and_then(Json::as_array).map_or_else(Vec::new, |owners| owners.iter().enumerate().map(|(index, owner)| (format!("{key}/{index}"), owner)).collect());
+    let owners = listed("tracks").into_iter().chain(listed("returns")).chain(document.get("master").map(|master| (String::from("master"), master)));
+    let (mut reach, mut past) = (0, None);
+    for (at, owner) in owners {
+        for (index, clip) in items(owner, CLIPS).iter().enumerate() {
+            if let Some(end) = clip_span(clip).map(|(start, length)| start + length) {
+                reach = reach.max(end);
+                if end > bound && past.is_none() {
+                    past = Some(format!("{at}/{CLIPS}/{index} would end at beat {}", tidy(beats(end))));
+                }
+            }
+        }
+        for (curve, lane) in items(owner, CURVES).iter().enumerate() {
+            for (index, node) in items(lane, NODES).iter().enumerate() {
+                if let Some(tick) = node_tick(node, true) {
+                    reach = reach.max(tick);
+                    if tick > bound && past.is_none() {
+                        past = Some(format!("{at}/{CURVES}/{curve}/{NODES}/{index} would sit at beat {}", tidy(beats(tick))));
+                    }
+                }
+            }
+        }
+    }
+    (reach, past)
+}
+
+fn ends_told(asked: &Json, kept: &Json) -> (Vec<String>, Vec<&'static str>) {
+    let (mut lines, mut covered) = (Vec::new(), Vec::new());
+    let firm = firm_end_of(kept);
+    if let (Some(written), Some(end)) = (firm_end_of(asked), firm)
+        && end > written
+    {
+        lines.push(format!("{FIRM_END} {} raised to {}, where the last clip or automation node ends, as the song end never cuts material", tidy(beats(written)), tidy(beats(end))));
+        covered.push(FIRM_END);
+    }
+    let (wanted, landed) = (Marks::read(asked), Marks::read(kept));
+    let given: Vec<String> = LOOP_KEYS.iter().filter_map(|key| asked.get(key).filter(|value| **value != Json::Null).map(|value| format!("{key} {}", path::short(value)))).collect();
+    let said = given.join(" and ");
+    match (wanted.range, landed.range, firm) {
+        (None, _, _) if !given.is_empty() => {
+            lines.push(format!("{said}: no loop kept, as a loop takes loopStartBeat 0 or more and loopEndBeat after it"));
+            covered.extend(LOOP_KEYS);
+        }
+        (Some(_), None, Some(end)) => {
+            lines.push(format!("{said}: no loop kept, as it starts at or past {}", arrange::song_end(end)));
+            covered.extend(LOOP_KEYS);
+        }
+        (Some(range), Some(held), Some(end)) if held != range => {
+            lines.push(format!("{} {} pulled back to {}", LOOP_KEYS[1], tidy(beats(range.end)), arrange::song_end(end)));
+            covered.push(LOOP_KEYS[1]);
+        }
+        _ => {}
+    }
+    if let Some(end) = firm.filter(|_| wanted.from != landed.from) {
+        lines.push(format!("{PLAYHEAD} {} pulled back to {}, the last grid line before {}", tidy(beats(wanted.from)), tidy(beats(landed.from)), arrange::song_end(end)));
+        covered.push(PLAYHEAD);
+    }
+    (lines, covered)
+}
+
+fn uncovered(lines: Vec<String>, covered: &[&str]) -> Vec<String> {
+    lines.into_iter().filter(|line| !covered.iter().any(|key| line.strip_prefix(key).is_some_and(|rest| rest.starts_with([':', ' '])))).collect()
 }
 
 fn said<'a>(edits: &'a [Edit], typed: &'a [Json], at: &str) -> Option<&'a Json> {
@@ -2214,9 +2297,10 @@ struct Whole {
     seconds: f64,
     length: f64,
     warped: Option<f64>,
+    cut: Option<i32>,
 }
 
-fn spanned_whole(host: &dyn Host, next: &mut Json, sounds: &[Sound], out: &mut Vec<Whole>) {
+fn spanned_whole(host: &dyn Host, next: &mut Json, sounds: &[Sound], firm: Option<i32>, out: &mut Vec<Whole>) {
     let bpm = sdk::schema::number(Some(next), "bpm", DEFAULT_BPM).clamp(LEAST_BPM, MOST_BPM);
     let marked = |clip: &Json| clip.get(WAVE).filter(|wave| wave.get(WHOLE).is_some()).and_then(|wave| wave.get("name")).and_then(Json::as_str).map(String::from);
     let names: Vec<String> = next.get("tracks").and_then(Json::as_array).unwrap_or(&[]).iter().filter_map(|track| track.get(CLIPS).and_then(Json::as_array)).flatten().filter_map(marked).collect();
@@ -2247,9 +2331,9 @@ fn spanned_whole(host: &dyn Host, next: &mut Json, sounds: &[Sound], out: &mut V
             if clip.get("lengthBeats").is_some() {
                 continue;
             }
-            if let Some((length, warped)) = spanning(clip, &sound) {
+            if let Some((length, warped, cut)) = spanning(clip, &sound, firm) {
                 let at = vec![String::from("tracks"), track.to_string(), String::from(CLIPS), index.to_string()];
-                out.push(Whole { at, name, seconds: sound.seconds, length, warped });
+                out.push(Whole { at, name, seconds: sound.seconds, length, warped, cut });
             }
         }
     }
@@ -2261,7 +2345,8 @@ fn whole_lines(wholes: &[Whole], clips: &Lists) -> Vec<String> {
         .filter_map(|whole| {
             let at = path::joined(&clips.landed(&whole.at)?);
             let warp = whole.warped.map_or_else(String::new, |tempo| format!(", warp true, warpBpm {}", sdk::json::number(tempo)));
-            Some(format!("{at}: wave {}, {:.3} s, lengthBeats {}{warp}", whole.name, whole.seconds, sdk::json::number(whole.length)))
+            let cut = whole.cut.map_or_else(String::new, |end| format!(", cut short at {}", arrange::song_end(end)));
+            Some(format!("{at}: wave {}, {:.3} s, lengthBeats {}{warp}{cut}", whole.name, whole.seconds, sdk::json::number(whole.length)))
         })
         .collect()
 }
@@ -2282,7 +2367,7 @@ struct Played {
     bpm: f64,
 }
 
-fn spanning(clip: &mut Json, sound: &Played) -> Option<(f64, Option<f64>)> {
+fn spanning(clip: &mut Json, sound: &Played, firm: Option<i32>) -> Option<(f64, Option<f64>, Option<i32>)> {
     let mut warped = None;
     if let Some(tempo) = sound.tempo
         && let Some(Json::Object(wave)) = clip.get_mut("wave")
@@ -2294,12 +2379,14 @@ fn spanning(clip: &mut Json, sound: &Played) -> Option<(f64, Option<f64>)> {
     let played = clip_from_json(clip)?;
     let file = played.file.as_ref()?;
     let heard = (sound.seconds - file.tail - file.entry()).max(0.0) / file.stretch(sound.bpm) * sound.bpm / 60.0;
-    let length = beats(ticks(heard).clamp(1, (LONGEST_TICKS - played.start).max(1)));
+    let whole = ticks(heard).max(1);
+    let held = whole.min((firm.unwrap_or(LONGEST_TICKS) - played.start).max(1));
+    let length = beats(held);
     let Json::Object(fields) = clip else {
         return None;
     };
     fields.push((String::from("lengthBeats"), Json::Number(length)));
-    Some((length, warped))
+    Some((length, warped, firm.filter(|_| held < whole)))
 }
 
 fn pooled(json: &mut Json, held: &str, name: &Json, wave: bool) {
@@ -2705,17 +2792,18 @@ pub(super) fn reverted(host: &mut dyn Host, revision: u64) -> Result<String, Str
     host.adopt(&next)?;
     let kept = host.document();
     let changes = path::changes(&current, &kept);
-    let undone = match host.revisions().record(&kept, changes) {
+    let mut undone = match host.revisions().record(&kept, changes) {
         Some(id) => format!("Undid revision {revision} as revision {id}"),
         None => format!("Revision {revision}: no remaining changes"),
     };
+    listed(&mut undone, KEPT, &ends_told(&next, &kept).0);
     Ok(undone)
 }
 
 fn summary(document: &Json) -> String {
     let tracks = document.get("tracks").and_then(Json::as_array).unwrap_or(&[]);
     let clips: Vec<&Json> = tracks.iter().filter_map(|track| track.get("clips")).filter_map(Json::as_array).flatten().collect();
-    let end = clips.iter().map(|clip| clip.get("startBeat").and_then(Json::as_f64).unwrap_or(0.0) + clip.get("lengthBeats").and_then(Json::as_f64).unwrap_or(notes::CLIP_BEATS)).fold(0.0, f64::max);
+    let end = document.get("endBeat").and_then(Json::as_f64).unwrap_or(0.0);
     let bpm = document.get("bpm").and_then(Json::as_f64).unwrap_or(0.0);
     let key = format!("{} {}", document.get("root").and_then(Json::as_str).unwrap_or("C"), document.get("scale").and_then(Json::as_str).unwrap_or("major"));
     format!("{}, {}, {}, {bpm} bpm, {key}", counted(tracks.len(), "track"), counted(clips.len(), "clip"), counted((end / 4.0).ceil() as usize, "bar"))

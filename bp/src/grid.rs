@@ -105,6 +105,16 @@ impl Marks {
         let range = Some(Loop { start: tick("loopStartBeat", -1.0), end: tick("loopEndBeat", -1.0) }).filter(|range| range.valid());
         Marks { range, from: tick("playheadBeat", 0.0).max(0) }
     }
+
+    pub fn trimmed(self, end: i32, step: i32) -> Marks {
+        let range = self.range.map(|range| Loop { end: range.end.min(end), ..range }).filter(|range| range.valid());
+        let from = if self.from < end { self.from } else { last_before(end, step) };
+        Marks { range, from }
+    }
+}
+
+pub fn last_before(end: i32, step: i32) -> i32 {
+    line_below(end - 1, step).max(0)
 }
 
 pub fn step_of(snap: Division) -> i32 {

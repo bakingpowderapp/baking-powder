@@ -26,7 +26,7 @@ mod tools;
 mod write;
 
 pub(crate) use aim::sampled;
-pub(crate) use arrange::counted;
+pub(crate) use arrange::{counted, song_end};
 pub use bands::unheard;
 pub use duck::{duck_refusal, duck_story};
 pub use headroom::{Level, lowered, next_lowering, staged, staging};

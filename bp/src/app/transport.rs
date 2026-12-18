@@ -163,7 +163,7 @@ impl App {
         let step = if shift { self.timeline.grid_step() } else { TICKS_PER_BAR };
         let from = if self.playing { ticks(self.playhead) } else { self.play_from };
         let tick = match key {
-            Key::Right => grid::line_after(grid::line_below(from, step), step).min(last_before(self.project.limit(), step)),
+            Key::Right => grid::line_after(grid::line_below(from, step), step).min(grid::last_before(self.project.limit(), step)),
             Key::Left => grid::line_below(from - 1, step).max(0),
             _ => return false,
         };
@@ -320,26 +320,26 @@ impl App {
     }
 
     pub(super) fn transport_manual(fields: &mut Fields) {
-        fields.push("playheadBeat", Json::from("number 0 or more, default 0: where play starts from"));
-        fields.push("loopStartBeat", Json::from("number 0 or more: the loop's start; with loopEndBeat, play cycles between them and an export covers the loop"));
-        fields.push("loopEndBeat", Json::from("number above loopStartBeat: the loop's end; both left out for no loop"));
+        fields.push("playheadBeat", Json::from("number 0 or more, default 0: where play starts from; at or past firmEndBeat it goes to the last grid line before it"));
+        fields.push("loopStartBeat", Json::from("number 0 or more: the loop's start; with loopEndBeat, play cycles between them and an export covers the loop; at or past firmEndBeat there is no loop"));
+        fields.push("loopEndBeat", Json::from("number above loopStartBeat: the loop's end, pulled back to firmEndBeat past it; both left out for no loop, and with one alone or this not above loopStartBeat there is none"));
     }
 
     pub(super) fn transport_from_json(&mut self, json: &Json) {
-        let marks = Marks::read(json);
+        let marks = self.within_end(Marks::read(json));
         self.ruler.remember(marks.range);
         self.place_playhead(marks.from);
-        self.settle_marks();
     }
 
     pub(super) fn settle_marks(&mut self) {
-        let Some(end) = self.project.firm_end else {
-            return;
-        };
-        let marks = trimmed(self.marks(), end, self.timeline.grid_step());
+        let marks = self.within_end(self.marks());
         if marks != self.marks() {
             self.set_marks(marks);
         }
+    }
+
+    pub(super) fn within_end(&self, marks: Marks) -> Marks {
+        self.project.firm_end.map_or(marks, |end| marks.trimmed(end, self.timeline.grid_step()))
     }
 
     pub(super) fn firm_down(&mut self, x: i32, y: i32) -> bool {
@@ -364,7 +364,7 @@ impl App {
             return false;
         }
         self.project.firm_end = Some(end);
-        let marks = trimmed(held, end, lane.snap);
+        let marks = held.trimmed(end, lane.snap);
         if marks != self.marks() {
             self.set_marks(marks);
         }
@@ -536,14 +536,4 @@ impl App {
         self.bar_under = bar;
         changed
     }
-}
-
-fn last_before(end: i32, step: i32) -> i32 {
-    grid::line_below(end - 1, step).max(0)
-}
-
-fn trimmed(marks: Marks, end: i32, step: i32) -> Marks {
-    let range = marks.range.map(|range| Loop { end: range.end.min(end), ..range }).filter(|range| range.valid());
-    let from = if marks.from < end { marks.from } else { last_before(end, step) };
-    Marks { range, from }
 }

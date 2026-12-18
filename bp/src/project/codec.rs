@@ -283,7 +283,7 @@ impl Document {
 
 params!(pub(super) impl Project (fields, read, document) {
     lead bpm, "bpm", LEAST_BPM..=MOST_BPM => "tempo";
-    own firm_end: Option<i32>, "firmEndBeat", |p, d, key, f| f.number(key, beats(p.firm_end.unwrap_or(0)), beats(d.firm_end.unwrap_or(0))), |json, d, key| firm_end_from(sdk::schema::number(json, key, beats(d.firm_end.unwrap_or(0)))), |_, key, about, f| f.manual(key, bounded(0.0, 0.0..=beats(LONGEST_TICKS), false), about) => "the song's firm end, its longest length, never left of the last clip end or automation node; 0 is off";
+    own firm_end: Option<i32>, "firmEndBeat", |p, d, key, f| f.number(key, beats(p.firm_end.unwrap_or(0)), beats(d.firm_end.unwrap_or(0))), |json, d, key| firm_end_from(sdk::schema::number(json, key, beats(d.firm_end.unwrap_or(0)))), |_, key, about, f| f.manual(key, bounded(0.0, 0.0..=beats(LONGEST_TICKS), false), about) => "the song end in beats, as a right press on the app's ruler sets it; 0 is none. Nothing is placed past it, the loop and start mark stay before it, playback stops and a whole-song export is cut there, and endBeat reads it. Never left of the last clip end or automation node: written left of them, it is raised to them. See manual path guide find song end";
     pick root: Root, "root" => "the palette's key";
     pick scale: ScaleName, "scale" => "the palette's scale";
     text brief, "brief" => "user's song brief; follow it, edit only when asked";
@@ -418,6 +418,12 @@ const LONGEST_SECONDS: f64 = crate::wav::LONGEST_SECONDS as f64;
 fn firm_end_from(beat: f64) -> Option<i32> {
     Some(ticks(beat).clamp(0, LONGEST_TICKS)).filter(|end| *end > 0)
 }
+
+pub fn firm_end_of(json: &Json) -> Option<i32> {
+    firm_end_from(sdk::schema::number(Some(json), FIRM_END, 0.0))
+}
+
+pub const FIRM_END: &str = "firmEndBeat";
 
 fn number(value: f32) -> Json {
     Json::Number(single(value))
@@ -805,13 +811,15 @@ pub fn wave_names(document: &Json, names: &mut Vec<String>) {
     }
 }
 
-pub fn clip_from_json(json: &Json) -> Option<Clip> {
+pub fn clip_span(json: &Json) -> Option<(i32, i32)> {
     let at = |key: &str, default: f64| ticks(json.get(key).and_then(Json::as_f64).filter(|n| n.is_finite()).unwrap_or(default));
     let start = at("startBeat", 0.0);
     let length = at("lengthBeats", f64::from(BEATS_PER_BAR));
-    if start < 0 || length < 1 || start > LONGEST_TICKS - length {
-        return None;
-    }
+    (start >= 0 && length >= 1 && start <= LONGEST_TICKS - length).then_some((start, length))
+}
+
+pub fn clip_from_json(json: &Json) -> Option<Clip> {
+    let (start, length) = clip_span(json)?;
     let notes = json.get("notes").and_then(Json::as_array).unwrap_or(&[]).iter().filter_map(|note| {
         let float = |key: &str, default: f32| note.get(key).and_then(Json::as_f64).map(|n| n as f32).filter(|n| n.is_finite()).unwrap_or(default);
         let pitch = u8::try_from(note.get("pitch").and_then(Json::as_i64)?).ok().filter(|pitch| *pitch <= 127)?;

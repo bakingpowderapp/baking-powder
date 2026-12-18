@@ -566,7 +566,7 @@ impl App {
     fn measure(&mut self, call: mcp::Call, asked: (Option<(f64, f64)>, f64)) {
         let (start, end) = match asked.0 {
             Some((from, until)) => (ticks(from.max(0.0)), ticks(until).min(LONGEST_TICKS)),
-            None => (0, self.project.end()),
+            None => (0, self.song_span_end()),
         };
         if end <= start {
             return call.answer(mcp::Reply::refused("The song is empty; pass fromBeat and untilBeat"));
@@ -693,7 +693,7 @@ impl App {
     fn asked(&self, asked: &mcp::Listening, args: &Json) -> Result<Asking, String> {
         let (start, end) = match asked.span {
             Some((from, until)) => (ticks(from.max(0.0)), ticks(until).min(LONGEST_TICKS)),
-            None => (0, self.project.end()),
+            None => (0, self.song_span_end()),
         };
         if end <= start {
             return Err(String::from("The song is empty; pass fromBeat and untilBeat"));
@@ -902,6 +902,10 @@ impl App {
         };
         (self.generators, self.armed_returns, self.open, self.armed) = (generators, returns, open, armed);
         picked
+    }
+
+    fn song_span_end(&self) -> i32 {
+        if self.project.clips_end() > 0 { self.project.end() } else { 0 }
     }
 
     fn transport_moved(&self, document: &Json) -> bool {
@@ -1476,6 +1480,7 @@ impl Host for App {
         if self.transport_moved(document) {
             self.transport_from_json(document);
         }
+        self.settle_marks();
         Ok(())
     }
 
@@ -1519,6 +1524,10 @@ impl Host for App {
         self.agent.base()
     }
 
+    fn snap_step(&self) -> i32 {
+        self.timeline.grid_step()
+    }
+
     fn play_from(&mut self, beat: Option<f64>, until: Option<f64>) -> Result<String, String> {
         let tick = |beat: f64| ticks(beat.max(0.0)).min(LONGEST_TICKS);
         let start = beat.map_or(self.play_from, tick);
@@ -1526,15 +1535,28 @@ impl Host for App {
         if let Some(end) = end.filter(|end| *end <= start) {
             return Err(format!("untilBeat {} is not after beat {}, where play starts", beats(end), beats(start)));
         }
-        self.mark_start(start);
-        if let Some(end) = end {
-            self.ruler.remember(Some(Loop { start, end }));
+        if let Some(firm) = self.project.firm_end.filter(|firm| end.is_some() && start >= *firm) {
+            return Err(format!("beat {} lies at or past {}, so no loop fits there; play from before it", beats(start), mcp::song_end(firm)));
+        }
+        let marks = self.within_end(Marks { range: end.map(|end| Loop { start, end }), from: start });
+        self.mark_start(marks.from);
+        if end.is_some() {
+            self.ruler.remember(marks.range);
         }
         self.play();
-        Ok(match self.loop_beats() {
-            Some((from, to)) => format!("Playing from beat {}, looping beats {from} to {to}", beats(start)),
-            None => format!("Playing from beat {}", beats(start)),
-        })
+        let mut said = match self.loop_beats() {
+            Some((from, to)) => format!("Playing from beat {}, looping beats {from} to {to}", beats(marks.from)),
+            None => format!("Playing from beat {}", beats(marks.from)),
+        };
+        if let Some(firm) = self.project.firm_end {
+            if marks.from != start {
+                said.push_str(&format!("; beat {} pulled back to {}, the last grid line before {}", beats(start), beats(marks.from), mcp::song_end(firm)));
+            }
+            if end.zip(marks.range).is_some_and(|(asked, held)| asked != held.end) {
+                said.push_str(&format!("; untilBeat {} pulled back to {}", until.unwrap_or_default(), mcp::song_end(firm)));
+            }
+        }
+        Ok(said)
     }
 
     fn stop_playing(&mut self) -> String {

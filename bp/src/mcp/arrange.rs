@@ -82,13 +82,13 @@ pub(super) fn arranged(verb: Verb, args: &Json, document: &Json, steps: &[String
     let mut project = Project::from_json(document).ok_or("The document would not read as a project")?;
     let scope = scoped(verb.name(), steps, project.tracks.len())?;
     let length = length_arg(args, verb.name())?;
-    let from = beat_arg(args, "fromBeat", &format!("fromBeat is needed: the beat {} starts at, from 0", verb.name()), "fromBeat is a beat from 0")?;
+    let from = beat_arg(args, "fromBeat", &format!("fromBeat is needed: the beat {} starts at, from 0", verb.name()), "fromBeat is a beat from 0", &project)?;
     let before = marks_of(document);
     let (did, after) = match verb {
         Verb::Insert => inserted(&mut project, scope, from, length, before)?,
         Verb::Remove => removed(&mut project, scope, from, length, before),
         Verb::Copy => {
-            let to = beat_arg(args, "toBeat", "toBeat is needed: the beat the first copy lands on", "toBeat is a beat from 0")?;
+            let to = beat_arg(args, "toBeat", "toBeat is needed: the beat the first copy lands on", "toBeat is a beat from 0", &project)?;
             (copied(&mut project, scope, from, length, to, copies_arg(args)?)?, before)
         }
         Verb::Join => (consolidated(&mut project, scope, from, length, host, bounces)?, before),
@@ -129,7 +129,7 @@ pub(super) fn cut(given: Option<&Json>, document: &Json, steps: &[String]) -> Re
         if !(beat.is_finite() && beat > 0.0) {
             return Err(String::from(shape));
         }
-        at.push(within("cut", beat, ticks(beat))?);
+        at.push(inside("cut", beat, ticks(beat), &project)?);
     }
     let bpm = project.bpm;
     let (mut split, mut whole, mut taken) = (0, Vec::new(), Vec::new());
@@ -185,9 +185,9 @@ fn length_arg(args: &Json, name: &str) -> Result<Beat, String> {
     within(name, said, tick)
 }
 
-fn beat_arg(args: &Json, key: &str, needed: &str, wrong: &str) -> Result<Beat, String> {
+fn beat_arg(args: &Json, key: &str, needed: &str, wrong: &str, project: &Project) -> Result<Beat, String> {
     let said = args.get(key).ok_or(needed)?.as_f64().filter(|beat| beat.is_finite() && *beat >= 0.0).ok_or(wrong)?;
-    within(key, said, ticks(said))
+    inside(key, said, ticks(said), project)
 }
 
 fn within(key: &str, said: f64, tick: i32) -> Result<Beat, String> {
@@ -195,6 +195,28 @@ fn within(key: &str, said: f64, tick: i32) -> Result<Beat, String> {
         return Err(format!("{key} {} is past beat {}, the song's limit", tidy(said), beats(LONGEST_TICKS)));
     }
     Ok(Beat { said: tidy(said), tick })
+}
+
+fn inside(key: &str, said: f64, tick: i32, project: &Project) -> Result<Beat, String> {
+    if tick > project.limit() {
+        return Err(format!("{key} {} is past {}", tidy(said), end_said(project.firm_end)));
+    }
+    Ok(Beat { said: tidy(said), tick })
+}
+
+pub(crate) fn song_end(tick: i32) -> String {
+    format!("the song end, firmEndBeat {}", tidy(beats(tick)))
+}
+
+fn end_said(firm: Option<i32>) -> String {
+    firm.map_or_else(|| format!("beat {}, the song's limit", beats(LONGEST_TICKS)), song_end)
+}
+
+pub(super) fn no_room(firm: Option<i32>) -> String {
+    match firm {
+        Some(end) => format!("{}: no room; write firmEndBeat later first, or 0 for no song end", song_end(end)),
+        None => end_said(firm),
+    }
 }
 
 fn copies_arg(args: &Json) -> Result<i32, String> {
@@ -253,8 +275,9 @@ fn inserted(project: &mut Project, scope: Scope, from: Beat, length: Beat, befor
     let held = clips_in(project, scope).count();
     let nodes = lanes_in(project, scope).flat_map(node_ticks).filter(|tick| *tick >= at).count();
     let reach = clips_in(project, scope).map(Clip::end).filter(|end| *end > at).chain(lanes_in(project, scope).flat_map(node_ticks).filter(|tick| *tick >= at)).max();
-    if reach.is_some_and(|reach| i64::from(reach) + i64::from(by) > i64::from(LONGEST_TICKS)) {
-        return Err(format!("insert {} at beat {} would run past beat {}, the song's limit", length.said, from.said, beats(LONGEST_TICKS)));
+    let limit = project.limit();
+    if reach.is_some_and(|reach| i64::from(reach) + i64::from(by) > i64::from(limit)) {
+        return Err(format!("insert {} at beat {} would run past {}", length.said, from.said, no_room(project.firm_end)));
     }
     match scope {
         Scope::Whole => project.insert_time(at, by),
@@ -264,7 +287,7 @@ fn inserted(project: &mut Project, scope: Scope, from: Beat, length: Beat, befor
         }
     }
     let split = clips_in(project, scope).count() - held;
-    let later = |mark: i32| if mark >= at { (mark + by).min(LONGEST_TICKS) } else { mark };
+    let later = |mark: i32| if mark >= at { (mark + by).min(limit) } else { mark };
     let marks = if scope.whole() { Marks { playhead: later(before.playhead), looped: before.looped.map(|(start, end)| (later(start), later(end))).filter(|(start, end)| end > start) } } else { before };
     let said = listed([tally(moved, "clip", " moved"), (split > 0).then(|| format!("{split} split")), tally(nodes, "node", " moved")].into_iter().chain(marked(before, marks)), "nothing lay past it");
     Ok((Did { lead: format!("Inserted {} at beat {}", beats_said(length.said), from.said), on: None, rest: format!(", {}: {said}", bars(&[(at, at + by)])) }, marks))
@@ -300,8 +323,8 @@ fn removed(project: &mut Project, scope: Scope, from: Beat, length: Beat, before
 fn copied(project: &mut Project, scope: Scope, from: Beat, length: Beat, to: Beat, copies: i32) -> Result<Did, String> {
     let (start, by) = (from.tick, length.tick);
     let end = start + by;
-    if i64::from(to.tick) + i64::from(copies) * i64::from(by) > i64::from(LONGEST_TICKS) {
-        return Err(format!("copy {} to beat {} with {} would run past beat {}, the song's limit", length.said, to.said, copies_said(copies), beats(LONGEST_TICKS)));
+    if i64::from(to.tick) + i64::from(copies) * i64::from(by) > i64::from(project.limit()) {
+        return Err(format!("copy {} to beat {} with {} would run past {}", length.said, to.said, copies_said(copies), no_room(project.firm_end)));
     }
     let (bpm, carry) = (project.bpm, !project.lock);
     let parts_of: Vec<(usize, Vec<Clip>)> = project.tracks.iter().enumerate().filter(|(index, _)| scope.holds(*index)).map(|(index, track)| (index, track.clone().take_between(start, end, bpm))).collect();
@@ -355,8 +378,8 @@ fn copied(project: &mut Project, scope: Scope, from: Beat, length: Beat, to: Bea
 
 fn consolidated(project: &mut Project, scope: Scope, from: Beat, length: Beat, host: &dyn tools::Host, bounces: &mut tools::Bounces) -> Result<Did, String> {
     let (start, end) = (from.tick, from.tick + length.tick);
-    if end > LONGEST_TICKS {
-        return Err(format!("join {} at beat {} would run past beat {}, the song's limit", length.said, from.said, beats(LONGEST_TICKS)));
+    if end > project.limit() {
+        return Err(format!("join {} at beat {} would run past {}", length.said, from.said, no_room(project.firm_end)));
     }
     let bpm = project.bpm;
     let (mut tracks, mut clips, mut cut, mut empty, mut notes, mut silent, mut bounced) = (0, 0, 0, 0, 0, 0, Vec::new());
@@ -1317,10 +1340,10 @@ fn duplicated_clip(document: &Json, track: &str, at: &str) -> Result<Vec<Edit>, 
     let clip = at.parse::<usize>().ok().and_then(|at| sorted_slot(document, index, at)).and_then(|at| project.tracks[index].clips.get(at)).cloned().ok_or_else(|| no_clip(document, index, at, project.tracks[index].clips.len()))?;
     let length = clip.length;
     let (start, end) = (clip.end(), clip.end() + length);
-    if end > LONGEST_TICKS {
-        return Err(format!("A copy would run past beat {}, the song's limit", beats(LONGEST_TICKS)));
+    if end > project.limit() {
+        return Err(format!("A copy would run past {}", no_room(project.firm_end)));
     }
-    let (bpm, carry) = (project.bpm, !project.lock);
+    let (bpm, carry, limit) = (project.bpm, !project.lock, project.limit());
     let owner = &project.tracks[index];
     let covered = |other: &Clip| start <= other.start && other.end() <= end;
     let replaced = owner.clips.iter().filter(|other| covered(other)).count();
@@ -1329,7 +1352,7 @@ fn duplicated_clip(document: &Json, track: &str, at: &str) -> Result<Vec<Edit>, 
     let locked = !carry && !owner.automation.curves.is_empty();
     let piece = owner.piece(clip, carry).shifted(length);
     let carried: usize = piece.curves.iter().map(|curve| curve.nodes.len()).sum();
-    project.tracks[index].lay(piece, carry, bpm);
+    project.tracks[index].lay_within(piece, carry, bpm, limit);
     let clips = listed([tally(replaced, "clip", " there replaced"), tally(trimmed, "clip", " there trimmed")], "no clip lay there");
     let automation = match (carried, cleared) {
         _ if locked => Some(String::from(LOCKED)),
@@ -1405,6 +1428,7 @@ pub(super) fn rolled(operation: &str, given: &Json, document: &Json, steps: &[St
         _ => None,
     };
     let (index, slot) = found.and_then(|(index, slot)| Some((index, sorted_slot(document, index, slot)?))).filter(|(index, slot)| *slot < project.tracks[*index].clips.len()).ok_or_else(|| format!("{operation} takes a MIDI clip like tracks/N/clips/K; nothing is at {at}"))?;
+    let (limit, firm) = (project.limit(), project.firm_end);
     let owner = &mut project.tracks[index];
     if owner.audio || owner.clips[slot].file.is_some() {
         let instead = if operation == "reverse" { "; the reverse tool turns a wave back to front, as REV in the wave view" } else { "" };
@@ -1412,13 +1436,17 @@ pub(super) fn rolled(operation: &str, given: &Json, document: &Json, steps: &[St
     }
     let next = owner.clips.get(slot + 1).map(|next| next.start);
     let clip = &mut owner.clips[slot];
-    let (room, count) = (next.unwrap_or(LONGEST_TICKS) - clip.end(), counted(clip.notes.len(), "note"));
+    let (room, count) = (next.unwrap_or(limit) - clip.end(), counted(clip.notes.len(), "note"));
     let spanned = |clip: &Clip| format!("{}, {}", beats_said(tidy(beats(clip.length))), bars(&[(clip.start, clip.end())]));
     let did = match operation {
         "double" => {
             let whole = 2 * clip.length;
             roll::double(clip, room);
-            let stop = if next.is_some() { "where the next clip begins" } else { "at the song's limit" };
+            let stop = match (next, firm) {
+                (Some(_), _) => String::from("where the next clip begins"),
+                (None, Some(end)) => format!("at {}", song_end(end)),
+                (None, None) => String::from("at the song's limit"),
+            };
             let cut = if clip.length < whole { format!(", ending {stop} with {} left", counted(clip.notes.len(), "note")) } else { String::new() };
             format!("Doubled {at} to {}: {count} stretched with it{cut}", spanned(clip))
         }

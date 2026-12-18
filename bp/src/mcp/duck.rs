@@ -43,7 +43,7 @@ pub fn duck_refusal(project: &Project, host: Host, row: usize, signal: impl Fn(&
     if project.lock {
         return Some(String::from("The song's lanes are locked, automationLock true, so the app answers FLATTEN with LANES LOCKED"));
     }
-    (project.end() <= 0).then(|| String::from("The song holds no clips, so there is no duck to print"))
+    (project.clips_end() <= 0).then(|| String::from("The song holds no clips, so there is no duck to print"))
 }
 
 fn beat(tick: i32) -> f64 {

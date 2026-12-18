@@ -68,6 +68,7 @@ pub trait Host {
     fn alike(&self, clips: &[Clip], like: usize) -> Vec<usize>;
     fn heard_until(&self, clip: &Clip) -> Option<f64>;
     fn export_clip(&mut self, track: usize, clip: usize, span: Option<(f64, f64)>, pcm: bool, to: Sink) -> Result<String, String>;
+    fn snap_step(&self) -> i32;
 }
 
 const MOST_SPANS: usize = 64;

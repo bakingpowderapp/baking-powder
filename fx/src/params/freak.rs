@@ -11,7 +11,7 @@ choice!(pub DetectMode { Rms = "RMS" / "rms", Peak = "PEAK" / "peak" });
 
 choice!(pub DetectStereo { Max = "MAX" / "max", Mean = "MEAN" / "mean" });
 
-choice!(pub DetectSlope { Split = "24" / "24", Gentle = "12" / "12" });
+choice!(pub DetectSlope { Split = "24 DB" / "24", Gentle = "12 DB" / "12" });
 
 pub const FLIP_LABELS: [&str; 4] = ["None", "Whole", "Copy", "Curve"];
 

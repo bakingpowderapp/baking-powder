@@ -1174,7 +1174,7 @@ impl Unit for Delay {
             self.stereo = stereo;
             let ((fed_l, fed_r), hop) = if share > 0.0 { (if stereo { (fed_l, fed_r) } else { evened(fed_l, fed_r, mono, share) }, crossed + extra) } else { ((fed_l, fed_r), crossed) };
             let plain = crossed * (1.0 - share);
-            let looped = paths[FEEDBACK_FILTER] != Path::Off || params.loop_soft;
+            let looped = !self.left.back.passes() || params.loop_soft;
             let crossing = if stereo {
                 let (through, passed) = self.even.crossing(if steady { knobs.tap_l } else { delay_l }, &knobs, &paths);
                 hop * (through + (sent_l - passed))

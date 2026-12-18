@@ -1,8 +1,8 @@
 use sdk::dsp::crossover::FirSplit;
 use sdk::dsp::filter::{Coeffs, Path, State, Tuned};
 use sdk::dsp::svf::{Biquad, BiquadCoeffs, StereoBiquad, bell, high_pass, high_pass_6db, high_shelf_q, low_pass, low_shelf_q};
-use sdk::dsp::{self, DcCanonical, Greatest, Halfband, Ring, algebraic, algebraic_integral, db_to_gain, finite, follow, lp_coeff, one_pole_lp, settle, sine, smoothing, tanh_integral, triangle, wrap};
-use crate::params::freak::{Order, Squeeze, SubSlope};
+use sdk::dsp::{self, DcCanonical, Fade, Greatest, Halfband, Ring, algebraic, algebraic_integral, db_to_gain, finite, follow, lp_coeff, one_pole_lp, settle, settled, sine, smoothing, tanh_integral, triangle, wrap};
+use crate::params::freak::{FreakBand, Order, Squeeze, SubSlope};
 use crate::params::{self, BandStereo, Curve, DetectMode, DetectSlope, DetectStereo, FREAK_BANDS, FreakSlope, RippleShape};
 use crate::bound::{Pace, Peak, Rider};
 use crate::compressor::slope_of;
@@ -23,6 +23,8 @@ const SUB_FLOOR_HZ: f64 = 0.1;
 const SMOOTH_SECONDS: f64 = 0.030;
 const SQUEEZE_SMOOTH_SECONDS: f64 = 0.010;
 const PLAIN_FADE_SECONDS: f64 = 0.010;
+const SWITCH_WARM_SECONDS: f64 = 0.050;
+const SWITCH_FADE_SECONDS: f64 = 0.030;
 const BAND_BASS_HZ: f64 = 119.2;
 const BAND_BASS_Q: f64 = 0.4665;
 const BAND_MID_HZ: f64 = 600.2;
@@ -517,7 +519,7 @@ impl Band {
         }
     }
 
-    fn process(&mut self, input: [f32; 2], curve: Curve, stereo: BandStereo, s: &Settings, tone: Option<&[BiquadCoeffs; BAND_TONE_STAGES]>) -> [f32; 2] {
+    fn process(&mut self, input: [f32; 2], curve: Curve, stereo: BandStereo, s: &Settings, tone: &[BiquadCoeffs; BAND_TONE_STAGES], toning: bool) -> [f32; 2] {
         let mid = 0.5 * (input[0] + input[1]);
         let side = 0.5 * (input[0] - input[1]);
         let x = match stereo {
@@ -556,9 +558,11 @@ impl Band {
                         let (i0, i1) = self.up[c].upsample(i);
                         let (j0, j1) = self.shift[c].up_j.upsample(j);
                         let y0 = self.shift[c].turn(i0, j0, drive[c], offset, s);
-                        let y0 = if s.flat { self.flatten(c, y0) } else { y0 };
+                        let flat0 = self.flatten(c, y0);
+                        let y0 = if s.flat { flat0 } else { y0 };
                         let y1 = self.shift[c].turn(i1, j1, drive[c], offset, s);
-                        let y1 = if s.flat { self.flatten(c, y1) } else { y1 };
+                        let flat1 = self.flatten(c, y1);
+                        let y1 = if s.flat { flat1 } else { y1 };
                         let y0 = self.dc[c].tick(y0, self.poles.dc_os);
                         let y1 = self.dc[c].tick(y1, self.poles.dc_os);
                         self.down[c].downsample(y0, y1)
@@ -596,19 +600,19 @@ impl Band {
                 for c in 0..2 {
                     let (u0, u1) = self.up[c].upsample(fed[c]);
                     let y0 = self.shape(c, curve, u0 * drive[c], s);
-                    let y0 = if s.flat { self.flatten(c, y0) } else { y0 };
+                    let flat0 = self.flatten(c, y0);
+                    let y0 = if s.flat { flat0 } else { y0 };
                     let y1 = self.shape(c, curve, u1 * drive[c], s);
-                    let y1 = if s.flat { self.flatten(c, y1) } else { y1 };
+                    let flat1 = self.flatten(c, y1);
+                    let y1 = if s.flat { flat1 } else { y1 };
                     let y0 = self.dc[c].tick(y0, self.poles.dc_os);
                     let y1 = self.dc[c].tick(y1, self.poles.dc_os);
                     y[c] = self.down[c].downsample(y0, y1);
                 }
             }
         }
-        let shaped = match tone {
-            Some(coeffs) => cascade(&mut self.tone, coeffs, y.map(f64::from)).map(|y| y as f32),
-            None => y,
-        };
+        let toned = cascade(&mut self.tone, tone, y.map(f64::from)).map(|y| y as f32);
+        let shaped = if toning { toned } else { y };
         let y: [f32; 2] = std::array::from_fn(|c| {
             let kept = if s.oversample { self.dry[c].series(x[c]) } else { x[c] };
             (shaped[c] * s.wet + kept * s.copy) * s.output
@@ -654,6 +658,13 @@ impl Signal {
         match self {
             Signal::Wide(y) => y.map(|y| y as f32),
             Signal::Narrow(y) => y,
+        }
+    }
+
+    fn scaled(self, gain: f32) -> Signal {
+        match self {
+            Signal::Wide(y) => Signal::Wide(y.map(|y| y * f64::from(gain))),
+            Signal::Narrow(y) => Signal::Narrow(y.map(|y| y * gain)),
         }
     }
 
@@ -713,6 +724,7 @@ struct Master<'a> {
     cuts: &'a [Coeffs; CUTS],
     trim: f32,
     mix: f32,
+    dry: f32,
     ceiling: f32,
     attack: f32,
     release: f32,
@@ -741,19 +753,19 @@ fn limited<T: Sample>(x: [T; 2], envelopes: &mut Envelopes, m: &Master) -> [T; 2
     }
 }
 
-fn blend(params: &params::Freak, mix: f32) -> (f32, f32) {
+fn blend(params: &params::Freak, mix: f32, dry: f32) -> (f32, f32) {
     let (dry_gain, wet_gain) = if params.crossfade {
         let (sin, cos) = (mix * std::f32::consts::FRAC_PI_2).sin_cos();
         (cos.max(0.0), sin)
     } else {
         (1.0 - mix, mix)
     };
-    (dry_gain + params.dry as f32 * (1.0 - dry_gain), wet_gain)
+    (dry_gain + dry * (1.0 - dry_gain), wet_gain)
 }
 
 fn finish<T: Sample>(tone: &mut Tone, envelopes: &mut Envelopes, m: &Master, sum: [T; 2], dry: [f32; 2]) -> [f32; 2] {
     let toned = tone.tick([sum[0].wide(), sum[1].wide()], m).map(T::of);
-    let (dry_gain, wet_gain) = blend(m.params, m.mix);
+    let (dry_gain, wet_gain) = blend(m.params, m.mix, m.dry);
     let trim = T::of(f64::from(m.trim));
     let mut wet = [toned[0] * trim, toned[1] * trim];
     if m.params.ceiling && !m.params.ceiling_on_mix {
@@ -826,24 +838,36 @@ struct Crossover {
     recent: [[f64; 2]; 2],
 }
 
+impl Clone for Crossover {
+    fn clone(&self) -> Crossover {
+        Crossover { sub: self.sub, sub_sections: self.sub_sections, bands: self.bands.clone(), ear_low: self.ear_low, ear_high: self.ear_high, recent: self.recent }
+    }
+
+    fn clone_from(&mut self, source: &Crossover) {
+        (self.sub, self.sub_sections, self.ear_low, self.ear_high, self.recent) = (source.sub, source.sub_sections, source.ear_low, source.ear_high, source.recent);
+        self.bands.clone_from(&source.bands);
+    }
+}
+
 impl Crossover {
-    fn new(fir: &FirSplit) -> Crossover {
-        Crossover { sub: Default::default(), sub_sections: 0, bands: split::Crossover::new(fir), ear_low: Default::default(), ear_high: Default::default(), recent: [[0.0; 2]; 2] }
+    fn new(fir: &FirSplit, sample_rate: f64) -> Crossover {
+        Crossover { sub: Default::default(), sub_sections: 0, bands: split::Crossover::new(fir, sample_rate), ear_low: Default::default(), ear_high: Default::default(), recent: [[0.0; 2]; 2] }
     }
 
     fn split(&mut self, x: [f32; 2], tickle: f32, count: usize, f: &Filters, fir: &FirSplit) -> ([[f64; 2]; BANDS], [f32; 2], [f32; 2]) {
-        self.recent = [self.recent[1], x.map(f64::from)];
-        let (rest, fed) = if self.sub_sections == 0 {
+        let (rest, fed, passed) = if self.sub_sections == 0 {
             let fed = [x[0] + tickle, x[1] + tickle];
-            (fed.map(f64::from), fed)
+            (fed.map(f64::from), fed, x.map(f64::from))
         } else if f.sub_wide {
             let rest = cascade(&mut self.sub[..self.sub_sections], &f.sub, [x[0] + tickle, x[1] + tickle].map(f64::from));
-            (rest, rest.map(|y| y as f32))
+            (rest, rest.map(|y| y as f32), rest)
         } else {
-            let cut = cascade(&mut self.sub[..self.sub_sections], &f.sub, x.map(f64::from)).map(|y| y as f32);
+            let passed = cascade(&mut self.sub[..self.sub_sections], &f.sub, x.map(f64::from));
+            let cut = passed.map(|y| y as f32);
             let fed = [cut[0] + tickle, cut[1] + tickle];
-            (fed.map(f64::from), fed)
+            (fed.map(f64::from), fed, passed)
         };
+        self.recent = [self.recent[1], passed];
         match self.bands.divide(fed, rest, count, &f.split, fir) {
             (bands, Some(delayed)) => (bands, delayed, [delayed[0] + tickle, delayed[1] + tickle]),
             (bands, None) => (bands, fed, fed),
@@ -869,7 +893,7 @@ impl Crossover {
     }
 
     fn replay_sub(&mut self) {
-        for stage in &mut self.sub {
+        for stage in &mut self.sub[self.sub_sections..] {
             stage.reset();
             for x in self.recent {
                 stage.run(BiquadCoeffs::default(), x);
@@ -888,7 +912,7 @@ impl Crossover {
 
 fn cut(state: &mut State, x: f64, path: Path, coeffs: &Coeffs) -> f64 {
     let y = state.tick(x as f32, path, coeffs);
-    if path == Path::Off { x } else { f64::from(y) }
+    if state.passes() { x } else { f64::from(y) }
 }
 
 fn approached(mut cuts: [Coeffs; CUTS], target: &[Coeffs; CUTS], a: f32) -> [Coeffs; CUTS] {
@@ -927,10 +951,12 @@ struct BandLevels {
     normalize: f32,
     spread: f32,
     mix: f32,
+    ripple_count: f32,
+    heard: f32,
 }
 
 impl BandLevels {
-    fn target(band: &params::freak::FreakBand, punish: f32) -> BandLevels {
+    fn target(band: &FreakBand, punish: f32, audible: bool) -> BandLevels {
         BandLevels {
             input: db_to_gain(band.input_db) as f32,
             drive: db_to_gain(band.drive_db) as f32,
@@ -948,12 +974,14 @@ impl BandLevels {
             normalize: band.phase_normalize as f32,
             spread: (band.phase_spread * TAU) as f32,
             mix: band.squeeze.mix as f32,
+            ripple_count: band.fold_ripple_count.clamp(1, params::Freak::MAX_RIPPLES) as f32,
+            heard: f32::from(u8::from(audible)),
         }
     }
 
-    fn values(self) -> [f32; 16] {
-        let BandLevels { input, drive, dynamics, output, threshold, lift, sharpen, range, wet, bias, knee, ripples, decimate_hz, normalize, spread, mix } = self;
-        [input, drive, dynamics, output, threshold, lift, sharpen, range, wet, bias, knee, ripples, decimate_hz, normalize, spread, mix]
+    fn values(self) -> [f32; 18] {
+        let BandLevels { input, drive, dynamics, output, threshold, lift, sharpen, range, wet, bias, knee, ripples, decimate_hz, normalize, spread, mix, ripple_count, heard } = self;
+        [input, drive, dynamics, output, threshold, lift, sharpen, range, wet, bias, knee, ripples, decimate_hz, normalize, spread, mix, ripple_count, heard]
     }
 
     fn toward(&mut self, target: &BandLevels, a: f32) {
@@ -973,6 +1001,8 @@ impl BandLevels {
         self.normalize = settle(self.normalize, target.normalize, a);
         self.spread = settle(self.spread, target.spread, a);
         self.mix = settle(self.mix, target.mix, a);
+        self.ripple_count = settle(self.ripple_count, target.ripple_count, a);
+        self.heard = settle(self.heard, target.heard, a);
     }
 }
 
@@ -982,6 +1012,7 @@ struct Levels {
     trim: f32,
     ceiling: f32,
     mix: f32,
+    dry: f32,
     bias_lfo_rate: f32,
     bias_lfo_depth: f32,
     bias_lfo_spread: f32,
@@ -991,15 +1022,17 @@ struct Levels {
 impl Levels {
     fn target(params: &params::Freak, wet: f32) -> Levels {
         let punish = params.punish as f32;
+        let soloing = params.bands[..params.count()].iter().any(|band| band.solo);
         Levels {
             drive: db_to_gain(params.drive_db) as f32 * (1.0 + 4.0 * punish),
             trim: db_to_gain(params.output_db) as f32,
             ceiling: db_to_gain(params.ceiling_db) as f32,
             mix: wet.clamp(0.0, 1.0),
+            dry: params.dry as f32,
             bias_lfo_rate: params.bias_lfo_rate_hz as f32,
             bias_lfo_depth: params.bias_lfo_depth as f32,
             bias_lfo_spread: params.bias_lfo_spread as f32,
-            bands: params.bands.each_ref().map(|band| BandLevels::target(band, punish)),
+            bands: params.bands.each_ref().map(|band| BandLevels::target(band, punish, if soloing { band.solo } else { !band.mute })),
         }
     }
 
@@ -1008,6 +1041,7 @@ impl Levels {
         self.trim = settle(self.trim, target.trim, a);
         self.ceiling = settle(self.ceiling, target.ceiling, a);
         self.mix = settle(self.mix, target.mix, a);
+        self.dry = settle(self.dry, target.dry, a);
         self.bias_lfo_rate = settle(self.bias_lfo_rate, target.bias_lfo_rate, a);
         self.bias_lfo_depth = settle(self.bias_lfo_depth, target.bias_lfo_depth, a);
         self.bias_lfo_spread = settle(self.bias_lfo_spread, target.bias_lfo_spread, a);
@@ -1023,7 +1057,7 @@ impl Levels {
     }
 
     fn bits(&self) -> impl Iterator<Item = u32> {
-        [self.drive, self.trim, self.ceiling, self.mix, self.bias_lfo_rate, self.bias_lfo_depth, self.bias_lfo_spread].into_iter().chain(self.bands.into_iter().flat_map(BandLevels::values)).map(f32::to_bits)
+        [self.drive, self.trim, self.ceiling, self.mix, self.dry, self.bias_lfo_rate, self.bias_lfo_depth, self.bias_lfo_spread].into_iter().chain(self.bands.into_iter().flat_map(BandLevels::values)).map(f32::to_bits)
     }
 
     fn swing(&self, phase: f64) -> [f32; 2] {
@@ -1154,6 +1188,17 @@ struct Dynamics {
     expand: f64,
 }
 
+impl Clone for Dynamics {
+    fn clone(&self) -> Dynamics {
+        Dynamics { mean_square: self.mean_square, peaks: self.peaks.clone(), held: self.held, gain_db: self.gain_db, expand: self.expand }
+    }
+
+    fn clone_from(&mut self, source: &Dynamics) {
+        (self.mean_square, self.held, self.gain_db, self.expand) = (source.mean_square, source.held, source.gain_db, source.expand);
+        self.peaks.clone_from(&source.peaks);
+    }
+}
+
 impl Dynamics {
     fn new(sample_rate: f64) -> Dynamics {
         let room = (Squeeze::MAX_HOLD_MS * 0.001 * sample_rate).ceil() as usize + 1;
@@ -1174,16 +1219,12 @@ impl Dynamics {
             DetectStereo::Mean => (0.5 * (l * l + r * r)).sqrt(),
         }
         .min(LOUDEST);
+        self.mean_square = ((1.0 - timing.rms[band]) * self.mean_square + timing.rms[band] * detected * detected).max(RMS_EPS);
+        let greatest = self.peaks.greatest(detected, timing.hold[band]);
+        self.held = if greatest >= self.held { greatest } else { self.held + timing.peak_release[band] * (greatest - self.held) };
         let level_db = match timing.mode[band] {
-            DetectMode::Rms => {
-                self.mean_square = ((1.0 - timing.rms[band]) * self.mean_square + timing.rms[band] * detected * detected).max(RMS_EPS);
-                10.0 * self.mean_square.log10()
-            }
-            DetectMode::Peak => {
-                let greatest = self.peaks.greatest(detected, timing.hold[band]);
-                self.held = if greatest >= self.held { greatest } else { self.held + timing.peak_release[band] * (greatest - self.held) };
-                20.0 * self.held.max(PEAK_EPS).log10()
-            }
+            DetectMode::Rms => 10.0 * self.mean_square.log10(),
+            DetectMode::Peak => 20.0 * self.held.max(PEAK_EPS).log10(),
         };
         let (threshold, slope) = (levels.threshold[band], levels.slope[band]);
         let target = if level_db > threshold {
@@ -1212,6 +1253,28 @@ struct Press {
     clip: f64,
     width: f64,
     mix: f32,
+}
+
+#[derive(Clone, Copy)]
+struct Presses {
+    clip: [f64; BANDS],
+    width: [f64; BANDS],
+}
+
+impl Presses {
+    fn target(p: &params::Freak) -> Presses {
+        Presses { clip: p.bands.each_ref().map(|band| band.squeeze.soft_clip), width: p.bands.each_ref().map(|band| band.squeeze.width) }
+    }
+
+    fn toward(&mut self, target: &Presses, a: f64) {
+        for (now, aim) in self.clip.iter_mut().chain(&mut self.width).zip(target.clip.iter().chain(&target.width)) {
+            *now = settled(*now, *aim, a);
+        }
+    }
+
+    fn still(&self, target: &Presses) -> bool {
+        self.clip.iter().chain(&self.width).map(|x| x.to_bits()).eq(target.clip.iter().chain(&target.width).map(|x| x.to_bits()))
+    }
 }
 
 fn squeezed(dynamics: &mut Dynamics, band: usize, x: [f64; 2], heard: [f64; 2], levels: &Squeezes, timing: &Timing, press: Press) -> (f64, [f64; 2]) {
@@ -1276,6 +1339,10 @@ impl Filters {
 
     fn toward(&mut self, target: &Filters, a: f64) {
         self.split.toward(&target.split, a);
+        self.toward_rest(target, a);
+    }
+
+    fn toward_rest(&mut self, target: &Filters, a: f64) {
         self.dry_plain = target.dry_plain;
         self.sub_wide = target.sub_wide;
         self.gentle = target.gentle;
@@ -1290,6 +1357,14 @@ impl Filters {
         let mut next = *self;
         next.toward(target, a);
         next.bits().eq(self.bits())
+    }
+
+    fn tone_moves(&self, target: &Filters, b: usize, a: f64) -> bool {
+        self.band_tone[b].iter().zip(&target.band_tone[b]).any(|(now, aim)| {
+            let mut next = *now;
+            next.toward(*aim, a);
+            coefficient_bits(&next) != coefficient_bits(now)
+        })
     }
 
     fn bits(&self) -> impl Iterator<Item = u64> {
@@ -1322,13 +1397,124 @@ impl Voicing {
     }
 }
 
-pub struct Freak {
+#[derive(Clone, Copy, PartialEq, Default)]
+struct Lane {
+    active: bool,
+    order: Order,
+    curve: Option<Curve>,
+    stereo: BandStereo,
+    times: usize,
+    bias_pre: bool,
+    linked: bool,
+    invert_copy: bool,
+    ripple_shape: RippleShape,
+    detect: Option<(DetectMode, DetectStereo, DetectSlope, bool)>,
+}
+
+impl Lane {
+    fn of(band: &FreakBand, active: bool) -> Lane {
+        if !active {
+            return Lane::default();
+        }
+        let q = &band.squeeze;
+        Lane {
+            active,
+            order: band.order,
+            curve: band.curve,
+            stereo: band.stereo,
+            times: band.times.clamp(1, PASSES),
+            bias_pre: band.bias_pre,
+            linked: band.linked,
+            invert_copy: band.invert_copy,
+            ripple_shape: band.fold_ripple_shape,
+            detect: band.squeezing().then_some((q.detect_mode, q.detect_stereo, q.detect_slope, q.soft_clip > 0.0)),
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct Switches {
+    count: usize,
+    sub_slope: SubSlope,
+    dry_plain: bool,
+    crossfade: bool,
+    flat_top: bool,
+    ceiling: Option<(bool, bool, bool)>,
+    lanes: [Lane; BANDS],
+}
+
+impl Switches {
+    fn of(p: &params::Freak) -> Switches {
+        let count = p.count();
+        let following = p.ceiling_attack_ms > 0.0;
+        Switches {
+            count,
+            sub_slope: p.sub_cut_slope,
+            dry_plain: p.dry_plain,
+            crossfade: p.crossfade,
+            flat_top: p.flat_top,
+            ceiling: p.ceiling.then_some((p.ceiling_on_mix, following, !following && p.ceiling_release_ms > 0.0)),
+            lanes: std::array::from_fn(|b| Lane::of(&p.bands[b], b < count && p.bands[b].on)),
+        }
+    }
+}
+
+struct Block {
+    params: params::Freak,
+    count: usize,
+    oversample: bool,
+    stereo: [BandStereo; BANDS],
+    active: [bool; BANDS],
+    curves: [Option<Curve>; BANDS],
+    squeezing: [bool; BANDS],
+    times: [usize; BANDS],
+    most: usize,
+    attacks: [f32; BANDS],
+    releases: [f32; BANDS],
+    inv_sr: f32,
+    smooth: f32,
+    glide: f64,
+    squeeze_smooth: f64,
+    target: Levels,
+    level: Levels,
+    level_moves: bool,
+    squeeze_target: Squeezes,
+    squeezes: Squeezes,
+    squeezes_settled: bool,
+    press_target: Presses,
+    presses: Presses,
+    presses_move: bool,
+    timing: Timing,
+    voicing: Voicing,
+    design: Filters,
+    filters: Filters,
+    filters_move: bool,
+    toning: [bool; BANDS],
+    paths: [Path; CUTS],
+    cut_target: [Coeffs; CUTS],
+    cuts: [Coeffs; CUTS],
+    cuts_move: bool,
+    tickle: f32,
+    bias_phase: f64,
+    releasing: bool,
+    following: bool,
+    ceiling_attack: f32,
+    ceiling_fall: f32,
+    envelopes: Envelopes,
+    gains: (f64, f64, f64),
+    audible: [bool; BANDS],
+    peaks: [f64; BANDS],
+    deepest: [f64; BANDS],
+}
+
+struct Engine {
     sample_rate: f64,
     smooth: f32,
     squeeze_smooth: f64,
     level: Option<Levels>,
     level_settled_for: Option<Levels>,
     squeezes: Option<Squeezes>,
+    presses: Option<Presses>,
     designed: Option<(Voicing, Filters)>,
     filters: Option<Filters>,
     filters_settled_for: Option<Voicing>,
@@ -1337,6 +1523,7 @@ pub struct Freak {
     timing: Option<(Times, Timing)>,
     gains: Option<([u64; 3], (f64, f64, f64))>,
     count: usize,
+    oversampled: Option<(bool, usize)>,
     crossover: Crossover,
     fir: FirSplit,
     until_hop: usize,
@@ -1346,12 +1533,359 @@ pub struct Freak {
     bands: [[Band; PASSES]; BANDS],
     dynamics: [[Dynamics; PASSES]; BANDS],
     tone: Tone,
-    plain_fade: Option<usize>,
-    line: [Ring; 2],
     tickle: f32,
     bias_phase: Option<f64>,
     ceiling_follow: f32,
     ceiling_env: f64,
+}
+
+impl Engine {
+    fn new(sample_rate: f64) -> Engine {
+        let fir = FirSplit::new(sample_rate);
+        Engine {
+            sample_rate,
+            smooth: smoothing(SMOOTH_SECONDS, sample_rate) as f32,
+            squeeze_smooth: smoothing(SQUEEZE_SMOOTH_SECONDS, sample_rate),
+            level: None,
+            level_settled_for: None,
+            squeezes: None,
+            presses: None,
+            designed: None,
+            filters: None,
+            filters_settled_for: None,
+            cut_design: params::Freak::DEFAULT.filters().map(|filter| Tuned::of(&filter, sample_rate)),
+            cuts: None,
+            timing: None,
+            gains: None,
+            count: 0,
+            oversampled: None,
+            crossover: Crossover::new(&fir, sample_rate),
+            fir,
+            until_hop: 0,
+            held_hz: None,
+            dry: [[Halfband::default(); PASSES]; 2],
+            align: [[[Halfband::default(); 2]; PASSES]; BANDS],
+            bands: [[Band::new(sample_rate); PASSES]; BANDS],
+            dynamics: std::array::from_fn(|_| std::array::from_fn(|_| Dynamics::new(sample_rate))),
+            tone: Tone::default(),
+            tickle: DENORMAL,
+            bias_phase: None,
+            ceiling_follow: 0.0,
+            ceiling_env: 0.0,
+        }
+    }
+
+    fn copy_from(&mut self, source: &Engine) {
+        let Engine { sample_rate, smooth, squeeze_smooth, level, level_settled_for, squeezes, presses, designed, filters, filters_settled_for, cut_design, cuts, timing, gains, count, oversampled, crossover, fir, until_hop, held_hz, dry, align, bands, dynamics, tone, tickle, bias_phase, ceiling_follow, ceiling_env } = source;
+        (self.sample_rate, self.smooth, self.squeeze_smooth) = (*sample_rate, *smooth, *squeeze_smooth);
+        (self.level, self.level_settled_for, self.squeezes, self.presses) = (*level, *level_settled_for, *squeezes, *presses);
+        (self.designed, self.filters, self.filters_settled_for, self.cut_design, self.cuts) = (*designed, *filters, *filters_settled_for, *cut_design, *cuts);
+        (self.timing, self.gains, self.count, self.oversampled) = (*timing, *gains, *count, *oversampled);
+        self.crossover.clone_from(crossover);
+        self.fir.clone_from(fir);
+        (self.until_hop, self.held_hz, self.dry, self.align, self.bands, self.tone) = (*until_hop, *held_hz, *dry, *align, *bands, *tone);
+        for (mine, theirs) in self.dynamics.iter_mut().flatten().zip(dynamics.iter().flatten()) {
+            mine.clone_from(theirs);
+        }
+        (self.tickle, self.bias_phase, self.ceiling_follow, self.ceiling_env) = (*tickle, *bias_phase, *ceiling_follow, *ceiling_env);
+    }
+
+    fn snap(&mut self) {
+        (self.level, self.level_settled_for, self.squeezes, self.presses, self.filters, self.filters_settled_for, self.cuts) = (None, None, None, None, None, None, None);
+    }
+
+    fn rest(&mut self) {
+        self.snap();
+        self.crossover.rest();
+        (self.until_hop, self.held_hz) = (0, None);
+        self.dry = [[Halfband::default(); PASSES]; 2];
+        self.align = [[[Halfband::default(); 2]; PASSES]; BANDS];
+        self.bands = [[Band::new(self.sample_rate); PASSES]; BANDS];
+        for dynamics in self.dynamics.iter_mut().flatten() {
+            dynamics.rest();
+        }
+        self.tone = Tone::default();
+        (self.tickle, self.ceiling_follow, self.ceiling_env) = (DENORMAL, 0.0, 0.0);
+    }
+
+    fn retime(&mut self, oversample: bool, most: usize) {
+        let now = (oversample, if oversample { most } else { 0 });
+        let Some(was) = self.oversampled.replace(now) else {
+            return;
+        };
+        if was.0 != now.0 {
+            self.bands = [[Band::new(self.sample_rate); PASSES]; BANDS];
+        }
+        for k in was.1..PASSES {
+            for half in self.align.iter_mut().flat_map(|align| &mut align[k]).chain(self.dry.iter_mut().map(|dry| &mut dry[k])) {
+                half.reset();
+            }
+        }
+    }
+
+    fn begin(&mut self, params: &params::Freak, wet: f32, clock: &Clock) -> Block {
+        let sr = self.sample_rate;
+        let count = params.count();
+        let oversample = params.oversample;
+        let stereo = params.bands.each_ref().map(|band| band.stereo);
+        let active: [bool; BANDS] = std::array::from_fn(|b| b < count && params.bands[b].on);
+        let curves: [Option<Curve>; BANDS] = std::array::from_fn(|b| params.bands[b].curve.filter(|_| active[b]));
+        let squeezing: [bool; BANDS] = std::array::from_fn(|b| active[b] && params.bands[b].squeezing());
+        let times: [usize; BANDS] = std::array::from_fn(|b| params.bands[b].times.clamp(1, PASSES));
+        let most = params.most_times();
+        self.retime(oversample, most);
+        for b in 0..BANDS {
+            for k in 0..PASSES {
+                if curves[b].is_none() || k >= times[b] {
+                    self.bands[b][k].curve = None;
+                }
+                if !squeezing[b] || k >= times[b] {
+                    self.dynamics[b][k].rest();
+                }
+            }
+        }
+        if self.count != count {
+            self.crossover.idle(count);
+            self.count = count;
+        }
+        let smooth = self.smooth;
+        let glide = f64::from(smooth);
+        let squeeze_smooth = self.squeeze_smooth;
+        let target = Levels::target(params, wet);
+        let level = *self.level.get_or_insert(target);
+        let level_moves = !self.level_settled_for.is_some_and(|settled| settled.bits().eq(target.bits())) && !level.still(&target, smooth);
+        let squeeze_target = Squeezes::target(params);
+        let squeezes = self.squeezes.unwrap_or(squeeze_target);
+        let squeezes_settled = squeezes.settled(&squeeze_target, squeeze_smooth);
+        let press_target = Presses::target(params);
+        let presses = *self.presses.get_or_insert(press_target);
+        let presses_move = !presses.still(&press_target);
+        let timing = kept(&mut self.timing, Timing::inputs(params), || Timing::of(params, sr));
+        let voicing = Voicing::of(params);
+        let design = kept(&mut self.designed, voicing, || Filters::target(params, sr));
+        let filters = *self.filters.get_or_insert(design);
+        let filters_move = self.filters_settled_for != Some(voicing) && !filters.still(&design, glide);
+        let toning: [bool; BANDS] = std::array::from_fn(|b| params.bands[b].toned() || (filters_move && filters.tone_moves(&design, b, glide)));
+        self.crossover.sub_sections = (0..SUB_STAGES).rev().find(|&k| !is_identity(&filters.sub[k]) || !is_identity(&design.sub[k])).map_or(0, |k| k + 1);
+        for (tuned, filter) in self.cut_design.iter_mut().zip(params.filters()) {
+            tuned.tune(&filter, sr);
+        }
+        let paths = self.cut_design.map(|tuned| tuned.path);
+        let cut_target = self.cut_design.map(|tuned| tuned.coeffs);
+        let cuts = *self.cuts.get_or_insert(cut_target);
+        let cuts_move = approached(cuts, &cut_target, smooth) != cuts;
+        if let Some(hz) = self.held_hz
+            && (filters.split.linear || design.split.linear)
+        {
+            self.fir.design(&hz[..count - 1]);
+        }
+        let bias_phase = *self.bias_phase.get_or_insert_with(|| begun(params.bias_lfo_phase, seconds(clock) * f64::from(params.bias_lfo_rate_hz as f32)).1);
+        let gains = kept(&mut self.gains, squeezes.ceiling_bits(), || squeezes.ceiling_gains());
+        let soloing = params.bands[..count].iter().any(|band| band.solo);
+        Block {
+            params: *params,
+            count,
+            oversample,
+            stereo,
+            active,
+            curves,
+            squeezing,
+            times,
+            most,
+            attacks: std::array::from_fn(|b| smoothing(params.bands[b].attack_ms * 0.001, sr) as f32),
+            releases: std::array::from_fn(|b| smoothing(params.bands[b].release_ms * 0.001, sr) as f32),
+            inv_sr: (1.0 / sr) as f32,
+            smooth,
+            glide,
+            squeeze_smooth,
+            target,
+            level,
+            level_moves,
+            squeeze_target,
+            squeezes,
+            squeezes_settled,
+            press_target,
+            presses,
+            presses_move,
+            timing,
+            voicing,
+            design,
+            filters,
+            filters_move,
+            toning,
+            paths,
+            cut_target,
+            cuts,
+            cuts_move,
+            tickle: self.tickle,
+            bias_phase,
+            releasing: params.ceiling_release_ms > 0.0,
+            following: params.ceiling_attack_ms > 0.0,
+            ceiling_attack: smoothing(params.ceiling_attack_ms * 0.001, sr) as f32,
+            ceiling_fall: smoothing(params.ceiling_release_ms * 0.001, sr) as f32,
+            envelopes: Envelopes { follow: self.ceiling_follow, held: self.ceiling_env },
+            gains,
+            audible: std::array::from_fn(|b| if soloing { params.bands[b].solo } else { !params.bands[b].mute }),
+            peaks: [0.0; BANDS],
+            deepest: [0.0; BANDS],
+        }
+    }
+
+    fn tick(&mut self, k: &mut Block, x: [f32; 2]) -> [f32; 2] {
+        let params = &k.params;
+        let count = k.count;
+        let oversample = k.oversample;
+        let most = k.most;
+        if self.until_hop == 0 {
+            self.held_hz = Some(k.filters.split.hz);
+            if k.filters.split.linear || k.design.split.linear {
+                self.fir.design(&k.filters.split.hz[..count - 1]);
+            }
+            self.until_hop = HOP;
+        }
+        self.until_hop -= 1;
+        if k.level_moves {
+            k.level.toward(&k.target, k.smooth);
+        }
+        if !k.squeezes_settled {
+            k.squeezes.toward(&k.squeeze_target, k.squeeze_smooth);
+            if params.ceiling {
+                k.gains = kept(&mut self.gains, k.squeezes.ceiling_bits(), || k.squeezes.ceiling_gains());
+            }
+        }
+        if k.presses_move {
+            k.presses.toward(&k.press_target, k.squeeze_smooth);
+        }
+        if k.filters_move {
+            self.crossover.bands.glide(&mut k.filters.split, &k.design.split, k.glide, count);
+            k.filters.toward_rest(&k.design, k.glide);
+        }
+        if k.cuts_move {
+            k.cuts = approached(k.cuts, &k.cut_target, k.smooth);
+        }
+        let level = &k.level;
+        let filters = &k.filters;
+        let swing = level.swing(k.bias_phase);
+        k.bias_phase = wrap(k.bias_phase + f64::from(level.bias_lfo_rate) / self.sample_rate);
+        k.tickle = -k.tickle;
+        let (split, plain_dry, heard) = self.crossover.split(x, k.tickle, count, filters, &self.fir);
+        let ear = self.crossover.listen(heard, count, filters);
+        let mut wet_sum = Signal::Narrow([0.0; 2]);
+        let mut dry_sum = [0.0f64; 2];
+        for b in 0..count {
+            let band = split[b];
+            let width = k.presses.width[b];
+            let matched = if k.squeezing[b] && width != 1.0 {
+                let (l, r) = widened(band[0], band[1], width);
+                [l, r]
+            } else {
+                band
+            };
+            dry_sum[0] += matched[0];
+            dry_sum[1] += matched[1];
+            let y = if !k.active[b] {
+                Signal::Wide(delayed(&mut self.align[b], band, oversample, most))
+            } else {
+                let p = &params.bands[b];
+                let lv = &level.bands[b];
+                let swung = [lv.bias + swing[0], lv.bias + swing[1]];
+                let (bias, pre) = if p.bias_pre { ([0.0; 2], swung) } else { (swung, [0.0; 2]) };
+                let output = if p.order == Order::Post { 1.0 } else { lv.output };
+                let settings = Settings { drive: level.drive * lv.drive, bias, ripples: lv.ripples, ripple_count: f64::from(lv.ripple_count), ripple_shape: p.fold_ripple_shape, dynamics: lv.dynamics, output, attack: k.attacks[b], release: k.releases[b], decimate_inc: lv.decimate_hz * k.inv_sr, linked: p.linked, oversample, law: Law { threshold_db: lv.threshold, lift: lv.lift, sharpen: lv.sharpen, range_db: lv.range }, pre, wet: lv.wet, copy: (1.0 - lv.wet) * if p.invert_copy { -1.0 } else { 1.0 }, flat: params.flat_top, knee: lv.knee, normalize: lv.normalize, spread: lv.spread, shift_tone: filters.shift_tone[b][usize::from(oversample)] };
+                let (tone, toning) = (&filters.band_tone[b], k.toning[b]);
+                let press = Press { clip: k.presses.clip[b], width, mix: lv.mix };
+                let mut y = Signal::Wide(band);
+                for pass in 0..most {
+                    let x = y.wide();
+                    if pass >= k.times[b] {
+                        y = Signal::Wide(aligned(&mut self.align[b][pass], x, oversample));
+                        continue;
+                    }
+                    let fed = if k.curves[b].is_some() && p.order != Order::Pre { Signal::Narrow([(x[0] as f32) * lv.input, (x[1] as f32) * lv.input]) } else { Signal::Wide([x[0] * f64::from(lv.input), x[1] * f64::from(lv.input)]) };
+                    let (shaper, align, dynamics) = (&mut self.bands[b][pass], &mut self.align[b][pass], &mut self.dynamics[b][pass]);
+                    let shape = |shaper: &mut Band, align: &mut [Halfband; 2], x: Signal| match k.curves[b] {
+                        Some(curve) => Signal::Narrow(shaper.process(x.narrow(), curve, k.stereo[b], &settings, tone, toning)),
+                        None => Signal::Wide(aligned(align, x.wide(), oversample).map(|y| y * f64::from(output))),
+                    };
+                    y = match p.order {
+                        Order::Off => shape(shaper, align, fed),
+                        Order::Post => {
+                            let shaped = shape(shaper, align, fed).wide();
+                            let heard = if filters.gentle[b] { ear[b] } else { shaped };
+                            let (gain_db, y) = squeezed(dynamics, b, shaped, heard, &k.squeezes, &k.timing, press);
+                            k.deepest[b] = k.deepest[b].max(-gain_db);
+                            Signal::Wide(y.map(|y| y * f64::from(lv.output)))
+                        }
+                        Order::Pre => {
+                            let fed = fed.wide();
+                            let heard = if filters.gentle[b] { ear[b] } else { fed };
+                            let (gain_db, pressed) = squeezed(dynamics, b, fed, heard, &k.squeezes, &k.timing, press);
+                            k.deepest[b] = k.deepest[b].max(-gain_db);
+                            shape(shaper, align, Signal::Wide(pressed))
+                        }
+                    };
+                }
+                y
+            };
+            if k.audible[b] {
+                let heard = y.wide();
+                k.peaks[b] = k.peaks[b].max(heard[0].abs()).max(heard[1].abs());
+            }
+            let share = level.bands[b].heard;
+            if share >= 1.0 {
+                wet_sum = wet_sum.plus(y);
+            } else if share > 0.0 {
+                wet_sum = wet_sum.plus(y.scaled(share));
+            }
+        }
+        let dry = if filters.dry_plain { plain_dry } else { [dry_sum[0] as f32, dry_sum[1] as f32] };
+        let dry = if oversample { std::array::from_fn(|c| self.dry[c][..most].iter_mut().fold(dry[c], |x, half| half.series(x))) } else { dry };
+        let master = Master { params, paths: &k.paths, cuts: &k.cuts, trim: level.trim, mix: level.mix, dry: level.dry, ceiling: level.ceiling, attack: k.ceiling_attack, release: k.ceiling_fall, gains: k.gains, releasing: k.releasing, ceiling_release: k.timing.ceiling_release };
+        match wet_sum {
+            Signal::Narrow(sum) => finish(&mut self.tone, &mut k.envelopes, &master, sum, dry),
+            Signal::Wide(sum) => finish(&mut self.tone, &mut k.envelopes, &master, sum, dry),
+        }
+    }
+
+    fn end(&mut self, k: Block, ran: usize, engaged_share: f64) -> [[f32; 2]; BANDS] {
+        let params = &k.params;
+        if ran > 0 {
+            self.crossover.replay_sub();
+        }
+        self.level = Some(k.level);
+        self.level_settled_for = (!k.level_moves).then_some(k.target);
+        self.squeezes = Some(k.squeezes);
+        self.presses = Some(k.presses);
+        self.filters = Some(k.filters);
+        self.filters_settled_for = (!k.filters_move).then_some(k.voicing);
+        self.cuts = Some(k.cuts);
+        self.tickle = k.tickle;
+        self.bias_phase = Some(k.bias_phase);
+        self.ceiling_follow = if params.ceiling && k.following { k.envelopes.follow } else { 0.0 };
+        self.ceiling_env = if params.ceiling && !k.following && k.releasing { k.envelopes.held } else { 0.0 };
+        let (dry_gain, wet_gain) = blend(params, k.level.mix, k.level.dry);
+        let (dry_share, wet_share) = (1.0 - engaged_share + engaged_share * f64::from(dry_gain), engaged_share * f64::from(wet_gain * k.level.trim));
+        std::array::from_fn(|b| {
+            let band = &k.level.bands[b];
+            let carried = if k.audible[b] { wet_share * f64::from((band.input * band.output).abs()) } else { 0.0 };
+            let squeeze_mix = f64::from(band.mix);
+            let heard = if k.squeezing[b] { diluted(k.deepest[b] as f32, dry_share + carried * (1.0 - squeeze_mix), carried * squeeze_mix * db_to_gain(k.squeezes.gain_db[b])) } else { 0.0 };
+            [heard, level_of(k.peaks[b])]
+        })
+    }
+}
+
+pub struct Freak {
+    sample_rate: f64,
+    engines: [Box<Engine>; 2],
+    ran: [Option<params::Freak>; 2],
+    heard: usize,
+    latency: Option<usize>,
+    warm: usize,
+    wait: usize,
+    fade: Fade,
+    plain_fade: Option<usize>,
+    line: [Ring; 2],
     strips: [[f32; 2]; BANDS],
     silence: Silence,
     pace: Pace,
@@ -1361,22 +1895,65 @@ pub struct Freak {
 
 impl Freak {
     fn rest(&mut self) {
-        (self.level, self.level_settled_for, self.squeezes, self.filters, self.filters_settled_for, self.cuts) = (None, None, None, None, None, None);
-        self.crossover.rest();
-        (self.until_hop, self.held_hz, self.plain_fade) = (0, None, None);
-        self.dry = [[Halfband::default(); PASSES]; 2];
-        self.align = [[[Halfband::default(); 2]; PASSES]; BANDS];
-        self.bands = [[Band::new(self.sample_rate); PASSES]; BANDS];
-        for dynamics in self.dynamics.iter_mut().flatten() {
-            dynamics.rest();
-        }
-        self.tone = Tone::default();
+        self.engines[self.heard].rest();
+        self.settle();
+        self.plain_fade = None;
         for line in &mut self.line {
             line.clear();
         }
-        (self.tickle, self.ceiling_follow, self.ceiling_env) = (DENORMAL, 0.0, 0.0);
         self.peak.clear();
         self.guard = Rider::OPEN;
+    }
+
+    fn settle(&mut self) {
+        self.wait = 0;
+        self.fade.settle(self.heard == 1);
+    }
+
+    fn fading(&self) -> bool {
+        self.wait > 0 || !self.fade.done(self.heard == 1)
+    }
+
+    fn fork(&mut self, into: usize, params: &params::Freak) {
+        let [first, second] = &mut self.engines;
+        let (to, from) = if into == 1 { (second, first) } else { (first, second) };
+        to.copy_from(from);
+        to.snap();
+        self.ran[into] = Some(*params);
+        self.heard = into;
+        self.wait = self.warm;
+    }
+
+    fn steer(&mut self, params: &params::Freak, latency: usize) {
+        let heard = self.heard;
+        let other = 1 - heard;
+        let Some(ran) = self.ran[heard] else {
+            (self.ran[heard], self.latency) = (Some(*params), Some(latency));
+            return;
+        };
+        if self.latency.replace(latency).is_some_and(|was| was != latency) {
+            self.settle();
+            self.ran[heard] = Some(*params);
+            return;
+        }
+        let key = Switches::of(params);
+        if key == Switches::of(&ran) {
+            self.ran[heard] = Some(*params);
+            return;
+        }
+        let leaving = self.ran[other].filter(|_| self.fading()).map(|left| Switches::of(&left));
+        match leaving {
+            None => self.fork(other, params),
+            Some(left) if left == key => {
+                self.ran[other] = Some(*params);
+                self.heard = other;
+                if self.wait > 0 {
+                    self.settle();
+                }
+            }
+            Some(_) if self.wait > 0 => self.fork(heard, params),
+            Some(_) => {}
+        }
     }
 
     fn margin(sample_rate: f64) -> usize {
@@ -1388,38 +1965,18 @@ impl Unit for Freak {
     type Params = params::Freak;
 
     fn new(sample_rate: f64, _: usize) -> Freak {
-        let fir = FirSplit::new(sample_rate);
-        let room = fir.half() + params::HALFBAND_LATENCY * PASSES + 1;
+        let room = sdk::dsp::crossover::half(sample_rate) + params::HALFBAND_LATENCY * PASSES + 1;
         Freak {
             sample_rate,
-            smooth: smoothing(SMOOTH_SECONDS, sample_rate) as f32,
-            squeeze_smooth: smoothing(SQUEEZE_SMOOTH_SECONDS, sample_rate),
-            level: None,
-            level_settled_for: None,
-            squeezes: None,
-            designed: None,
-            filters: None,
-            filters_settled_for: None,
-            cut_design: params::Freak::DEFAULT.filters().map(|filter| Tuned::of(&filter, sample_rate)),
-            cuts: None,
-            timing: None,
-            gains: None,
-            count: 0,
-            crossover: Crossover::new(&fir),
-            fir,
-            until_hop: 0,
-            held_hz: None,
-            dry: [[Halfband::default(); PASSES]; 2],
-            align: [[[Halfband::default(); 2]; PASSES]; BANDS],
-            bands: [[Band::new(sample_rate); PASSES]; BANDS],
-            dynamics: std::array::from_fn(|_| std::array::from_fn(|_| Dynamics::new(sample_rate))),
-            tone: Tone::default(),
+            engines: [Box::new(Engine::new(sample_rate)), Box::new(Engine::new(sample_rate))],
+            ran: [None; 2],
+            heard: 0,
+            latency: None,
+            warm: (SWITCH_WARM_SECONDS * sample_rate).round() as usize,
+            wait: 0,
+            fade: Fade::new(SWITCH_FADE_SECONDS, sample_rate),
             plain_fade: None,
             line: std::array::from_fn(|_| Ring::new(room)),
-            tickle: DENORMAL,
-            bias_phase: None,
-            ceiling_follow: 0.0,
-            ceiling_env: 0.0,
             strips: [[0.0; 2]; BANDS],
             silence: Silence::default(),
             pace: Pace::at(sample_rate),
@@ -1429,7 +1986,9 @@ impl Unit for Freak {
     }
 
     fn restart(&mut self) {
-        self.bias_phase = None;
+        for engine in &mut self.engines {
+            engine.bias_phase = None;
+        }
         if self.silence.lasting(self.sample_rate) {
             self.rest();
         }
@@ -1445,110 +2004,26 @@ impl Unit for Freak {
         dsp::sanitize(l, r);
         let quiet = Silence::trailing(l, r);
         let sr = self.sample_rate;
-        let count = params.count();
-        let delay = params.latency(sr) + 1;
+        let latency = params.latency(sr);
+        let delay = latency + 1;
         let reach = delay + Freak::margin(sr);
         let pace = self.pace;
         let mut guard = self.guard;
         let engaged = params.engaged();
-        let oversample = params.oversample;
-        let stereo = params.bands.each_ref().map(|band| band.stereo);
-        let active: [bool; BANDS] = std::array::from_fn(|b| b < count && params.bands[b].on);
-        let curves: [Option<Curve>; BANDS] = std::array::from_fn(|b| params.bands[b].curve.filter(|_| active[b]));
-        let squeezing: [bool; BANDS] = std::array::from_fn(|b| active[b] && params.bands[b].squeezing());
-        let times: [usize; BANDS] = std::array::from_fn(|b| params.bands[b].times.clamp(1, PASSES));
-        let most = params.most_times();
-        for b in 0..BANDS {
-            for k in 0..PASSES {
-                if curves[b].is_none() || k >= times[b] {
-                    self.bands[b][k].curve = None;
-                }
-                if !squeezing[b] || k >= times[b] {
-                    self.dynamics[b][k].rest();
-                }
-            }
-        }
-        if self.count != count {
-            self.crossover.idle(count);
-            self.count = count;
-        }
-        let attacks: [f32; BANDS] = std::array::from_fn(|b| smoothing(params.bands[b].attack_ms * 0.001, sr) as f32);
-        let releases: [f32; BANDS] = std::array::from_fn(|b| smoothing(params.bands[b].release_ms * 0.001, sr) as f32);
-        let inv_sr = (1.0 / sr) as f32;
-        let smooth = self.smooth;
-        let glide = f64::from(smooth);
-        let squeeze_smooth = self.squeeze_smooth;
-        let target = Levels::target(params, wet);
-        let mut level = *self.level.get_or_insert(target);
-        let level_moves = !self.level_settled_for.is_some_and(|settled| settled.bits().eq(target.bits())) && !level.still(&target, smooth);
-        let squeeze_target = Squeezes::target(params);
-        let mut squeezes = self.squeezes.unwrap_or(squeeze_target);
-        let squeezes_settled = squeezes.settled(&squeeze_target, squeeze_smooth);
-        let timing = kept(&mut self.timing, Timing::inputs(params), || Timing::of(params, sr));
-        let voicing = Voicing::of(params);
-        let design = kept(&mut self.designed, voicing, || Filters::target(params, sr));
-        let mut filters = *self.filters.get_or_insert(design);
-        let filters_move = self.filters_settled_for != Some(voicing) && !filters.still(&design, glide);
-        self.crossover.sub_sections = (0..SUB_STAGES).rev().find(|&k| !is_identity(&filters.sub[k]) || !is_identity(&design.sub[k])).map_or(0, |k| k + 1);
-        let sub_flat = self.crossover.sub_sections == 0;
-        for (tuned, filter) in self.cut_design.iter_mut().zip(params.filters()) {
-            tuned.tune(&filter, sr);
-        }
-        let paths = self.cut_design.map(|tuned| tuned.path);
-        let cut_target = self.cut_design.map(|tuned| tuned.coeffs);
-        let mut cuts = *self.cuts.get_or_insert(cut_target);
-        let cuts_move = approached(cuts, &cut_target, smooth) != cuts;
-        if let Some(hz) = self.held_hz
-            && (filters.split.linear || design.split.linear)
-        {
-            self.fir.design(&hz[..count - 1]);
-        }
-        let listening = (0..count).any(|b| squeezing[b] && (filters.gentle[b] || design.gentle[b]));
+        self.steer(params, latency);
+        let heard = self.heard;
+        let toward = heard == 1;
+        let live = self.ran[heard].unwrap_or(*params);
+        let [first, second] = &mut self.engines;
+        let (lead, trail) = if toward { (second, first) } else { (first, second) };
+        let mut lead_block = lead.begin(&live, wet, clock);
+        let fading = self.wait > 0 || !self.fade.done(toward);
+        let left = self.ran[1 - heard].filter(|_| fading);
+        let mut trail_block = left.map(|left| trail.begin(&left, wet, clock));
+        let mut trailed = 0;
         let plain_len = ((PLAIN_FADE_SECONDS * sr) as usize).max(1);
         let mut plain_fade = *self.plain_fade.get_or_insert(if engaged { plain_len } else { 0 });
-        let mut tickle = self.tickle;
-        let mut bias_phase = *self.bias_phase.get_or_insert_with(|| begun(params.bias_lfo_phase, seconds(clock) * f64::from(params.bias_lfo_rate_hz as f32)).1);
-        let releasing = params.ceiling_release_ms > 0.0;
-        let ceiling_release = timing.ceiling_release;
-        let following = params.ceiling_attack_ms > 0.0;
-        let ceiling_attack = smoothing(params.ceiling_attack_ms * 0.001, sr) as f32;
-        let ceiling_fall = smoothing(params.ceiling_release_ms * 0.001, sr) as f32;
-        let mut envelopes = Envelopes { follow: self.ceiling_follow, held: self.ceiling_env };
-        let (mut ceiling, mut knee, mut ceiling_trim) = kept(&mut self.gains, squeezes.ceiling_bits(), || squeezes.ceiling_gains());
-        let ripple_counts: [f64; BANDS] = std::array::from_fn(|b| params.bands[b].fold_ripple_count.clamp(1, params::Freak::MAX_RIPPLES) as f64);
-        let soloing = params.bands[..count].iter().any(|band| band.solo);
-        let audible: [bool; BANDS] = std::array::from_fn(|b| if soloing { params.bands[b].solo } else { !params.bands[b].mute });
-        let widths = params.bands.each_ref().map(|band| band.squeeze.width);
-        let clips = params.bands.each_ref().map(|band| band.squeeze.soft_clip);
-        let mut peaks = [0.0f64; BANDS];
-        let mut deepest = [0.0f64; BANDS];
         for i in 0..n {
-            if self.until_hop == 0 {
-                self.held_hz = Some(filters.split.hz);
-                if filters.split.linear || design.split.linear {
-                    self.fir.design(&filters.split.hz[..count - 1]);
-                }
-                self.until_hop = HOP;
-            }
-            self.until_hop -= 1;
-            if level_moves {
-                level.toward(&target, smooth);
-            }
-            if !squeezes_settled {
-                squeezes.toward(&squeeze_target, squeeze_smooth);
-                if params.ceiling {
-                    (ceiling, knee, ceiling_trim) = kept(&mut self.gains, squeezes.ceiling_bits(), || squeezes.ceiling_gains());
-                }
-            }
-            if filters_move {
-                filters.toward(&design, glide);
-            }
-            if cuts_move {
-                cuts = approached(cuts, &cut_target, smooth);
-            }
-            let swing = level.swing(bias_phase);
-            bias_phase = wrap(bias_phase + f64::from(level.bias_lfo_rate) / sr);
-            tickle = -tickle;
             let x = [l[i], r[i]];
             let cap = pace.ceiling(self.peak.hear(x[0].abs().max(x[1].abs()), reach, &pace));
             let mut plain = [0.0f32; 2];
@@ -1556,76 +2031,21 @@ impl Unit for Freak {
                 line.push(x);
                 *slot = line.tap(delay);
             }
-            let (split, plain_dry, heard) = self.crossover.split(x, tickle, count, &filters, &self.fir);
-            let ear = if listening { self.crossover.listen(heard, count, &filters) } else { split };
-            let mut wet_sum = Signal::Narrow([0.0; 2]);
-            let mut dry_sum = [0.0f64; 2];
-            for b in 0..count {
-                let band = split[b];
-                let matched = if squeezing[b] && widths[b] != 1.0 {
-                    let (l, r) = widened(band[0], band[1], widths[b]);
-                    [l, r]
-                } else {
-                    band
-                };
-                dry_sum[0] += matched[0];
-                dry_sum[1] += matched[1];
-                let y = if !active[b] {
-                    Signal::Wide(delayed(&mut self.align[b], band, oversample, most))
-                } else {
-                    let p = &params.bands[b];
-                    let lv = &level.bands[b];
-                    let swung = [lv.bias + swing[0], lv.bias + swing[1]];
-                    let (bias, pre) = if p.bias_pre { ([0.0; 2], swung) } else { (swung, [0.0; 2]) };
-                    let output = if p.order == Order::Post { 1.0 } else { lv.output };
-                    let settings = Settings { drive: level.drive * lv.drive, bias, ripples: lv.ripples, ripple_count: ripple_counts[b], ripple_shape: p.fold_ripple_shape, dynamics: lv.dynamics, output, attack: attacks[b], release: releases[b], decimate_inc: lv.decimate_hz * inv_sr, linked: p.linked, oversample, law: Law { threshold_db: lv.threshold, lift: lv.lift, sharpen: lv.sharpen, range_db: lv.range }, pre, wet: lv.wet, copy: (1.0 - lv.wet) * if p.invert_copy { -1.0 } else { 1.0 }, flat: params.flat_top, knee: lv.knee, normalize: lv.normalize, spread: lv.spread, shift_tone: filters.shift_tone[b][usize::from(oversample)] };
-                    let tone = p.toned().then_some(&filters.band_tone[b]);
-                    let press = Press { clip: clips[b], width: widths[b], mix: lv.mix };
-                    let mut y = Signal::Wide(band);
-                    for k in 0..most {
-                        let x = y.wide();
-                        if k >= times[b] {
-                            y = Signal::Wide(aligned(&mut self.align[b][k], x, oversample));
-                            continue;
-                        }
-                        let fed = if curves[b].is_some() && p.order != Order::Pre { Signal::Narrow([(x[0] as f32) * lv.input, (x[1] as f32) * lv.input]) } else { Signal::Wide([x[0] * f64::from(lv.input), x[1] * f64::from(lv.input)]) };
-                        let (shaper, align, dynamics) = (&mut self.bands[b][k], &mut self.align[b][k], &mut self.dynamics[b][k]);
-                        let shape = |shaper: &mut Band, align: &mut [Halfband; 2], x: Signal| match curves[b] {
-                            Some(curve) => Signal::Narrow(shaper.process(x.narrow(), curve, stereo[b], &settings, tone)),
-                            None => Signal::Wide(aligned(align, x.wide(), oversample).map(|y| y * f64::from(output))),
-                        };
-                        y = match p.order {
-                            Order::Off => shape(shaper, align, fed),
-                            Order::Post => {
-                                let shaped = shape(shaper, align, fed).wide();
-                                let heard = if filters.gentle[b] { ear[b] } else { shaped };
-                                let (gain_db, y) = squeezed(dynamics, b, shaped, heard, &squeezes, &timing, press);
-                                deepest[b] = deepest[b].max(-gain_db);
-                                Signal::Wide(y.map(|y| y * f64::from(lv.output)))
-                            }
-                            Order::Pre => {
-                                let fed = fed.wide();
-                                let heard = if filters.gentle[b] { ear[b] } else { fed };
-                                let (gain_db, pressed) = squeezed(dynamics, b, fed, heard, &squeezes, &timing, press);
-                                deepest[b] = deepest[b].max(-gain_db);
-                                shape(shaper, align, Signal::Wide(pressed))
-                            }
-                        };
-                    }
-                    y
-                };
-                if audible[b] {
-                    let heard = y.wide();
-                    peaks[b] = peaks[b].max(heard[0].abs()).max(heard[1].abs());
-                    wet_sum = wet_sum.plus(y);
+            let led = lead.tick(&mut lead_block, x);
+            let out = match trail_block.as_mut() {
+                Some(block) if self.wait > 0 || !self.fade.done(toward) => {
+                    let trailing = trail.tick(block, x);
+                    trailed += 1;
+                    let share = if self.wait > 0 {
+                        self.wait -= 1;
+                        self.fade.share()
+                    } else {
+                        self.fade.tick(toward)
+                    } as f32;
+                    let (from, to) = if toward { (trailing, led) } else { (led, trailing) };
+                    [dsp::blend(from[0], to[0], share), dsp::blend(from[1], to[1], share)]
                 }
-            }
-            let dry = if filters.dry_plain { plain_dry } else { [dry_sum[0] as f32, dry_sum[1] as f32] };
-            let dry = if oversample { std::array::from_fn(|c| self.dry[c][..most].iter_mut().fold(dry[c], |x, half| half.series(x))) } else { dry };
-            let master = Master { params, paths: &paths, cuts: &cuts, trim: level.trim, mix: level.mix, ceiling: level.ceiling, attack: ceiling_attack, release: ceiling_fall, gains: (ceiling, knee, ceiling_trim), releasing, ceiling_release };
-            let out = match wet_sum {
-                Signal::Narrow(sum) => finish(&mut self.tone, &mut envelopes, &master, sum, dry),
-                Signal::Wide(sum) => finish(&mut self.tone, &mut envelopes, &master, sum, dry),
+                _ => led,
             };
             plain_fade = if engaged { (plain_fade + 1).min(plain_len) } else { plain_fade.saturating_sub(1) };
             let out = if plain_fade >= plain_len {
@@ -1638,31 +2058,13 @@ impl Unit for Freak {
             };
             [l[i], r[i]] = guard.held_pair(out, cap, &pace);
         }
-        if sub_flat && n > 0 {
-            self.crossover.replay_sub();
-        }
-        self.level = Some(level);
-        self.level_settled_for = (!level_moves).then_some(target);
-        self.squeezes = Some(squeezes);
-        self.filters = Some(filters);
-        self.filters_settled_for = (!filters_move).then_some(voicing);
-        self.cuts = Some(cuts);
-        self.plain_fade = Some(plain_fade);
-        self.tickle = tickle;
-        self.guard = guard;
-        self.bias_phase = Some(bias_phase);
-        self.ceiling_follow = if params.ceiling && following { envelopes.follow } else { 0.0 };
-        self.ceiling_env = if params.ceiling && !following && releasing { envelopes.held } else { 0.0 };
         let engaged_share = plain_fade as f64 / plain_len as f64;
-        let (dry_gain, wet_gain) = blend(params, level.mix);
-        let (dry_share, wet_share) = (1.0 - engaged_share + engaged_share * f64::from(dry_gain), engaged_share * f64::from(wet_gain * level.trim));
-        self.strips = std::array::from_fn(|b| {
-            let band = &level.bands[b];
-            let carried = if audible[b] { wet_share * f64::from((band.input * band.output).abs()) } else { 0.0 };
-            let squeeze_mix = f64::from(band.mix);
-            let heard = if squeezing[b] { diluted(deepest[b] as f32, dry_share + carried * (1.0 - squeeze_mix), carried * squeeze_mix * db_to_gain(squeezes.gain_db[b])) } else { 0.0 };
-            [heard, level_of(peaks[b])]
-        });
+        self.strips = lead.end(lead_block, n, engaged_share);
+        if let Some(block) = trail_block {
+            trail.end(block, trailed, engaged_share);
+        }
+        self.plain_fade = Some(plain_fade);
+        self.guard = guard;
         self.silence.passed(quiet.min(Silence::trailing(l, r)), n);
     }
 }

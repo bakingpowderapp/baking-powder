@@ -1,4 +1,5 @@
 use crate::dsp::filter::Slope;
+use crate::dsp::settled;
 use crate::dsp::svf::{Svf, Tap};
 use std::f64::consts::{PI, SQRT_2};
 
@@ -21,11 +22,6 @@ pub fn low_off(hz: f64) -> bool {
 
 pub fn high_off(hz: f64) -> bool {
     hz >= HIGH_OFF_HZ
-}
-
-fn settled(now: f64, aim: f64, coeff: f64) -> f64 {
-    let next = now + coeff * (aim - now);
-    if next == now { aim } else { next }
 }
 
 fn eased(u: f64) -> f64 {

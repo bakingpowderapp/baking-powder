@@ -19,6 +19,18 @@ pub struct FirSplit {
     hz: [f64; MAX_SPLITS],
 }
 
+impl Clone for FirSplit {
+    fn clone(&self) -> FirSplit {
+        FirSplit { sample_rate: self.sample_rate, half: self.half, len: self.len, taps: self.taps.clone(), response: self.response.clone(), hz: self.hz }
+    }
+
+    fn clone_from(&mut self, source: &FirSplit) {
+        (self.sample_rate, self.half, self.len, self.hz) = (source.sample_rate, source.half, source.len, source.hz);
+        self.taps.clone_from(&source.taps);
+        self.response.clone_from(&source.response);
+    }
+}
+
 impl FirSplit {
     pub fn new(sample_rate: f64) -> FirSplit {
         let half = half(sample_rate);
@@ -129,6 +141,17 @@ pub struct Line {
     buf: Vec<f32>,
     len: usize,
     pos: usize,
+}
+
+impl Clone for Line {
+    fn clone(&self) -> Line {
+        Line { buf: self.buf.clone(), len: self.len, pos: self.pos }
+    }
+
+    fn clone_from(&mut self, source: &Line) {
+        self.buf.clone_from(&source.buf);
+        (self.len, self.pos) = (source.len, source.pos);
+    }
 }
 
 impl Line {

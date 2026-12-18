@@ -112,6 +112,25 @@ pub struct Greatest {
     now: u64,
 }
 
+impl Clone for Greatest {
+    fn clone(&self) -> Greatest {
+        Greatest { ring: self.ring.clone(), head: self.head, len: self.len, now: self.now }
+    }
+
+    fn clone_from(&mut self, source: &Greatest) {
+        let room = source.ring.len();
+        if self.ring.len() != room {
+            *self = source.clone();
+            return;
+        }
+        for k in 0..source.len {
+            let at = (source.head + k) % room;
+            self.ring[at] = source.ring[at];
+        }
+        (self.head, self.len, self.now) = (source.head, source.len, source.now);
+    }
+}
+
 impl Greatest {
     pub fn new(room: usize) -> Greatest {
         Greatest { ring: vec![(0.0, 0); room.max(1)], head: 0, len: 0, now: 0 }
@@ -295,6 +314,11 @@ pub fn one_pole_lp(x: f32, coeff: f32, prev: f32) -> f32 {
 pub fn settle(x: f32, target: f32, a: f32) -> f32 {
     let next = x + a * (target - x);
     if next == x { target } else { next }
+}
+
+pub fn settled(now: f64, aim: f64, coeff: f64) -> f64 {
+    let next = now + coeff * (aim - now);
+    if next == now { aim } else { next }
 }
 
 pub fn follow(z: f32, x: f32, rise: f32, fall: f32) -> f32 {

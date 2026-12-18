@@ -10,7 +10,7 @@ pub(crate) const CELLS: [Cell<FlangerN>; 12] = four_by_two(flat(&[
         desc(value(Rise, 0, 0, "SPREAD", params::flanger_n::SPREAD, Spread), "How far the right side's sweep runs ahead of the left, up to half a cycle"),
         desc(value(Centre, 0, 0, "FEEDBACK", params::flanger_n::FEEDBACK, SignedPercent), "Feeds the delay back into itself; negative sounds hollow"),
     ],
-    &low_cut(desc(value(Rise, 0, 0, "LOW CUT", params::flanger_n::LOW_CUT, HertzOffAt20), "Keeps lows out of the delay line, so out of the swept copy and its feedback, at the steepness beneath it, and plays them dry at full level; off at the bottom"), choose!(Slope::ALL, low_cut_slope)),
-    &high_cut(desc(value(Rise, 0, 0, "HIGH CUT", params::flanger_n::HIGH_CUT, HertzOffAt20k), "Darkens the delay line, so the swept copy and every pass of its feedback, and in THRU ZERO the held dry half too, at the steepness beneath it; off at the top"), choose!(Slope::ALL, high_cut_slope)),
+    &low_cut(desc(value(Rise, 0, 0, "LOW CUT", params::flanger_n::LOW_CUT, HertzOffAt20), "Keeps lows out of the swept copy and its feedback at the steepness beneath it, and plays them dry at full level; off at the bottom"), choose!(Slope::ALL, low_cut_slope)),
+    &high_cut(desc(value(Rise, 0, 0, "HIGH CUT", params::flanger_n::HIGH_CUT, HertzOffAt20k), "Darkens the swept copy and its feedback at the steepness beneath it, and in THRU ZERO the dry half too; off at the top"), choose!(Slope::ALL, high_cut_slope)),
     &[desc(held(pick(0, 0, 1, "FLANGER N", "THRU ZERO", choose!(ThruZero::ALL, thru_zero), ThruZero::LABELS)), "Holds the dry back 15 ms so the sweep passes through it; NOTCH subtracts the swept copy, cancelling where they meet, PEAK adds it")],
 ]));

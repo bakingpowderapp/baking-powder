@@ -1,5 +1,4 @@
 use crate::arp::MidiRow;
-use fx::Kind;
 use crate::project::{self, Aim, Automation, BEATS_PER_BAR, Clip, Host, Layer, Note, Project, Row, SongNote, Track, copies, places};
 
 pub struct Sent {
@@ -166,11 +165,10 @@ pub enum Flattened {
     Split { removed: u64, copied: bool, muted: bool },
 }
 
+pub const CORES: &str = "Track has more than one Core";
 const BYPASSED: &str = "Row is bypassed";
 const ARP_OFF: &str = "Arp is off";
 const FULL: &str = "Song is full";
-const SHARED: &str = "Shared effects would change";
-const EFFECT_LFO: &str = "Effect LFO would change";
 const TRACK_LFO: &str = "Volume or send LFO would change";
 const SIGNAL: &str = "Another row takes its signal";
 
@@ -184,12 +182,8 @@ fn left_outside(rack: &[Row], chain: &[usize]) -> bool {
     rack.iter().enumerate().any(|(at, entry)| entry.is_core() && !chain.contains(&at)) || last_midi(rack).is_some_and(|last| !chain.contains(&last))
 }
 
-fn bends(entry: &Row) -> bool {
-    matches!(entry, Row::Effect(slot) if !slot.bypass && slot.wet > 0.0 && !matches!(slot.kind(), Kind::Eq | Kind::Filter | Kind::Utility | Kind::Delay | Kind::DelayN | Kind::Reverb | Kind::ReverbN))
-}
-
-fn restarting(automation: &Automation, row: Option<usize>) -> bool {
-    automation.lfos.iter().any(|lfo| lfo.aim.row() == row && lfo.restarting() && (lfo.amount > 0.0 || automation.curves.iter().any(|curve| curve.lfo.is_some() && curve.aim == lfo.aim)))
+fn restarting(automation: &Automation) -> bool {
+    automation.lfos.iter().any(|lfo| lfo.aim.row().is_none() && lfo.restarting() && (lfo.amount > 0.0 || automation.curves.iter().any(|curve| curve.lfo.is_some() && curve.aim == lfo.aim)))
 }
 
 fn signalled(project: &Project, index: usize) -> bool {
@@ -202,30 +196,24 @@ pub fn refusal(project: &Project, index: usize, row: usize) -> Option<&'static s
     let Some(Row::Midi(midi)) = track.rack.get(row) else {
         return None;
     };
+    let rack = &track.rack;
+    if rack.iter().filter(|entry| entry.is_core()).count() > 1 {
+        return Some(CORES);
+    }
     if midi.bypass {
         return Some(BYPASSED);
     }
     if !midi.arp.on {
         return Some(ARP_OFF);
     }
-    let rack = &track.rack;
-    let (reach, chain) = chain_of(rack, row);
+    let (_, chain) = chain_of(rack, row);
     if !left_outside(rack, &chain) {
         return None;
     }
     if project.tracks.len() >= project::TRACKS {
         return Some(FULL);
     }
-    let top = project::split(rack).filter(|&bus| bus < row).map_or(0, |bus| bus + 1);
-    let shared = chain.iter().any(|&at| rack[at].is_core()) && rack[top..row].iter().any(Row::is_core);
-    let copied: Vec<usize> = (row..reach).filter(|&at| rack[at].is_effect()).collect();
-    if shared && copied.iter().any(|&at| bends(&rack[at])) {
-        return Some(SHARED);
-    }
-    if shared && copied.iter().any(|&at| restarting(&track.automation, Some(at))) {
-        return Some(EFFECT_LFO);
-    }
-    if restarting(&track.automation, None) {
+    if restarting(&track.automation) {
         return Some(TRACK_LFO);
     }
     signalled(project, index).then_some(SIGNAL)

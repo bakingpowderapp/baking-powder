@@ -1525,7 +1525,8 @@ pub(super) fn flattened(app: &dyn tools::Host, document: &Json, steps: &[String]
         format!("{} printed over {}", counted(clips.iter().map(|clip| clip.notes.len()).sum(), "note"), counted(clips.len(), "clip"))
     };
     if let Some(reason) = flatten::refusal(&project, index, row) {
-        return Err(format!("{at} can't be flattened: {reason}"));
+        let whole = if reason == flatten::CORES { "; the flatten tool still turns a whole track into audio, as FLATTEN in the app's header" } else { "" };
+        return Err(format!("{at} can't be flattened: {reason}{whole}"));
     }
     let sent = app.sent(&project);
     let was = project.tracks[index].clone();

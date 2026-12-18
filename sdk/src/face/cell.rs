@@ -102,6 +102,7 @@ pub enum Place {
 pub enum Shows {
     Name,
     Value,
+    Headed,
 }
 
 impl<P> Rate<P> {
@@ -376,6 +377,10 @@ const fn squares<P, const N: usize>(mut cells: [Cell<P>; N], across: i32, span: 
 }
 
 pub const fn four_by_two<P, const N: usize>(cells: [Cell<P>; N]) -> [Cell<P>; N] {
+    squares(cells, 4, COLUMNS / 4)
+}
+
+pub const fn four_by_three<P, const N: usize>(cells: [Cell<P>; N]) -> [Cell<P>; N] {
     squares(cells, 4, COLUMNS / 4)
 }
 

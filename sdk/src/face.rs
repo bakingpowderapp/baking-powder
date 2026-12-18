@@ -1177,14 +1177,20 @@ impl Face {
                 Some((_, Shows::Name)) => String::from(cell.called(patch)),
                 _ => self.printed(cell, patch),
             };
-            let level = match cell.place {
-                Some((_, Shows::Name)) if matches!(cell.kind, Rise | Centre) => fill_rows(cell.kind == Centre, cell.scale_of(patch).travel((cell.param.get)(patch)), interior(area(cell, rows)).h),
+            let heading = match cell.place {
+                Some((Place::Main, Shows::Headed)) => Some(String::from(cell.called(patch))),
                 _ => None,
             };
+            let filled = match cell.place {
+                Some((_, Shows::Name)) => true,
+                Some((Place::Main, Shows::Headed)) => !cell.switched_off(patch),
+                _ => false,
+            };
+            let level = if filled && matches!(cell.kind, Rise | Centre) { fill_rows(cell.kind == Centre, cell.scale_of(patch).travel((cell.param.get)(patch)), interior(area(cell, rows)).h) } else { None };
             let moves = self.moves_of(cell, patch);
             let shown = over == Some(at) && steps_at_ends(cell);
             let acts = !steps_at_ends(cell) || moves.acts(zone);
-            let side = Side { text, dim: inert || idle(cell, patch), level, menu: cell.kind == Pick || cell.menu.is_some(), steps_at_ends: steps_at_ends(cell), steps: shown.then_some(moves), lit: open == Some(at) && cell.kind == Pick };
+            let side = Side { text, heading, dim: inert || idle(cell, patch), level, menu: cell.kind == Pick || cell.menu.is_some(), steps_at_ends: steps_at_ends(cell), steps: shown.then_some(moves), lit: open == Some(at) && cell.kind == Pick };
             Room { side: (!inert || !cell.refused(patch)).then_some(side), hovered: (over == Some(at) && acts).then_some(zone), picked: picked == Some(at) }
         };
         let empty = Room { side: None, hovered: None, picked: false };

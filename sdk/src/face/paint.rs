@@ -78,12 +78,22 @@ struct Lines {
     room: usize,
 }
 
+fn hint_top(inner: Rect) -> i32 {
+    inner.y + inner.h - READOUT_PAD - HINT_LINES as i32 * HINT_LINE + LEADING
+}
+
+fn headings(rows: i32) -> i32 {
+    let inner = interior(readout_rect(rows));
+    let stacked = inner.y + READOUT_PAD + 2 * READOUT_LINE;
+    if hint_top(inner) - stacked < font::GLYPH_H * VALUE_SCALE { 1 } else { 2 }
+}
+
 fn lines(rows: i32) -> Lines {
     let inner = interior(readout_rect(rows));
     let x = inner.x + READOUT_PAD;
     let width = inner.w - 2 * READOUT_PAD;
-    let top = inner.y + READOUT_PAD + 2 * READOUT_LINE;
-    let hint_y = inner.y + inner.h - READOUT_PAD - HINT_LINES as i32 * HINT_LINE + LEADING;
+    let top = inner.y + READOUT_PAD + headings(rows) * READOUT_LINE;
+    let hint_y = hint_top(inner);
     let value_y = top + (hint_y - top - font::GLYPH_H * VALUE_SCALE) / 2;
     Lines { x, top, value_y, hint_y, fit: font::glyphs_in(width, LABEL_SCALE), room: font::glyphs_in(width, VALUE_SCALE) }
 }
@@ -95,8 +105,14 @@ fn readout_lines(list: &mut DrawList, rows: i32, band: &str, param: &str) -> Lin
     list.frame(rect, FRAME, Tone::Ink100);
     let lines = lines(rows);
     let heading = font::glyphs_in(inner.w - 2 * READOUT_PAD, READOUT_SCALE);
-    list.text(lines.x, inner.y + READOUT_PAD, &font::shortened(band, heading), Tone::Ink50, READOUT_SCALE);
-    list.text(lines.x, inner.y + READOUT_PAD + READOUT_LINE, &font::shortened(param, heading), Tone::Ink75, READOUT_SCALE);
+    let band = font::shortened(band, heading);
+    list.text(lines.x, inner.y + READOUT_PAD, &band, Tone::Ink50, READOUT_SCALE);
+    if headings(rows) == 2 {
+        list.text(lines.x, inner.y + READOUT_PAD + READOUT_LINE, &font::shortened(param, heading), Tone::Ink75, READOUT_SCALE);
+        return lines;
+    }
+    let after = if band.is_empty() { lines.x } else { lines.x + font::width(&band, READOUT_SCALE) + (font::ADVANCE + 1) * READOUT_SCALE };
+    list.text(after, inner.y + READOUT_PAD, &font::shortened(param, font::glyphs_in(inner.x + inner.w - READOUT_PAD - after, READOUT_SCALE)), Tone::Ink75, READOUT_SCALE);
     lines
 }
 
@@ -490,6 +506,7 @@ impl Moves {
 
 pub(super) struct Side {
     pub text: String,
+    pub heading: Option<String>,
     pub dim: bool,
     pub level: Option<(i32, i32, i32)>,
     pub menu: bool,
@@ -514,7 +531,7 @@ pub(super) fn draw_pair_cell(list: &mut DrawList, rect: Rect, main: Room, strip:
 fn draw_room(list: &mut DrawList, rect: Rect, room: Room, place: Place, scale: i32) {
     let inner = interior(rect);
     list.frame(rect, FRAME, Tone::Ink100);
-    let stepped = room.side.as_ref().is_some_and(|side| steps_beside(side, place));
+    let stepped = room.side.as_ref().is_some_and(|side| zoned(side, place));
     if let Some(zone) = room.hovered {
         list.fill(if stepped { zone_rect(inner, zone) } else { inner }, Tone::Ink375);
     }
@@ -536,6 +553,10 @@ fn steps_beside(side: &Side, place: Place) -> bool {
     place == Place::Strip && side.steps_at_ends
 }
 
+fn zoned(side: &Side, place: Place) -> bool {
+    side.steps_at_ends && (place == Place::Strip || side.heading.is_some())
+}
+
 fn draw_side(list: &mut DrawList, inner: Rect, side: Side, place: Place, scale: i32) {
     if side.lit {
         list.fill(inner, Tone::Ink100);
@@ -554,6 +575,9 @@ fn draw_side(list: &mut DrawList, inner: Rect, side: Side, place: Place, scale: 
         }
         None => NO_BAND,
     };
+    if let Some(heading) = &side.heading {
+        return draw_headed(list, inner, heading, &side, band, ink, scale);
+    }
     let room = if steps_beside(&side, place) { between_steps(inner) } else { inner };
     let text = fit_scaled(&side.text, room.w, scale);
     let x = inner.x + (inner.w - font::width(&text, scale)) / 2;
@@ -566,6 +590,23 @@ fn draw_side(list: &mut DrawList, inner: Rect, side: Side, place: Place, scale: 
         (Some(moves), Place::Strip) => draw_steps(list, inner, y + (font::GLYPH_H * scale - STEP_H) / 2, moves, ink),
         (Some(moves), Place::Main) => draw_chevrons(list, inner, inner.y + (inner.h - CHEVRON_H * scale) / 2, moves, band, scale),
         (None, _) => {}
+    }
+}
+
+fn draw_headed(list: &mut DrawList, inner: Rect, heading: &str, side: &Side, band: (i32, i32), ink: Tone, scale: i32) {
+    let half = inner.h / 2;
+    let lower = Rect::new(inner.x, inner.y + half, inner.w, inner.h - half);
+    for (rect, text) in [(Rect::new(inner.x, inner.y, inner.w, half), heading), (lower, side.text.as_str())] {
+        let text = fit_scaled(text, rect.w, scale);
+        let x = rect.x + (rect.w - font::width(&text, scale)) / 2;
+        let y = rect.y + (rect.h - font::GLYPH_H * scale) / 2;
+        list.text_band(x, y, &text, band.0, band.1, Tone::Ground, ink, scale);
+    }
+    if side.menu && marker_fits(lower, scale) {
+        draw_arrow(list, inner, side.level, ink, scale);
+    }
+    if let Some(moves) = side.steps {
+        draw_chevrons(list, inner, inner.y + (inner.h - CHEVRON_H * scale) / 2, moves, band, scale);
     }
 }
 

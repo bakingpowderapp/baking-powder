@@ -147,6 +147,11 @@ impl TwinLines {
         self.out.clear();
         self.pre.clear();
     }
+
+    pub(super) fn settle(&mut self, pending: usize) {
+        self.out.settle(pending);
+        self.pre.settle(pending);
+    }
 }
 
 pub(super) struct Signal<'a> {

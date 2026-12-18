@@ -153,6 +153,31 @@ impl Renderer {
         }
     }
 
+    fn settle_lines(&self) {
+        let signal = |lags: &Lags| lags.iter().map(|lag| lag.signal).max().unwrap_or(0);
+        let tracks = self.table.tracks.iter().take(self.count).filter_map(|cell| peek(&cell.strip)?.plan.as_ref().map(|plan| plan.reach()));
+        let returns = self.table.sends.iter().filter_map(|cell| grab(&cell.strip).map(|ret| signal(&ret.plan.rows)));
+        let reach = tracks.chain(returns).fold(signal(&self.master_rows), usize::max);
+        for cell in self.table.tracks.iter().take(self.count) {
+            if let Some(mut strip) = hold(&cell.strip) {
+                strip.out.settle(reach);
+                strip.pre.settle(reach);
+                if let Some(twin) = strip.twin.as_deref_mut() {
+                    twin.settle(reach);
+                }
+                if let Some(plan) = strip.plan.as_deref_mut() {
+                    plan.settle();
+                }
+            }
+        }
+        for cell in &self.table.sends {
+            if let Some(mut ret) = grab(&cell.strip) {
+                let to_master = ret.plan.to_master;
+                ret.line.settle(to_master);
+            }
+        }
+    }
+
     fn apply(&mut self, message: Message, now: i64) {
         match message {
             Message::Begin | Message::Split | Message::Commit => {}
@@ -349,7 +374,11 @@ impl Renderer {
         self.measured = self.measuring.take().map(|song| (self.frame, self.frame + song as i64));
         let cold = !self.playing;
         if cold {
-            self.reset_lines();
+            if self.span.is_some() {
+                self.reset_lines();
+            } else {
+                self.settle_lines();
+            }
             self.mark.forget();
             self.let_go(true);
         }

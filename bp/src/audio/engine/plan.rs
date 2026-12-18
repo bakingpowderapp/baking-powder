@@ -32,6 +32,14 @@ impl Line {
         self.filled = 0;
     }
 
+    pub(crate) fn settle(&mut self, pending: usize) -> bool {
+        let quiet = self.peak(0, pending.min(self.len())) <= QUIET;
+        if quiet {
+            self.clear();
+        }
+        quiet
+    }
+
     fn hush(&mut self) {
         self.l.fill(0.0);
         self.r.fill(0.0);
@@ -171,6 +179,12 @@ impl Delay {
     fn clear(&mut self) {
         self.line.clear();
         self.warm = Warm::SETTLED;
+    }
+
+    fn settle(&mut self) {
+        if self.line.settle(self.offset) {
+            self.warm = Warm::SETTLED;
+        }
     }
 }
 
@@ -333,6 +347,17 @@ impl TrackPlan {
         for line in self.lines() {
             line.clear();
         }
+    }
+
+    pub(crate) fn settle(&mut self) {
+        for line in self.lines() {
+            line.settle();
+        }
+    }
+
+    pub(crate) fn reach(&self) -> usize {
+        let rows = self.rows.iter().map(|row| row.signal);
+        [self.to_master, self.to_returns, self.to_group].into_iter().chain(rows).max().unwrap_or(0)
     }
 
     pub(crate) fn clear_twin(&mut self) {

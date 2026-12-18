@@ -96,6 +96,8 @@ pub trait Faced {
 
     fn stuck_at(&self, face: &Face, x: i32, y: i32) -> bool;
 
+    fn on_panel(&self, face: &Face, x: i32, y: i32) -> bool;
+
     fn automatable_of(&self, band: &str, param: &str) -> Option<(usize, &'static str, &'static str)>;
 
     fn spelling(&self, band: &str, param: &str, travel: f64) -> Option<String>;
@@ -172,6 +174,10 @@ impl Faced for Blank {
     }
 
     fn stuck_at(&self, _: &Face, _: i32, _: i32) -> bool {
+        false
+    }
+
+    fn on_panel(&self, _: &Face, _: i32, _: i32) -> bool {
         false
     }
 
@@ -274,6 +280,10 @@ impl<P: Cells> Faced for P {
 
     fn stuck_at(&self, face: &Face, x: i32, y: i32) -> bool {
         face.stuck_at(x, y, P::READOUT_ROWS, P::CELLS, self)
+    }
+
+    fn on_panel(&self, face: &Face, x: i32, y: i32) -> bool {
+        face.on_panel(x, y, P::READOUT_ROWS, P::CELLS)
     }
 
     fn automatable_of(&self, band: &str, param: &str) -> Option<(usize, &'static str, &'static str)> {
@@ -709,6 +719,10 @@ impl Face {
 
     pub fn panel_open(&self) -> bool {
         self.panel.is_some()
+    }
+
+    pub fn on_panel<P>(&self, x: i32, y: i32, rows: i32, cells: &[Cell<P>]) -> bool {
+        matches!(self.hit(x, y, rows, cells), Hit::Choice(..) | Hit::Panel)
     }
 
     pub fn take_act(&mut self) -> Option<Act> {

@@ -26,7 +26,7 @@ impl Column {
         std::iter::once(Column::Rack).chain((0..CHAINS).map(Column::Band))
     }
 
-    fn hover(self) -> Hover {
+    pub(super) fn hover(self) -> Hover {
         match self {
             Column::Rack => Hover::Rack,
             Column::Band(band) => Hover::Chain(band),
@@ -68,10 +68,6 @@ impl Panel {
 
     pub(super) fn by_travel(&self, command: bool, shift: bool) -> bool {
         self.tv.by_travel(command, shift) || self.racks.iter().any(Rack::by_travel)
-    }
-
-    pub(super) fn panel_open(&self) -> bool {
-        self.racks.iter().any(Rack::panel_open)
     }
 
     pub(super) fn remap(&mut self, map: impl Fn(usize) -> Option<usize>) {
@@ -157,7 +153,7 @@ impl App {
         }
     }
 
-    fn column_point(&self, column: Column, x: i32, y: i32) -> (i32, i32) {
+    pub(super) fn column_point(&self, column: Column, x: i32, y: i32) -> (i32, i32) {
         let rect = self.column_rect(column);
         (x - rect.x, y - rect.y)
     }
@@ -180,7 +176,7 @@ impl App {
         }
     }
 
-    fn column_rack(&self, column: Column) -> &Rack {
+    pub(super) fn column_rack(&self, column: Column) -> &Rack {
         match column {
             Column::Rack => &self.rack,
             Column::Band(band) => &self.parallel.racks[band],
@@ -378,10 +374,14 @@ impl App {
 
     pub(super) fn column_wheel(&mut self, x: i32, y: i32, dy: i32) -> Option<bool> {
         let column = self.column_at(x, y)?;
+        Some(self.rack_wheel(column, dy))
+    }
+
+    pub(super) fn rack_wheel(&mut self, column: Column, dy: i32) -> bool {
         self.sync_bands();
         let offer = self.column_offer(column);
         let (rack, rows) = self.column_parts(column);
-        Some(rack.wheel(dy, rows, offer))
+        rack.wheel(dy, rows, offer)
     }
 
     pub(super) fn panel_column(&self) -> Option<Column> {

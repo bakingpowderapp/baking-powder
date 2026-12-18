@@ -98,13 +98,17 @@ impl App {
         let Some((host, row)) = self.shown() else {
             return false;
         };
+        let bpm = self.project.bpm;
+        if self.face.panel_open() {
+            return self.project.rack_mut(host)[row].faced_mut().down(&mut self.face, x, y, bpm);
+        }
         let inner = face::interior(face::readout_rect(self.readout_rows()));
         let shown_tv = self.tv_shown().filter(|_| inner.contains(x, y));
         let graph = shown_tv.and_then(|shown| match shown {
             Shown::Envelope(which, _) => Some(which),
             Shown::Lfo(_) | Shown::Wave(..) => None,
         });
-        if let Some(shown) = shown_tv.filter(|_| !self.face.panel_open()) {
+        if let Some(shown) = shown_tv {
             let shift = self.shift;
             if let Row::Core(layer) = &mut self.project.rack_mut(host)[row]
                 && self.tv.down_sketch(x, y, inner, &mut layer.patch, shown, shift, clicks)
@@ -112,7 +116,7 @@ impl App {
                 return true;
             }
         }
-        if self.shift && !self.face.panel_open() {
+        if self.shift {
             let index = self.project.rack(host)[row].faced().index_at(x, y, self.face.view());
             return match (index, graph) {
                 (Some(index), _) => self.reset_cell(host, row, index),
@@ -120,13 +124,12 @@ impl App {
                 (None, None) => self.picture_pressed(host, row, x, y, clicks),
             };
         }
-        if !self.face.panel_open()
-            && !self.project.rack(host)[row].faced().stuck_at(&self.face, x, y)
+        if !self.project.rack(host)[row].faced().stuck_at(&self.face, x, y)
             && let Some((band, param)) = self.project.rack(host)[row].faced().armable_at(x, y, self.face.view())
         {
             self.seed(host, Aim::knob(row, band, param));
         }
-        let (bpm, picture, shift) = (self.project.bpm, self.picture_inner(), self.shift);
+        let (picture, shift) = (self.picture_inner(), self.shift);
         let entry = &mut self.project.rack_mut(host)[row];
         if let (Row::Core(layer), Some(which)) = (&*entry, graph) {
             return self.tv.down(x, y, inner, &layer.patch, which);
@@ -223,7 +226,7 @@ impl App {
     }
 
     pub(super) fn tv_hover(&mut self, x: i32, y: i32) -> bool {
-        let point = (self.hover == Hover::Face).then(|| self.face_point(x, y));
+        let point = (self.hover == Hover::Face && !self.face.panel_open()).then(|| self.face_point(x, y));
         let inner = face::interior(face::readout_rect(self.readout_rows()));
         let shown = self.tv_shown().zip(self.shown());
         let graphed = shown.and_then(|(shown, (host, row))| match shown {

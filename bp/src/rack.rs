@@ -465,6 +465,10 @@ impl Rack {
         self.panel.is_some()
     }
 
+    pub fn on_panel(&self, x: i32, y: i32) -> bool {
+        self.panel.is_some() && self.menu_rect().contains(x, y)
+    }
+
     pub fn held(&self) -> Option<(usize, i32)> {
         self.lifting().map(|grip| (grip.row, grip.grab))
     }

@@ -9,6 +9,17 @@ const WHEEL_REST: f32 = 0.5;
 
 const EDGE_PUSH: f64 = 1.5 * settings::ZOOM_DEFAULT as f64;
 
+#[derive(Clone, Copy)]
+pub(super) enum List {
+    Menu(Menu),
+    Save,
+    Stock(StockPanel),
+    Face,
+    Column(Column),
+    Lfo(usize),
+    Wave,
+}
+
 #[derive(Clone, Copy, Default)]
 pub(super) struct Reach {
     at: f64,
@@ -162,6 +173,9 @@ impl App {
     }
 
     fn scrolled(&mut self, x: i32, y: i32, dx: i32, dy: i32, notches: Option<(i32, i32)>) -> bool {
+        if let Some(list) = self.open_list() {
+            return self.list_wheel(list, x, y, dy);
+        }
         if self.screen == Screen::Settings {
             return self.scroll_settings(x, y, dy);
         }
@@ -212,7 +226,7 @@ impl App {
         let turn = turn?;
         match self.hover_at(x, y) {
             Hover::Wave => Some(self.file_wheel(x, y, turn)),
-            Hover::Lfo(lane) if !self.lfo_face.panel_open() => Some(self.lfo_wheel(lane, x, y, turn)),
+            Hover::Lfo(lane) => Some(self.lfo_wheel(lane, x, y, turn)),
             _ => None,
         }
     }
@@ -327,49 +341,107 @@ impl App {
                 return true;
             }
         }
-        let finished = left | self.finish_typing() | (!matches!(target, Hover::Browser | Hover::Audition(_)) && self.browser.unpick());
+        let list = self.open_list();
+        let finished = left | self.finish_typing() | (list.is_none() && !matches!(target, Hover::Browser | Hover::Audition(_)) && self.browser.unpick());
         self.touch_down(target);
-        let changed = match self.modal_press(target, x, y, clicks) {
-            Some(changed) => changed,
+        let changed = match list {
+            Some(list) => self.list_press(list, target, x, y, clicks),
             None => self.press_on(target, x, y, clicks),
         };
         self.rehover(x, y);
         finished | changed
     }
 
-    fn modal_press(&mut self, target: Hover, x: i32, y: i32, clicks: i32) -> Option<bool> {
-        if self.face.panel_open() {
-            let (fx, fy) = self.face_point(x, y);
-            return Some(self.face_down(fx, fy, clicks));
-        }
-        if let Some(column) = self.panel_column() {
-            return Some(self.column_down(column, x, y, clicks));
-        }
-        if self.lfo_face.panel_open() && let Some(row) = self.lfo_strip {
-            return Some(self.lfo_down(row, x, y));
+    pub(super) fn open_list(&self) -> Option<List> {
+        if let Some(menu) = self.menu {
+            return Some(List::Menu(menu));
         }
         if self.save.is_some() {
-            self.save = match target {
-                Hover::SaveOption(index) => Some(SavePanel { pressed: Some(index) }),
-                _ => None,
-            };
-            return Some(true);
+            return Some(List::Save);
         }
         if let Some(panel) = self.stock {
-            self.stock = match target {
-                Hover::StockOption(index) => Some(StockPanel { pressed: Some(index), ..panel }),
-                _ => None,
-            };
-            return Some(true);
+            return Some(List::Stock(panel));
         }
-        let menu = self.menu.take()?;
-        if let Hover::Item(index) = target {
-            match self.delay_bar(menu, index) {
-                Some(track) => self.delay_down(track, y, clicks >= 2),
-                None => self.choose(menu, index),
+        if self.face.panel_open() {
+            return Some(List::Face);
+        }
+        if let Some(column) = self.panel_column() {
+            return Some(List::Column(column));
+        }
+        if self.lfo_face.panel_open() && let Some(lane) = self.lfo_strip {
+            return Some(List::Lfo(lane));
+        }
+        self.wave_face.panel_open().then_some(List::Wave)
+    }
+
+    fn list_hover(&self, list: List, x: i32, y: i32) -> Option<Hover> {
+        match list {
+            List::Menu(menu) => (0..self.menu_labels(menu).len()).find(|&index| self.menu_item(menu, index).contains(x, y)).map(Hover::Item),
+            List::Save => {
+                let labels = self.save_labels();
+                face::option_at(self.save_panel(&labels), x, y).map(Hover::SaveOption)
+            }
+            List::Stock(_) => {
+                let labels = self.stock_labels();
+                face::option_at(self.stock_panel(&labels), x, y).map(Hover::StockOption)
+            }
+            List::Face => {
+                let (fx, fy) = self.face_point(x, y);
+                self.shown().filter(|&(host, row)| self.project.rack(host)[row].faced().on_panel(&self.face, fx, fy)).map(|_| Hover::Face)
+            }
+            List::Column(column) => {
+                let (cx, cy) = self.column_point(column, x, y);
+                self.column_rack(column).on_panel(cx, cy).then_some(column.hover())
+            }
+            List::Lfo(lane) => self.lfo_point(lane, x, y).filter(|&(lx, ly)| self.lfo_face.on_panel(lx, ly, face::NO_READOUT, &LFO_BAND)).map(|_| Hover::Lfo(lane)),
+            List::Wave => {
+                let (wx, wy) = self.wave_point(x, y);
+                self.wave_face.on_panel(wx, wy, face::NO_READOUT, &FILE_BAND).then_some(Hover::Wave)
             }
         }
-        Some(true)
+    }
+
+    fn list_press(&mut self, list: List, target: Hover, x: i32, y: i32, clicks: i32) -> bool {
+        match list {
+            List::Menu(menu) => {
+                self.menu = None;
+                if let Hover::Item(index) = target {
+                    match self.delay_bar(menu, index) {
+                        Some(track) => self.delay_down(track, y, clicks >= 2),
+                        None => self.choose(menu, index),
+                    }
+                }
+                true
+            }
+            List::Save => {
+                self.save = match target {
+                    Hover::SaveOption(index) => Some(SavePanel { pressed: Some(index) }),
+                    _ => None,
+                };
+                true
+            }
+            List::Stock(panel) => {
+                self.stock = match target {
+                    Hover::StockOption(index) => Some(StockPanel { pressed: Some(index), ..panel }),
+                    _ => None,
+                };
+                true
+            }
+            List::Face => {
+                let (fx, fy) = self.face_point(x, y);
+                self.face_down(fx, fy, clicks)
+            }
+            List::Column(column) => self.column_down(column, x, y, clicks),
+            List::Lfo(lane) => self.lfo_down(lane, x, y),
+            List::Wave => self.wave_down(x, y),
+        }
+    }
+
+    fn list_wheel(&mut self, list: List, x: i32, y: i32, dy: i32) -> bool {
+        match list {
+            List::Column(column) if self.list_hover(list, x, y).is_some() => self.rack_wheel(column, dy),
+            _ => false,
+        }
     }
 
     fn press_on(&mut self, target: Hover, x: i32, y: i32, clicks: i32) -> bool {
@@ -519,7 +591,7 @@ impl App {
     }
 
     fn busy(&self) -> bool {
-        self.screen != Screen::Main || self.dragging() || self.ask.is_some() || self.disk.exporting.is_some() || self.menu.is_some() || self.save.is_some() || self.stock.is_some() || self.face.panel_open() || self.rack.panel_open() || self.parallel.panel_open() || self.lfo_face.panel_open()
+        self.screen != Screen::Main || self.dragging() || self.ask.is_some() || self.disk.exporting.is_some() || self.open_list().is_some()
     }
 
     pub(super) fn middle_press(&mut self, x: i32, y: i32) -> bool {
@@ -609,25 +681,8 @@ impl App {
         if self.ask.is_some() {
             return ASK_BUTTONS.iter().enumerate().find(|(index, _)| tile_inner(self.ask_button(*index)).contains(x, y)).map_or(Hover::Nothing, |(_, hover)| *hover);
         }
-        if let Some(menu) = self.menu {
-            return match (0..self.menu_labels(menu).len()).find(|&index| self.menu_item(menu, index).contains(x, y)) {
-                Some(index) => Hover::Item(index),
-                None => Hover::Nothing,
-            };
-        }
-        if self.save.is_some() {
-            let labels = self.save_labels();
-            return match face::option_at(self.save_panel(&labels), x, y) {
-                Some(index) => Hover::SaveOption(index),
-                None => Hover::Nothing,
-            };
-        }
-        if self.stock.is_some() {
-            let labels = self.stock_labels();
-            return match face::option_at(self.stock_panel(&labels), x, y) {
-                Some(index) => Hover::StockOption(index),
-                None => Hover::Nothing,
-            };
+        if let Some(list) = self.open_list() {
+            return self.list_hover(list, x, y).unwrap_or(Hover::Nothing);
         }
         if file_inner().contains(x, y) {
             return Hover::Button(Button::Menu(Menu::File));

@@ -257,7 +257,7 @@ impl App {
     }
 
     pub(super) fn readout_free(&self) -> bool {
-        !(self.face.typing() || self.face.panel_open() || self.rack.panel_open() || self.parallel.panel_open() || self.lfo_face.panel_open())
+        !(self.face.typing() || self.open_list().is_some())
     }
 
     pub(super) fn audition_hover_at(&self, x: i32, y: i32) -> Option<Hover> {

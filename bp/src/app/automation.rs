@@ -419,7 +419,7 @@ impl App {
     }
 
     pub(super) fn lfo_hover(&mut self, x: i32, y: i32) -> bool {
-        if self.lfo_face.dragging() || self.lfo_face.panel_open() {
+        if self.lfo_face.dragging() {
             let Some(row) = self.lfo_strip else {
                 return false;
             };
@@ -709,7 +709,7 @@ impl App {
         let direct = self.automations().get(curve).is_some_and(|(_, armed)| armed.lfo.is_none());
         let (ox, oy) = lfo_origin(tile);
         let cells = Rect::new(ox, oy, LFO_CELLS_W, LFO_CELLS_H);
-        if direct && (cells.intersect(viewport).contains(x, y) || (self.lfo_strip == Some(curve) && self.lfo_face.panel_open())) {
+        if direct && cells.intersect(viewport).contains(x, y) {
             return Some(Hover::Lfo(curve));
         }
         self.lane(tile).rect.intersect(viewport).contains(x, y).then_some(Hover::Curve(curve))

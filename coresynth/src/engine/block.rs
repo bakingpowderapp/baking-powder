@@ -2,7 +2,7 @@ use super::*;
 use sdk::dsp::unison::MAX_UNISON;
 use std::f64::consts::PI;
 
-fn slew_alpha(ms: f64, sample_rate: f64) -> Option<f64> {
+pub(super) fn slew_alpha(ms: f64, sample_rate: f64) -> Option<f64> {
     (ms > 0.0).then(|| 1.0 - (-1.0 / (ms / 1000.0 * sample_rate)).exp())
 }
 
@@ -54,6 +54,7 @@ impl Core {
         let filter_on = filter.on && source_audible;
         let filter_fm_on = filter_on && (filter.fm != 0.0 || self.amounts.fm_sounding());
         self.amounts.run(&filter, &modulation, filter_on, n);
+        let cutoff_slew = self.amounts.slew.run(slew_alpha(filter.mod_slew_ms, self.sample_rate), filter_on, n);
         let mo = if p.modulator == Modulator::Osc3 { 2 } else { 1 };
         let demand: [bool; OSCS] = std::array::from_fn(|k| k != mo && (fm_on[k] || oscs[k].sync));
         let modulator = (demand.contains(&true) || filter_fm_on).then_some(mo);
@@ -151,7 +152,7 @@ impl Core {
             filter_slope: filter.slope,
             filter_shape: filter.shape,
             filter_comb_read: filter.comb_read,
-            cutoff_slew: slew_alpha(filter.mod_slew_ms, sample_rate),
+            cutoff_slew,
             drift,
             scatter: ScatterPlan::of(&p.analog),
             heat: self.curves.heat.plan(&p.analog, &sources, n),

@@ -1,5 +1,6 @@
 use super::{CAPACITY, MOD_CUTOFF_OCTAVES};
 use crate::params::{Filter, Modulation};
+use sdk::dsp::Fade;
 use sdk::dsp::envelope::{GLIDE_SECONDS, Ramp, frames};
 
 const ENV_OCTAVES: f64 = 5.0;
@@ -29,12 +30,44 @@ impl Eased {
 }
 
 #[derive(Debug)]
+pub(super) struct Slew {
+    fade: Fade,
+    alpha: f64,
+    pub(super) share: Vec<f64>,
+}
+
+impl Slew {
+    fn new(alpha: Option<f64>, sample_rate: f64) -> Slew {
+        let mut fade = Fade::new(f64::from(GLIDE_SECONDS), sample_rate);
+        fade.settle(alpha.is_some());
+        Slew { fade, alpha: alpha.unwrap_or(1.0), share: vec![fade.share(); CAPACITY] }
+    }
+
+    pub(super) fn run(&mut self, alpha: Option<f64>, heard: bool, n: usize) -> Option<f64> {
+        let on = alpha.is_some();
+        if let Some(alpha) = alpha {
+            self.alpha = alpha;
+        }
+        if !heard {
+            self.fade.settle(on);
+            return alpha;
+        }
+        let live = on || self.fade.sounding();
+        for share in &mut self.share[..n] {
+            *share = self.fade.tick(on);
+        }
+        live.then_some(self.alpha)
+    }
+}
+
+#[derive(Debug)]
 pub(super) struct Amounts {
     pub(super) env: Eased,
     pub(super) key: Eased,
     pub(super) fm: Eased,
     pub(super) resonance: Eased,
     pub(super) mod_cutoff: Eased,
+    pub(super) slew: Slew,
     frames: u32,
 }
 
@@ -43,9 +76,9 @@ fn aims(filter: &Filter, modulation: &Modulation) -> [f64; 5] {
 }
 
 impl Amounts {
-    pub(super) fn new(filter: &Filter, modulation: &Modulation, sample_rate: f64) -> Amounts {
+    pub(super) fn new(filter: &Filter, modulation: &Modulation, slew: Option<f64>, sample_rate: f64) -> Amounts {
         let [env, key, fm, resonance, mod_cutoff] = aims(filter, modulation).map(Eased::new);
-        Amounts { env, key, fm, resonance, mod_cutoff, frames: frames(GLIDE_SECONDS, sample_rate as f32) }
+        Amounts { env, key, fm, resonance, mod_cutoff, slew: Slew::new(slew, sample_rate), frames: frames(GLIDE_SECONDS, sample_rate as f32) }
     }
 
     fn all(&mut self) -> [&mut Eased; 5] {

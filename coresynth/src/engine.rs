@@ -450,7 +450,7 @@ impl Core {
             struck: None,
             bends: [None; OSCS],
             curves: Curves { vel_amp: vec![0.0; CAPACITY], vel_filter: vec![0.0; CAPACITY], cutoff: vec![0.0; CAPACITY], resonance: vec![0.0; CAPACITY], k: vec![0.0; CAPACITY], drive: vec![0.0; CAPACITY], back: vec![0.0; CAPACITY], bends: std::array::from_fn(|_| vec![1.0; CAPACITY]), runs: std::array::from_fn(|_| vec![0.0; CAPACITY]), heat: heat::Dials::new(sample_rate, &params.analog) },
-            amounts: Amounts::new(&filter, &params.modulation, sample_rate),
+            amounts: Amounts::new(&filter, &params.modulation, block::slew_alpha(filter.mod_slew_ms, sample_rate), sample_rate),
             drift_depth: Depth::new(&params.analog, sample_rate),
             mix_l: vec![0.0; CAPACITY],
             mix_r: vec![0.0; CAPACITY],
@@ -835,12 +835,24 @@ impl Core {
                 let felt = fe * (1.0 + curves.vel_filter[i] * (v.vel_target - 1.0));
                 let moved = m.cutoff + amounts.mod_cutoff.at[i] * v.mod_eased;
                 let (env_octaves, key_track, fm_octaves) = (amounts.env.at[i], amounts.key.at[i], amounts.fm.at[i]);
+                let swept = felt * env_octaves + moved;
+                let direct = || felt * env_octaves + key * key_track + fm_octaves * mod_mean + moved + cutoff_offset;
                 let octaves = match c.cutoff_slew {
                     Some(alpha) => {
-                        v.cutoff_slew += alpha * (felt * env_octaves + moved - v.cutoff_slew);
-                        v.cutoff_slew + key * key_track + fm_octaves * mod_mean + cutoff_offset
+                        v.cutoff_slew += alpha * (swept - v.cutoff_slew);
+                        let slewed = v.cutoff_slew + key * key_track + fm_octaves * mod_mean + cutoff_offset;
+                        let share = amounts.slew.share[i];
+                        if share < 1.0 {
+                            let direct = direct();
+                            direct + share * (slewed - direct)
+                        } else {
+                            slewed
+                        }
                     }
-                    None => felt * env_octaves + key * key_track + fm_octaves * mod_mean + moved + cutoff_offset,
+                    None => {
+                        v.cutoff_slew = swept;
+                        direct()
+                    }
                 };
                 let octaves = if c.drift.glides { octaves + v.drift.cutoff_rise(i) } else { octaves };
                 let resonance_velocity = amounts.resonance.at[i];

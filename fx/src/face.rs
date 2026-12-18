@@ -69,6 +69,7 @@ pub(crate) mod phaser;
 pub(crate) mod phaser_n;
 pub(crate) mod repeat;
 pub(crate) mod reverb;
+pub(crate) mod reverb_n;
 pub(crate) mod sidechain;
 pub(crate) mod space;
 pub(crate) mod suppressor;
@@ -100,6 +101,7 @@ macro_rules! each {
             Params::PhaserN($p) => { let $cells: &[Cell<params::PhaserN>] = &phaser_n::CELLS; $body }
             Params::Repeat($p) => { let $cells: &[Cell<Repeat>] = &repeat::CELLS; $body }
             Params::Reverb($p) => { let $cells: &[Cell<Reverb>] = &reverb::CELLS; $body }
+            Params::ReverbN($p) => { let $cells: &[Cell<params::ReverbN>] = &reverb_n::CELLS; $body }
             Params::Sidechain($p) => { let $cells: &[Cell<Sidechain>] = &sidechain::CELLS; $body }
             Params::Space($p) => { let $cells: &[Cell<Space>] = &space::CELLS; $body }
             Params::Suppressor($p) => { let $cells: &[Cell<Suppressor>] = &suppressor::CELLS; $body }

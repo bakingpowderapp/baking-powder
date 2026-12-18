@@ -44,6 +44,7 @@ pub mod phaser;
 pub mod phaser_n;
 pub mod repeat;
 pub mod reverb;
+pub mod reverb_n;
 pub mod sidechain;
 pub mod space;
 pub mod suppressor;
@@ -67,6 +68,7 @@ pub use phaser::{Phaser, PhaserShape, PhaserStage, Routing, STAGES, STAGE_LABELS
 pub use phaser_n::{PhaserN, PhaserNStage};
 pub use repeat::{Repeat, RepeatStyle};
 pub use reverb::{Reverb, Tank};
+pub use reverb_n::{ReverbN, ReverbNTank};
 pub use sidechain::Sidechain;
 pub use space::Space;
 pub use suppressor::{Suppressor, SuppressorBand};
@@ -149,7 +151,7 @@ impl Params {
             Params::Compressor(_) | Params::Delay(_) | Params::Freak(_) | Params::Transient(_) => input(true),
             Params::Reverb(p) => input(!steady || p.shimmer > 0.0),
             Params::Chorus(p) => input(!steady || p.reacts()),
-            Params::ChorusN(_) | Params::Filter(_) | Params::FlangerN(_) | Params::PhaserN(_) => Reacts::NEVER,
+            Params::ChorusN(_) | Params::Filter(_) | Params::FlangerN(_) | Params::PhaserN(_) | Params::ReverbN(_) => Reacts::NEVER,
             Params::Flanger(p) => input(!steady || p.reacts()),
             Params::Phaser(p) => input(!steady || p.reacts()),
             Params::Utility(p) => input(p.limit),
@@ -232,7 +234,7 @@ impl Kind {
             Kind::Chorus | Kind::Flanger | Kind::Phaser | Kind::PhaserN => split,
             Kind::Parallel => split + Parallel::longest(sample_rate),
             Kind::FlangerN => FlangerN::held_back(sample_rate),
-            Kind::ChorusN | Kind::Delay | Kind::Eq | Kind::Filter | Kind::VolumeLfo | Kind::Repeat | Kind::Reverb | Kind::Transient => 0,
+            Kind::ChorusN | Kind::Delay | Kind::Eq | Kind::Filter | Kind::VolumeLfo | Kind::Repeat | Kind::Reverb | Kind::ReverbN | Kind::Transient => 0,
         }
     }
 }

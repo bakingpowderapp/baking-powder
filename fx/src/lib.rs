@@ -21,6 +21,7 @@ mod phaser_n;
 mod picture;
 mod repeat;
 mod reverb;
+mod reverb_n;
 mod sidechain;
 mod silence;
 mod space;
@@ -383,6 +384,7 @@ effects! {
     PhaserN: phaser_n, "Phaser N", "phaser-n";
     Repeat: repeat, "Repeat", "repeat";
     Reverb: reverb, "Reverb", "reverb";
+    ReverbN: reverb_n, "Reverb N", "reverb-n";
     Sidechain: sidechain, "Sidechain", "sidechain";
     Space: space, "Space", "space";
     Suppressor: suppressor, "Suppressor", "suppressor";

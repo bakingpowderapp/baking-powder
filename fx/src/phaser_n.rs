@@ -1,6 +1,5 @@
 use crate::Clock;
 use crate::bands::{Engine, GLIDE_SECONDS, Multiband};
-use crate::bound::Guard;
 use crate::lfo_shape::{begun, turns};
 use crate::params::PhaserNStage;
 use sdk::dsp::{self, Mix, OnePoleHp};
@@ -12,8 +11,6 @@ const LOWEST_HEARD_HZ: f64 = 20.0;
 const HIGHEST_HEARD_HZ: f64 = 20_000.0;
 const NYQUIST_SHARE: f64 = 0.45;
 const TICKLE: f64 = 1e-25;
-const CAP_KNEE_DB: f64 = 18.0;
-const CAP_TOP_DB: f64 = 24.0;
 
 #[derive(Clone, Copy)]
 struct Knobs {
@@ -31,7 +28,7 @@ impl Knobs {
             depth: p.depth_octaves,
             center_octave: p.center_hz.log2(),
             lead_turns: p.spread / 2.0,
-            feedback: f64::from(dsp::shaped_feedback(p.feedback)),
+            feedback: loop_gain(p.feedback),
         }
     }
 
@@ -63,10 +60,8 @@ impl Limits {
     }
 }
 
-fn capped(x: f64, knee: f64, room: f64) -> f32 {
-    let over = x.abs() - knee;
-    let held = if over > 0.0 { (knee + room * (over / room).tanh()).copysign(x) } else { x };
-    dsp::finite(held as f32)
+fn loop_gain(feedback: f64) -> f64 {
+    f64::from(dsp::shaped_feedback(feedback)).abs().max(feedback.abs()).copysign(feedback)
 }
 
 #[derive(Clone, Copy)]
@@ -108,11 +103,7 @@ impl Line {
         for stage in &mut self.stages[..count] {
             swept = stage.tick(swept, at);
         }
-        if !swept.is_finite() {
-            *self = Line::default();
-            return input / 2.0;
-        }
-        self.returned = self.dc.tick(swept.tanh(), dc_pole);
+        self.returned = self.dc.tick(swept, dc_pole);
         (input + swept) / 2.0
     }
 }
@@ -167,6 +158,7 @@ pub struct PhaserNEngine {
     tickle: f64,
     restarting: bool,
     joining: bool,
+    broken: bool,
 }
 
 impl PhaserNEngine {
@@ -215,8 +207,9 @@ impl PhaserNEngine {
                 self.fade_left -= 1;
             }
             let mix = f64::from(self.mix.tick(wet));
-            *l = dsp::finite(((1.0 - mix) * dry[0] + mix * phased[0]) as f32);
-            *r = dsp::finite(((1.0 - mix) * dry[1] + mix * phased[1]) as f32);
+            *l = ((1.0 - mix) * dry[0] + mix * phased[0]) as f32;
+            *r = ((1.0 - mix) * dry[1] + mix * phased[1]) as f32;
+            self.broken |= !l.is_finite() || !r.is_finite();
         }
         self.knobs = Some(knobs);
     }
@@ -240,6 +233,7 @@ impl Engine for PhaserNEngine {
             tickle: TICKLE,
             restarting: true,
             joining: false,
+            broken: false,
         }
     }
 
@@ -248,6 +242,9 @@ impl Engine for PhaserNEngine {
     }
 
     fn restart(&mut self) {
+        if self.broken {
+            self.clear();
+        }
         self.restarting = true;
         self.joining = true;
     }
@@ -256,11 +253,5 @@ impl Engine for PhaserNEngine {
         dsp::sanitize(l, r);
         let n = l.len().min(r.len());
         self.run(&mut l[..n], &mut r[..n], stage, wet.clamp(0.0, 1.0), clock);
-    }
-
-    fn bounded(out: [f32; 2], _: [f32; 2], _: &mut Guard) -> [f32; 2] {
-        let knee = dsp::db_to_gain(CAP_KNEE_DB);
-        let room = dsp::db_to_gain(CAP_TOP_DB) - knee;
-        out.map(|x| capped(f64::from(x), knee, room))
     }
 }

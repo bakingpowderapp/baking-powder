@@ -22,10 +22,6 @@ impl FlangerN {
     pub const MIN_HIGH_CUT_HZ: f64 = 1000.0;
     pub const MAX_HIGH_CUT_HZ: f64 = 20_000.0;
 
-    pub fn reacts(&self) -> bool {
-        self.feedback != 0.0
-    }
-
     pub fn cuts_lows(&self) -> bool {
         self.low_cut_hz > FlangerN::MIN_LOW_CUT_HZ
     }

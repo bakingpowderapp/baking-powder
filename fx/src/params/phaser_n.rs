@@ -44,7 +44,7 @@ fn describe(key: &str) -> Option<&'static str> {
     })
 }
 
-stage!(PhaserNStage, "", |stage| stage.feedback != 0.0, describe);
+stage!(PhaserNStage, "", |_| false, describe);
 
 pub type PhaserN = Bands<PhaserNStage>;
 

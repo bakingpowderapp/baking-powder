@@ -1,4 +1,3 @@
-use crate::bound::Guard;
 use crate::lfo_shape::{Join, begun, turns};
 use crate::params;
 use crate::silence::Silence;
@@ -36,7 +35,7 @@ impl Knobs {
             depth: p.depth,
             center: p.center_ms * 0.001 * sample_rate,
             spread: p.spread,
-            feedback: dsp::shaped_feedback(p.feedback),
+            feedback: loop_gain(p.feedback),
             low_cut: Corner::new(p.low_cut_hz, p.low_cut_slope),
             low_cut_on: f32::from(u8::from(p.cuts_lows())),
             high_cut: Corner::new(p.high_cut_hz, p.high_cut_slope),
@@ -78,6 +77,10 @@ struct Cuts {
     high: Warped,
 }
 
+fn loop_gain(feedback: f64) -> f32 {
+    dsp::shaped_feedback(feedback).abs().max(feedback.abs() as f32).copysign(feedback as f32)
+}
+
 fn smoothed(phase: f64) -> f64 {
     let p = phase + RISING_FROM_CENTRE;
     let p = p - p.floor();
@@ -110,11 +113,12 @@ struct Channel {
     high_cut: Cut,
     split: Split,
     loop_split: Split,
+    broken: bool,
 }
 
 impl Channel {
     fn new(samples: usize) -> Channel {
-        Channel { ring: Ring::new(samples), reading: None, allpass: 0.0, dc: DcBlock::default(), high_cut: Cut::HIGH, split: Split::default(), loop_split: Split::default() }
+        Channel { ring: Ring::new(samples), reading: None, allpass: 0.0, dc: DcBlock::default(), high_cut: Cut::HIGH, split: Split::default(), loop_split: Split::default(), broken: false }
     }
 
     fn flush(&mut self) {
@@ -125,6 +129,7 @@ impl Channel {
         self.high_cut = Cut::HIGH;
         self.split = Split::default();
         self.loop_split = Split::default();
+        self.broken = false;
     }
 
     fn read(&mut self, to: f64) -> f64 {
@@ -136,11 +141,14 @@ impl Channel {
     fn tick(&mut self, x: f32, delay: f64, knobs: &Knobs, cuts: &Cuts, dc_pole: f32, tickle: f32) -> [f32; 2] {
         let at = self.read(delay);
         let delayed = allpass_read(&self.ring, at, &mut self.allpass);
-        let back = (knobs.feedback * self.dc.tick(delayed, dc_pole)).tanh();
+        let fed = x + knobs.feedback * self.dc.tick(delayed, dc_pole);
         let tickle = f64::from(tickle);
-        let darkened = self.high_cut.tick(f64::from(x + back) + tickle, &cuts.high) + tickle;
+        let darkened = self.high_cut.tick(f64::from(fed) + tickle, &cuts.high) + tickle;
         let looped = self.loop_split.tick(darkened, &cuts.low).highs;
-        self.ring.push(dsp::finite((darkened + cuts.split * (looped - darkened)) as f32));
+        let cut = (darkened + cuts.split * (looped - darkened)) as f32;
+        let stored = if fed.is_finite() { cut } else { fed };
+        self.broken |= !stored.is_finite();
+        self.ring.push(stored);
         let bands = self.split.tick(f64::from(x) + tickle, &cuts.low);
         let lows = (cuts.split * bands.lows) as f32;
         let highs = (f64::from(x) + cuts.split * (bands.highs - f64::from(x))) as f32;
@@ -161,17 +169,8 @@ pub struct FlangerN {
     join: Join,
     joining: bool,
     mix: Mix,
-    guard: Guard,
     silence: Silence,
     tickle: f32,
-}
-
-impl FlangerN {
-    fn flush(&mut self) {
-        self.left.flush();
-        self.right.flush();
-        self.guard.clear();
-    }
 }
 
 impl Unit for FlangerN {
@@ -192,7 +191,6 @@ impl Unit for FlangerN {
             join: Join::default(),
             joining: false,
             mix: Mix::new(sample_rate),
-            guard: Guard::new(sample_rate),
             silence: Silence::default(),
             tickle: TICKLE,
         }
@@ -200,8 +198,9 @@ impl Unit for FlangerN {
 
     fn restart(&mut self) {
         self.joining = true;
-        if self.silence.lasting(self.sample_rate) {
-            self.flush();
+        if self.left.broken || self.right.broken || self.silence.lasting(self.sample_rate) {
+            self.left.flush();
+            self.right.flush();
             (self.knobs, self.phase, self.join, self.joining) = (None, None, Join::default(), false);
             self.mix = Mix::new(self.sample_rate);
             self.tickle = TICKLE;
@@ -230,7 +229,6 @@ impl Unit for FlangerN {
         let wet = wet.clamp(0.0, 1.0);
         let (glide, longest, dc_pole) = (self.glide, self.longest, self.dc_pole);
         let mut tickle = self.tickle;
-        let mut blown = false;
         for (xl, xr) in l.iter_mut().zip(r.iter_mut()) {
             tickle = -tickle;
             knobs.toward(&target, glide);
@@ -241,12 +239,7 @@ impl Unit for FlangerN {
             let [flanged_l, dry_l] = self.left.tick(*xl, knobs.delay(lfo_l, longest), &knobs, &cuts, dc_pole, tickle);
             let [flanged_r, dry_r] = self.right.tick(*xr, knobs.delay(lfo_r, longest), &knobs, &cuts, dc_pole, tickle);
             let mix = self.mix.tick(wet);
-            let mixed = [dry_l + mix * (flanged_l - dry_l), dry_r + mix * (flanged_r - dry_r)];
-            blown |= !mixed[0].is_finite() || !mixed[1].is_finite();
-            [*xl, *xr] = self.guard.held(mixed.map(dsp::finite), [dry_l, dry_r]);
-        }
-        if blown {
-            self.flush();
+            [*xl, *xr] = [dry_l + mix * (flanged_l - dry_l), dry_r + mix * (flanged_r - dry_r)];
         }
         self.knobs = Some(knobs);
         self.phase = Some(phase);

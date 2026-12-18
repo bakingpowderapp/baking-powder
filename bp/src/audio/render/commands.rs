@@ -712,10 +712,10 @@ impl Renderer {
         shift(from, to, |at| swap_slots(&rows[at], &rows[at + 1]));
         self.reshape(host, |plan| plan.moved(from, to));
         self.shift_leavers(host, |leavers| leavers_moved(leavers, from, to));
-        if let Some(fresh) = fresh {
-            match self.part(rows, to, fresh, leaves && !banded(rows, to)) {
-                Ok((insert, holding)) => self.depart(host, rank, Leaver { before: from + usize::from(to < from), lag, insert, landing: holding.then_some(to) }),
-                Err(fresh) => self.retire(Displaced::Insert(fresh)),
+        if let Some(mut fresh) = fresh {
+            match self.part(rows, to, &mut fresh, leaves && !banded(rows, to)) {
+                Some(holding) => self.depart(host, rank, Leaver { before: from + usize::from(to < from), lag, insert: fresh, landing: holding.then_some(to) }),
+                None => self.retire(Displaced::Insert(fresh)),
             }
         }
         self.revive(host, to);
@@ -738,21 +738,18 @@ impl Renderer {
         RowLag { latency: 0, ..lag.unwrap_or_default() }
     }
 
-    fn part(&self, rows: &Rows, at: usize, mut fresh: Insert, leaves: bool) -> Result<(Insert, bool), Insert> {
+    fn part(&self, rows: &Rows, at: usize, fresh: &mut Insert, leaves: bool) -> Option<bool> {
         if !leaves {
-            return Err(fresh);
+            return None;
         }
-        let Some(mut row) = rows.get(at).and_then(grab) else {
-            return Err(fresh);
-        };
-        let Some(moved) = row.as_mut().filter(|moved| moved.same_kind(&fresh)) else {
-            return Err(fresh);
-        };
+        let mut row = rows.get(at).and_then(grab)?;
+        let moved = row.as_mut().filter(|moved| moved.same_kind(fresh))?;
         let holding = moved.holding();
         fresh.enter();
         fresh.wake(self.sample_rate);
         fresh.hold(holding);
-        Ok((std::mem::replace(moved, fresh), holding))
+        std::mem::swap(moved, fresh);
+        Some(holding)
     }
 
     fn shift_leavers(&self, host: Host, change: impl FnOnce(&mut Leavers)) {

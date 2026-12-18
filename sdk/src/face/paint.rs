@@ -244,9 +244,13 @@ fn draw_step(list: &mut DrawList, x: i32, y: i32, direction: i32, ink: Tone) {
     }
 }
 
-fn draw_steps(list: &mut DrawList, inner: Rect, y: i32, ink: Tone) {
-    draw_step(list, inner.x + STEP_INSET, y, -1, ink);
-    draw_step(list, inner.x + inner.w - STEP_INSET - STEP_W, y, 1, ink);
+fn draw_steps(list: &mut DrawList, inner: Rect, y: i32, moves: Moves, ink: Tone) {
+    if moves.back {
+        draw_step(list, inner.x + STEP_INSET, y, -1, ink);
+    }
+    if moves.forth {
+        draw_step(list, inner.x + inner.w - STEP_INSET - STEP_W, y, 1, ink);
+    }
 }
 
 fn between_steps(inner: Rect) -> Rect {
@@ -360,14 +364,40 @@ fn zone_rect(inner: Rect, zone: i32) -> Rect {
     Rect::new(x, inner.y, w, inner.h)
 }
 
-pub(super) fn draw_pick_cell(list: &mut DrawList, rect: Rect, heading: Option<&str>, label: &str, zone: i32, scale: i32) {
+fn draw_chevrons(list: &mut DrawList, inner: Rect, y: i32, moves: Moves, band: (i32, i32), scale: i32) {
+    let inset = CHEVRON_INSET * scale;
+    if moves.back {
+        draw_chevron(list, inner.x + inset, y, -1, band, Tone::Ink100, scale);
+    }
+    if moves.forth {
+        draw_chevron(list, inner.x + inner.w - inset - CHEVRON_W * scale, y, 1, band, Tone::Ink100, scale);
+    }
+}
+
+pub(super) fn draw_pick_cell(list: &mut DrawList, rect: Rect, heading: Option<&str>, label: &str, zone: Option<i32>, moves: Moves, scale: i32) {
     let inner = interior(rect);
     list.frame(rect, FRAME, Tone::Ink100);
-    list.fill(zone_rect(inner, zone), Tone::Ink25);
+    if let Some(zone) = zone {
+        list.fill(zone_rect(inner, zone), Tone::Ink25);
+    }
     draw_words(list, inner, heading, label, Tone::Ink100, scale);
-    let inset = CHEVRON_INSET * scale;
-    draw_chevron(list, inner.x + inset, inner.y + inset, -1, NO_BAND, Tone::Ink100, scale);
-    draw_chevron(list, inner.x + inner.w - inset - CHEVRON_W * scale, inner.y + inset, 1, NO_BAND, Tone::Ink100, scale);
+    draw_chevrons(list, inner, inner.y + CHEVRON_INSET * scale, moves, NO_BAND, scale);
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) struct Moves {
+    pub back: bool,
+    pub forth: bool,
+}
+
+impl Moves {
+    pub(super) fn acts(self, zone: i32) -> bool {
+        match zone.signum() {
+            -1 => self.back,
+            1 => self.forth,
+            _ => true,
+        }
+    }
 }
 
 pub(super) struct Side {
@@ -375,7 +405,7 @@ pub(super) struct Side {
     pub dim: bool,
     pub level: Option<(i32, i32, i32)>,
     pub menu: bool,
-    pub steps: bool,
+    pub steps: Option<Moves>,
     pub lit: bool,
 }
 
@@ -414,7 +444,7 @@ fn marker_fits(inner: Rect, scale: i32) -> bool {
 }
 
 fn steps_beside(side: &Side, place: Place) -> bool {
-    place == Place::Strip && side.steps
+    place == Place::Strip && side.steps.is_some()
 }
 
 fn draw_side(list: &mut DrawList, inner: Rect, side: Side, place: Place, scale: i32) {
@@ -435,23 +465,18 @@ fn draw_side(list: &mut DrawList, inner: Rect, side: Side, place: Place, scale: 
         }
         None => NO_BAND,
     };
-    let stepped = steps_beside(&side, place);
-    let room = if stepped { between_steps(inner) } else { inner };
+    let room = if steps_beside(&side, place) { between_steps(inner) } else { inner };
     let text = fit_scaled(&side.text, room.w, scale);
     let x = inner.x + (inner.w - font::width(&text, scale)) / 2;
     let y = inner.y + (inner.h - font::GLYPH_H * scale) / 2;
     list.text_band(x, y, &text, band.0, band.1, Tone::Ground, ink, scale);
-    if stepped {
-        draw_steps(list, inner, y + (font::GLYPH_H * scale - STEP_H) / 2, ink);
-    }
     if place == Place::Main && side.menu && marker_fits(inner, scale) {
         draw_arrow(list, inner, side.level, ink, scale);
     }
-    if place == Place::Main && side.steps {
-        let inset = CHEVRON_INSET * scale;
-        let y = inner.y + (inner.h - CHEVRON_H * scale) / 2;
-        draw_chevron(list, inner.x + inset, y, -1, band, Tone::Ink100, scale);
-        draw_chevron(list, inner.x + inner.w - inset - CHEVRON_W * scale, y, 1, band, Tone::Ink100, scale);
+    match (side.steps, place) {
+        (Some(moves), Place::Strip) => draw_steps(list, inner, y + (font::GLYPH_H * scale - STEP_H) / 2, moves, ink),
+        (Some(moves), Place::Main) => draw_chevrons(list, inner, inner.y + (inner.h - CHEVRON_H * scale) / 2, moves, band, scale),
+        (None, _) => {}
     }
 }
 

@@ -521,8 +521,15 @@ impl Palette {
         })
     }
 
+    fn offers(&self, project: &Project, hit: Hit) -> bool {
+        match hit {
+            Hit::Octave(c, aux) => self.shift(project, c) * aux < PaletteColumn::OCTAVE_REACH,
+            _ => true,
+        }
+    }
+
     pub fn down(&mut self, x: i32, y: i32, project: &mut Project) -> bool {
-        let Some(hit) = self.hit(x, y) else {
+        let Some(hit) = self.hit(x, y).filter(|&hit| self.offers(project, hit)) else {
             return std::mem::replace(&mut self.reset_armed, false);
         };
         if hit != Hit::Reset {
@@ -587,8 +594,7 @@ impl Palette {
                 let split = self.column(project, c).split(self.count(project, c));
                 let column = self.column_mut(project, c);
                 let value = if split { &mut column.lift } else { &mut column.octave };
-                let steps = *value * aux;
-                *value = if steps == PaletteColumn::OCTAVE_REACH { 0 } else { aux * (steps.max(0) + 1) };
+                *value = (*value + aux).clamp(-PaletteColumn::OCTAVE_REACH, PaletteColumn::OCTAVE_REACH);
             }
             Hit::Reset => {
                 if self.reset_armed {

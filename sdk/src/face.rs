@@ -94,6 +94,8 @@ pub trait Faced {
 
     fn armable_at(&self, x: i32, y: i32, view: View) -> Option<(&'static str, &'static str)>;
 
+    fn stuck_at(&self, face: &Face, x: i32, y: i32) -> bool;
+
     fn automatable_of(&self, band: &str, param: &str) -> Option<(usize, &'static str, &'static str)>;
 
     fn spelling(&self, band: &str, param: &str, travel: f64) -> Option<String>;
@@ -167,6 +169,10 @@ impl Faced for Blank {
 
     fn armable_at(&self, _: i32, _: i32, _: View) -> Option<(&'static str, &'static str)> {
         None
+    }
+
+    fn stuck_at(&self, _: &Face, _: i32, _: i32) -> bool {
+        false
     }
 
     fn automatable_of(&self, _: &str, _: &str) -> Option<(usize, &'static str, &'static str)> {
@@ -264,6 +270,10 @@ impl<P: Cells> Faced for P {
 
     fn armable_at(&self, x: i32, y: i32, view: View) -> Option<(&'static str, &'static str)> {
         armable_at(P::CELLS, self, P::READOUT_ROWS, x, y, view)
+    }
+
+    fn stuck_at(&self, face: &Face, x: i32, y: i32) -> bool {
+        face.stuck_at(x, y, P::READOUT_ROWS, P::CELLS, self)
     }
 
     fn automatable_of(&self, band: &str, param: &str) -> Option<(usize, &'static str, &'static str)> {
@@ -445,13 +455,46 @@ impl Face {
         }
     }
 
-    fn step<P>(&self, cell: &Cell<P>, patch: &mut P, steps: i32) {
-        let offered = self.offered(cell);
-        let count = offered.len().max(1) as i32;
+    fn stepped<P>(&self, cell: &Cell<P>, patch: &P, direction: i32) -> Option<usize> {
         let value = option_of_value(cell, (cell.param.get)(patch));
-        let current = offered.iter().position(|(option, _)| *option >= value).map_or(count - 1, |at| at as i32);
-        let next = offered.get((current + steps).rem_euclid(count) as usize).map_or(0, |(option, _)| *option);
-        (cell.param.set)(patch, value_of_option(cell, next));
+        let mut offered = self.offered(cell).into_iter().map(|(option, _)| option);
+        match direction.signum() {
+            1 => offered.find(|&option| option > value),
+            -1 => offered.filter(|&option| option < value).last(),
+            _ => None,
+        }
+    }
+
+    fn moves<P>(&self, cell: &Cell<P>, patch: &P, direction: i32, bpm: f64) -> bool {
+        if (cell.refuses)(patch) {
+            return false;
+        }
+        match cell.kind {
+            Pick => self.stepped(cell, patch, direction).is_some(),
+            Toggle | Switch => {
+                let was = (cell.param.get)(patch);
+                stepped_word(cell, was, direction) != was
+            }
+            Rise | Centre | Pan => {
+                let travel = cell.scale_of(patch).travel(clamped(cell, patch, speed(cell, patch, bpm)));
+                if direction > 0 { travel < 1.0 } else { direction < 0 && travel > 0.0 }
+            }
+            Button(_) | Page(_) | Open(..) | Title => false,
+        }
+    }
+
+    fn moves_of<P>(&self, cell: &Cell<P>, patch: &P) -> Moves {
+        Moves { back: self.moves(cell, patch, -1, self.bpm), forth: self.moves(cell, patch, 1, self.bpm) }
+    }
+
+    pub fn stuck_at<P>(&self, x: i32, y: i32, rows: i32, cells: &[Cell<P>], patch: &P) -> bool {
+        if self.panel.is_some() {
+            return false;
+        }
+        let Hit::End(index, direction) = self.hit(x, y, rows, cells) else {
+            return false;
+        };
+        self.live(cells, patch, index).is_some_and(|index| cells[index].kind == Pick && !self.moves(&cells[index], patch, direction, self.bpm))
     }
 
     pub fn dragging(&self) -> bool {
@@ -727,13 +770,17 @@ impl Face {
         if (cell.refuses)(patch) || self.sleeping(cell).is_some() {
             return false;
         }
-        grab(cell, patch, bpm);
         if let Some(direction) = end.filter(|_| cell.kind == Pick) {
-            self.step(cell, patch, direction);
+            let Some(option) = self.stepped(cell, patch, direction) else {
+                return false;
+            };
+            grab(cell, patch, bpm);
+            (cell.param.set)(patch, value_of_option(cell, option));
             self.picked = Some(index);
             self.tray = cell.tray;
             return true;
         }
+        grab(cell, patch, bpm);
         match cell.kind {
             Rise | Centre | Pan => self.drag = Some(Drag { cell: index, origin_y: y, last_y: y, anchor: cell.scale_of(patch).travel((cell.param.get)(patch)), armed: false, again: self.picked == Some(index) }),
             Toggle | Switch => {
@@ -770,6 +817,10 @@ impl Face {
         let Some(cell) = cells.get(index).filter(|cell| nudgeable(cell, patch)) else {
             return false;
         };
+        self.nudged = Some(index);
+        if !self.moves(cell, patch, direction, bpm) {
+            return true;
+        }
         grab(cell, patch, bpm);
         match cell.kind {
             Rise | Centre | Pan => turn(cell, patch, direction, coarse),
@@ -782,10 +833,13 @@ impl Face {
                     tempo(patch, bpm);
                 }
             }
-            Pick => self.step(cell, patch, direction),
+            Pick => {
+                if let Some(option) = self.stepped(cell, patch, direction) {
+                    (cell.param.set)(patch, value_of_option(cell, option));
+                }
+            }
             Button(_) | Page(_) | Open(..) | Title => {}
         }
-        self.nudged = Some(index);
         true
     }
 
@@ -973,10 +1027,12 @@ impl Face {
         };
         let asleep = self.sleeping(cell).is_some();
         let hovered = zone.is_some() && !(cell.refuses)(patch) && !asleep;
+        let moves = self.moves_of(cell, patch);
+        let acts = |zone: i32| !steps_at_ends(cell) || moves.acts(zone);
         let picked = self.picked == Some(index);
         if (cell.inert)(patch) || asleep {
             list.frame(rect, FRAME, Tone::Ink100);
-            if hovered {
+            if hovered && zone.is_some_and(acts) {
                 list.fill(interior(rect), Tone::Ink25);
             }
             if picked {
@@ -995,8 +1051,8 @@ impl Face {
             Switch => scaled_word_cell(list, rect, heading, word(cell, value), false, hovered, scale),
             Pick => {
                 let option = self.printed(cell, patch);
-                match zone.filter(|_| hovered && !open && cell.span >= 2) {
-                    Some(zone) => draw_pick_cell(list, rect, heading, &option, zone, scale),
+                match zone.filter(|_| hovered && !open && steps_at_ends(cell)) {
+                    Some(zone) => draw_pick_cell(list, rect, heading, &option, acts(zone).then_some(zone), moves, scale),
                     None => scaled_word_cell(list, rect, heading, &option, open, hovered, scale),
                 }
             }
@@ -1051,12 +1107,14 @@ impl Face {
                 Some((_, Shows::Name)) if matches!(cell.kind, Rise | Centre) => fill_rows(cell.kind == Centre, cell.scale_of(patch).travel((cell.param.get)(patch)), interior(area(cell, rows)).h),
                 _ => None,
             };
-            let steps = match place(cell) {
+            let moves = self.moves_of(cell, patch);
+            let shown = match place(cell) {
                 Some(Place::Strip) => steps_at_ends(cell),
                 _ => over == Some(at) && open.is_none() && steps_at_ends(cell),
             };
-            let side = Side { text, dim: inert || idle(cell, patch), level, menu: cell.kind == Pick || cell.menu.is_some(), steps, lit: open == Some(at) && cell.kind == Pick };
-            Room { side: (!inert || !(cell.refuses)(patch)).then_some(side), hovered: (over == Some(at)).then_some(zone), picked: picked == Some(at) }
+            let acts = !steps_at_ends(cell) || moves.acts(zone);
+            let side = Side { text, dim: inert || idle(cell, patch), level, menu: cell.kind == Pick || cell.menu.is_some(), steps: shown.then_some(moves), lit: open == Some(at) && cell.kind == Pick };
+            Room { side: (!inert || !(cell.refuses)(patch)).then_some(side), hovered: (over == Some(at) && acts).then_some(zone), picked: picked == Some(at) }
         };
         let empty = Room { side: None, hovered: None, picked: false };
         draw_pair_cell(list, cell_rect(main, rows), room(index), strip.map_or(empty, room));

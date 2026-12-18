@@ -192,6 +192,10 @@ impl Faced for Slot {
         each!(&self.params, |p| p.armable_at(x, y, view))
     }
 
+    fn stuck_at(&self, face: &Face, x: i32, y: i32) -> bool {
+        each!(&self.params, |p| p.stuck_at(face, x, y))
+    }
+
     fn automatable_of(&self, band: &str, param: &str) -> Option<(usize, &'static str, &'static str)> {
         each!(&self.params, |p| p.automatable_of(band, param))
     }

@@ -121,6 +121,7 @@ impl App {
             };
         }
         if !self.face.panel_open()
+            && !self.project.rack(host)[row].faced().stuck_at(&self.face, x, y)
             && let Some((band, param)) = self.project.rack(host)[row].faced().armable_at(x, y, self.face.view())
         {
             self.seed(host, Aim::knob(row, band, param));

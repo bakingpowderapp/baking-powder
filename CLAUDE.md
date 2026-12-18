@@ -48,6 +48,7 @@ A multi-platform DAW in Rust. Every rule here is 35 words at most.
 ## Behaviour
 
 23. No sometimes behaviour: an action always works or is never offered.
+28. Controls never wrap: stepping past the first or last value stops there, by arrow, key, wheel or drag. A step that cannot move is not offered.
 
 ## Repos
 

@@ -1114,7 +1114,7 @@ impl Face {
         let heading = tall.then_some(label);
         let scale = label_scale(rect);
         if cell.switched_off(patch) {
-            scaled_word_cell(list, rect, heading, &self.spelled(cell, patch), false, false, scale);
+            scaled_word_cell(list, rect, Some(cell.called(patch)), &self.spelled(cell, patch), false, false, scale);
             if picked {
                 list.frame(interior(rect), FRAME, Tone::Ink100);
             }

@@ -33,36 +33,35 @@ A multi-platform DAW in Rust. Every rule here is 35 words at most.
 18. Playback must be flawless; live playing and recording are low priority.
 19. Audio quality is more important than CPU cost.
 20. Sound targets 48 kHz, 24-bit: playback, stored sounds and export. Keep full depth everywhere; higher sample rates aren't a goal.
-21. A change made during playback, to a param, switch or bypass, crossfades or glides to its new sound, so it never clicks or pops.
 
 ## Text
 
-22. Preset descriptions: twelve words at most, what the sound is.
+21. Preset descriptions: twelve words at most, what the sound is.
 
 ## Map
 
-23. Nothing outside this tree is this repo's job: never check, read, edit or plan for it unless asked. [index.md](index.md) lists those folders.
+22. Nothing outside this tree is this repo's job: never check, read, edit or plan for it unless asked. [index.md](index.md) lists those folders.
 
 ## Songs
 
-24. A saved song holds every sound it uses, so it opens on any platform without a sample library; disk files never change it.
+23. A saved song holds every sound it uses, so it opens on any platform without a sample library; disk files never change it.
 
 ## Behaviour
 
-25. No sometimes behaviour: an action always works or is never offered.
-26. Controls never wrap: stepping past the first or last value stops there, by arrow, key, wheel or drag. A step that cannot move is not offered.
-27. This app is keyboard and mouse only: there are no touch gestures, so never design, mention or plan for touch.
+24. No sometimes behaviour: an action always works or is never offered.
+25. Controls never wrap: stepping past the first or last value stops there, by arrow, key, wheel or drag. A step that cannot move is not offered.
+26. This app is keyboard and mouse only: there are no touch gestures, so never design, mention or plan for touch.
 
 ## Repos
 
-28. A new repo the owner asks you to push is always created private.
+27. A new repo the owner asks you to push is always created private.
 
 ## MCP
 
-29. Agent tooling stays in `mcp/` and `serve.rs`; agents use the same features people do.
-30. Agents are the MCP's users: act freely on their feedback, and fix every MCP misreport, false warning or silent drop you find rather than leaving it.
-31. Agents make the MCP's rules, since they are the ones using it: change it liberally on your own judgment, and bring the owner only an important crossroads.
+28. Agent tooling stays in `mcp/` and `serve.rs`; agents use the same features people do.
+29. Agents are the MCP's users: act freely on their feedback, and fix every MCP misreport, false warning or silent drop you find rather than leaving it.
+30. Agents make the MCP's rules, since they are the ones using it: change it liberally on your own judgment, and bring the owner only an important crossroads.
 
 ## History
 
-32. [docs/notable-commits.md](docs/notable-commits.md) lists notable commits if we need to "bring back" anything. 
+31. [docs/notable-commits.md](docs/notable-commits.md) lists notable commits if we need to "bring back" anything. 

@@ -1,5 +1,6 @@
 use super::split::{Split, Voicing, spaced};
 use crate::params::{self, SUPPRESSOR_BANDS};
+use crate::silence::Silence;
 use crate::{Clock, Unit, diluted};
 use sdk::dsp::crossover;
 use sdk::dsp::{Mix, Ring, sanitize, settle, smoothing};
@@ -276,6 +277,7 @@ pub struct Suppressor {
     split: Split,
     wet_l: Vec<f32>,
     wet_r: Vec<f32>,
+    silence: Silence,
 }
 
 impl Suppressor {
@@ -437,10 +439,14 @@ impl Unit for Suppressor {
             split: Split::new(sample_rate, room),
             wet_l: vec![0.0; room],
             wet_r: vec![0.0; room],
+            silence: Silence::default(),
         }
     }
 
     fn restart(&mut self) {
+        if !self.silence.lasting(self.sample_rate) {
+            return;
+        }
         self.ring_l.clear();
         self.ring_r.clear();
         self.ears.clear();
@@ -474,11 +480,13 @@ impl Unit for Suppressor {
         let n = l.len().min(r.len());
         let (l, r) = (&mut l[..n], &mut r[..n]);
         sanitize(l, r);
+        let quiet = Silence::trailing(l, r);
         for start in (0..n.max(1)).step_by(self.room) {
             let end = (start + self.room).min(n);
             if start < end {
                 self.block(&mut l[start..end], &mut r[start..end], params, wet);
             }
         }
+        self.silence.passed(quiet.min(Silence::trailing(l, r)), n);
     }
 }

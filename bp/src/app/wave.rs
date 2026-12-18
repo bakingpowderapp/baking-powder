@@ -1100,7 +1100,7 @@ impl App {
         let unpicked = self.unpick_wave();
         let (px, py) = self.wave_point(x, y);
         let bpm = self.project.bpm;
-        if self.shift {
+        if self.shift && !self.wave_face.panel_open() {
             return unpicked | self.wave_face.hovered_cell().is_some_and(|index| self.default_cell(index));
         }
         unpicked | self.with_file(|wave_face, file| wave_face.down(px, py, face::NO_READOUT, &FILE_BAND, file, bpm))

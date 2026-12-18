@@ -586,9 +586,10 @@ impl Rack {
     }
 
     fn hit(&self, x: i32, y: i32, rows: &[Row], offer: Offer) -> Hit {
-        if let Some(panel) = &self.panel
-            && self.menu_rect().contains(x, y)
-        {
+        if let Some(panel) = &self.panel {
+            if !self.menu_rect().contains(x, y) {
+                return Hit::Nothing;
+            }
             let (found, sight) = (offer.matched(&panel.text).len(), self.sight());
             let first = panel.first(found, sight);
             return (0..sight).find(|&place| self.option_cell(place).contains(x, y)).map(|place| first + place).filter(|&option| option < found).map_or(Hit::Panel, Hit::Option);

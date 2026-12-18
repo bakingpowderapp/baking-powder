@@ -492,9 +492,6 @@ impl Face {
     }
 
     pub fn stuck_at<P>(&self, x: i32, y: i32, rows: i32, cells: &[Cell<P>], patch: &P) -> bool {
-        if self.panel.is_some() {
-            return false;
-        }
         let Hit::End(index, direction) = self.hit(x, y, rows, cells) else {
             return false;
         };
@@ -719,16 +716,12 @@ impl Face {
     }
 
     fn hit<P>(&self, x: i32, y: i32, rows: i32, cells: &[Cell<P>]) -> Hit {
-        if let Some(panel) = self.panel
-            && let Some(cell) = cells.get(panel.cell)
-        {
-            let popup = self.cell_panel(rows, cell, panel);
-            if popup.rect.contains(x, y) {
-                return match option_at(popup, x, y) {
-                    Some(index) => Hit::Choice(panel.cell, index),
-                    None => Hit::Panel,
-                };
-            }
+        if let Some(panel) = self.panel {
+            let popup = cells.get(panel.cell).map(|cell| self.cell_panel(rows, cell, panel)).filter(|popup| popup.rect.contains(x, y));
+            return match popup {
+                Some(popup) => option_at(popup, x, y).map_or(Hit::Panel, |index| Hit::Choice(panel.cell, index)),
+                None => Hit::Nothing,
+            };
         }
         let Some(index) = cells.iter().position(|cell| self.shows(cell) && cell.kind != Title && area(cell, rows).contains(x, y)) else {
             return Hit::Nothing;
@@ -852,7 +845,7 @@ impl Face {
     }
 
     pub fn wheel<P>(&mut self, x: i32, y: i32, turn: Turn, rows: i32, cells: &[Cell<P>], patch: &mut P, coarse: bool, bpm: f64) -> bool {
-        if self.panel.is_some() || self.drag.is_some() {
+        if self.drag.is_some() {
             return false;
         }
         let index = match self.hit(x, y, rows, cells) {
@@ -1059,7 +1052,7 @@ impl Face {
             Switch => scaled_word_cell(list, rect, heading, word(cell, value), false, hovered, scale),
             Pick => {
                 let option = self.printed(cell, patch);
-                match zone.filter(|_| hovered && !open && steps_at_ends(cell)) {
+                match zone.filter(|_| hovered && steps_at_ends(cell)) {
                     Some(zone) => draw_pick_cell(list, rect, heading, &option, acts(zone).then_some(zone), moves, scale),
                     None => scaled_word_cell(list, rect, heading, &option, open, hovered, scale),
                 }
@@ -1116,7 +1109,7 @@ impl Face {
                 _ => None,
             };
             let moves = self.moves_of(cell, patch);
-            let shown = over == Some(at) && open.is_none() && steps_at_ends(cell);
+            let shown = over == Some(at) && steps_at_ends(cell);
             let acts = !steps_at_ends(cell) || moves.acts(zone);
             let side = Side { text, dim: inert || idle(cell, patch), level, menu: cell.kind == Pick || cell.menu.is_some(), steps_at_ends: steps_at_ends(cell), steps: shown.then_some(moves), lit: open == Some(at) && cell.kind == Pick };
             Room { side: (!inert || !(cell.refuses)(patch)).then_some(side), hovered: (over == Some(at) && acts).then_some(zone), picked: picked == Some(at) }

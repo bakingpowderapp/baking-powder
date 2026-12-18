@@ -609,9 +609,6 @@ impl App {
         if self.ask.is_some() {
             return ASK_BUTTONS.iter().enumerate().find(|(index, _)| tile_inner(self.ask_button(*index)).contains(x, y)).map_or(Hover::Nothing, |(_, hover)| *hover);
         }
-        if file_inner().contains(x, y) {
-            return Hover::Button(Button::Menu(Menu::File));
-        }
         if let Some(menu) = self.menu {
             return match (0..self.menu_labels(menu).len()).find(|&index| self.menu_item(menu, index).contains(x, y)) {
                 Some(index) => Hover::Item(index),
@@ -631,6 +628,9 @@ impl App {
                 Some(index) => Hover::StockOption(index),
                 None => Hover::Nothing,
             };
+        }
+        if file_inner().contains(x, y) {
+            return Hover::Button(Button::Menu(Menu::File));
         }
         match self.screen {
             Screen::Settings => {

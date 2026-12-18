@@ -93,8 +93,20 @@ fn progress(reached: f64, k: f64, early: bool) -> f64 {
     if k < STRAIGHT {
         return reached;
     }
-    let s = signed(k, early);
+    along(reached, signed(k, early))
+}
+
+fn along(reached: f64, s: f64) -> f64 {
+    if s == 0.0 {
+        return reached;
+    }
     (1.0 + reached * (s.exp() - 1.0)).ln() / s
+}
+
+fn pace(seconds: f32, bend: f64, rising: bool, sample_rate: f32) -> (f64, f64) {
+    let du = 1.0 / f64::from((seconds * sample_rate).max(1.0));
+    let k = sharpness(bend);
+    (du, if k < STRAIGHT { 0.0 } else { signed(k, early(bend, rising)) })
 }
 
 pub fn level(from: f64, to: f64, bend: f64, u: f64) -> f64 {
@@ -137,17 +149,27 @@ struct Run {
 impl Run {
     fn enter(u: f64, seconds: f32, bend: f64, rising: bool, sample_rate: f32) -> Run {
         let mut run = Run { u, ..Run::default() };
-        run.tune(seconds, bend, rising, sample_rate);
+        let (du, s) = pace(seconds, bend, rising, sample_rate);
+        run.set(du, s);
         run
     }
 
     fn tune(&mut self, seconds: f32, bend: f64, rising: bool, sample_rate: f32) {
-        let du = 1.0 / f64::from((seconds * sample_rate).max(1.0));
-        let k = sharpness(bend);
-        let s = if k < STRAIGHT { 0.0 } else { signed(k, early(bend, rising)) };
+        let (du, s) = pace(seconds, bend, rising, sample_rate);
         if (du, s) == (self.du, self.s) {
             return;
         }
+        if s != self.s {
+            self.u = along(self.reached(), s);
+        }
+        self.set(du, s);
+    }
+
+    fn reached(&self) -> f64 {
+        if self.s == 0.0 { self.u } else { ((self.g - 1.0) * self.norm).clamp(0.0, 1.0) }
+    }
+
+    fn set(&mut self, du: f64, s: f64) {
         self.du = du;
         self.s = s;
         if s != 0.0 {

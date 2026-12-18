@@ -146,7 +146,7 @@ impl Crossover {
         Crossover { stages: Stages::default(), line: std::array::from_fn(|_| Line::new(fir.taps())), leaving: None, warm, fade: Fade::new(FADE_SECONDS, sample_rate), linear: None, turn: Fade::new(LINEAR_SECONDS, sample_rate) }
     }
 
-    fn split(&mut self, fed: [f32; 2], count: usize, run: usize, f: &Filters, fir: &FirSplit, was: Option<(&FirSplit, f32)>) -> [[f32; 2]; BANDS] {
+    fn split(&mut self, fed: [f32; 2], count: usize, run: usize, f: &Filters, fir: &FirSplit) -> [[f32; 2]; BANDS] {
         let live = self.heard(fed.map(f64::from), count, run, f);
         let [line_l, line_r] = &mut self.line;
         let windows = [line_l.push(fed[0]), line_r.push(fed[1])];
@@ -157,10 +157,10 @@ impl Crossover {
             linear
         });
         if linear.done(f.linear) {
-            return if f.linear { eased_bands(windows, count, fir, was) } else { live.map(|band| band.map(|y| y as f32)) };
+            return if f.linear { fir_bands(windows, count, fir) } else { live.map(|band| band.map(|y| y as f32)) };
         }
         let share = linear.tick(f.linear);
-        let phased = eased_bands(windows, count, fir, was);
+        let phased = fir_bands(windows, count, fir);
         std::array::from_fn(|b| std::array::from_fn(|side| (live[b][side] + share * (f64::from(phased[b][side]) - live[b][side])) as f32))
     }
 
@@ -356,10 +356,6 @@ impl Taps {
         (self.easing, self.until_hop, self.held_hz) = (0, 0, None);
     }
 
-    fn settle(&mut self) {
-        self.easing = 0;
-    }
-
     pub(crate) fn begin(&mut self, count: usize, filters: &Filters, design: &Filters) {
         if let Some(hz) = self.held_hz
             && (filters.linear || design.linear)
@@ -370,11 +366,11 @@ impl Taps {
         }
     }
 
-    pub(crate) fn tick(&mut self, count: usize, filters: &Filters, design: &Filters) -> (&FirSplit, Option<(&FirSplit, f32)>) {
+    fn turn(&mut self, count: usize, filters: &Filters, design: &Filters, eases: bool) {
         if self.until_hop == 0 {
             self.held_hz = Some(filters.hz);
             if (filters.linear || design.linear) && self.fir.differs(&filters.hz[..count - 1]) {
-                if filters.linear {
+                if eases && filters.linear {
                     self.leaving.clone_from(&self.fir);
                     self.easing = HOP;
                 }
@@ -383,6 +379,15 @@ impl Taps {
             self.until_hop = HOP;
         }
         self.until_hop -= 1;
+    }
+
+    fn hop(&mut self, count: usize, filters: &Filters, design: &Filters) -> &FirSplit {
+        self.turn(count, filters, design, false);
+        &self.fir
+    }
+
+    pub(crate) fn tick(&mut self, count: usize, filters: &Filters, design: &Filters) -> (&FirSplit, Option<(&FirSplit, f32)>) {
+        self.turn(count, filters, design, true);
         let was = if self.easing > 0 {
             self.easing -= 1;
             Some((&self.leaving, 1.0 - self.easing as f32 / HOP as f32))
@@ -475,7 +480,6 @@ impl Split {
                 self.crossover.warm([*x, *y], tickle, run, &design);
             }
             self.tickle = tickle;
-            self.taps.settle();
             self.filters = Some(design);
             self.filters_settled_for = Some(voicing);
             return;
@@ -486,12 +490,12 @@ impl Split {
         self.taps.begin(count, &filters, &design);
         let mut tickle = self.tickle;
         for i in 0..n {
-            let (fir, was) = self.taps.tick(count, &filters, &design);
+            let fir = self.taps.hop(count, &filters, &design);
             if filters_move {
                 self.crossover.ease(&mut filters, &design, glide, true);
             }
             tickle = -tickle;
-            let split = self.crossover.split([l[i] + tickle, r[i] + tickle], count, run, &filters, fir, was);
+            let split = self.crossover.split([l[i] + tickle, r[i] + tickle], count, run, &filters, fir);
             for (signal, split) in self.bands.iter_mut().zip(split).take(count) {
                 signal[0][i] = split[0];
                 signal[1][i] = split[1];

@@ -923,7 +923,8 @@ impl Core {
                 (now_l, now_r) = v.heat.after(&c.heat, &curves.heat, i, now_l, now_r);
             }
             if now_l.is_finite() && now_r.is_finite() {
-                let (gain_l, gain_r) = panned((m.pan + reached.pan).clamp(-1.0, 1.0));
+                let reach_pan = ramps.mod_pan(i).map_or(reached.pan, |pan| pan * v.mod_eased);
+                let (gain_l, gain_r) = panned((m.pan + reach_pan).clamp(-1.0, 1.0));
                 mix_l[i] += now_l * gain_l * stack_l;
                 mix_r[i] += now_r * gain_r * stack_r;
             } else {

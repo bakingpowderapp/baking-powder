@@ -645,12 +645,12 @@ impl App {
         Rect::new(rect.x, rect.y + EXPORT_H - BORDER, rect.w, RAIL_H + BORDER)
     }
 
-    pub(super) fn save_panel(&self, labels: &[&str]) -> Rect {
-        face::panel_rect(self.save_cell(), labels, 0, self.stage_rect())
+    pub(super) fn save_panel(&self, labels: &[&str]) -> face::Popup {
+        face::drop_panel(self.save_cell(), labels, 0, self.stage_rect())
     }
 
-    pub(super) fn stock_panel(&self, labels: &[&str]) -> Rect {
-        face::panel_rect(self.stock_square(), labels, 0, self.stage_rect())
+    pub(super) fn stock_panel(&self, labels: &[&str]) -> face::Popup {
+        face::drop_panel(self.stock_square(), labels, 0, self.stage_rect())
     }
 
     pub(super) fn rack_cell(&self) -> Rect {

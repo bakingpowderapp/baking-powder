@@ -38,7 +38,6 @@ const READOUT_LINE: i32 = font::GLYPH_H * READOUT_SCALE + LEADING;
 const HINT_LINE: i32 = font::GLYPH_H * LABEL_SCALE + LEADING;
 const HINT_LINES: usize = 2;
 pub const VALUE_SCALE: i32 = 4;
-const OPTION_H: i32 = 14;
 const OPTION_PAD: i32 = 4;
 const PANEL_MIN_W: i32 = 48;
 pub const ICON_STEPS: i32 = 8;
@@ -462,8 +461,12 @@ impl Face {
         self.options(cell).into_iter().enumerate().filter(|(option, _)| withheld != Some(*option)).collect()
     }
 
-    fn cell_panel<P>(&self, rows: i32, cell: &Cell<P>, panel: Panel) -> Rect {
-        panel_rect(area(cell, rows), &self.panel_options(cell, panel), cell.icon_w(), Rect::new(0, 0, W, H))
+    fn cell_panel<P>(&self, rows: i32, cell: &Cell<P>, panel: Panel) -> Popup {
+        let (options, face) = (self.panel_options(cell, panel), Rect::new(0, 0, W, H));
+        match cell.place {
+            Some(_) => square_panel(cell_rect(cell, rows), &options, cell.icon_w(), face),
+            None => drop_panel(area(cell, rows), &options, cell.icon_w(), face),
+        }
     }
 
     fn spelled<P>(&self, cell: &Cell<P>, patch: &P) -> String {
@@ -750,9 +753,9 @@ impl Face {
         if let Some(panel) = self.panel
             && let Some(cell) = cells.get(panel.cell)
         {
-            let rect = self.cell_panel(rows, cell, panel);
-            if rect.contains(x, y) {
-                return match option_at(rect, &self.panel_options(cell, panel), x, y) {
+            let popup = self.cell_panel(rows, cell, panel);
+            if popup.rect.contains(x, y) {
+                return match option_at(popup, x, y) {
                     Some(index) => Hit::Choice(panel.cell, index),
                     None => Hit::Panel,
                 };

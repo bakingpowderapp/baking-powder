@@ -49,9 +49,12 @@ pub(super) fn label_scale(rect: Rect) -> i32 {
     (rows * LABEL_SCALE).min(across).max(LABEL_SCALE)
 }
 
+fn clear_scale(h: i32) -> i32 {
+    h / (font::GLYPH_H + 2 * STRIP_CLEAR_ROWS)
+}
+
 fn strip_scale(strip: Rect, most: i32) -> i32 {
-    let clear_glyph_h = font::GLYPH_H + 2 * STRIP_CLEAR_ROWS;
-    (interior(strip).h / clear_glyph_h).min(most).max(LABEL_SCALE)
+    clear_scale(interior(strip).h).min(most).max(LABEL_SCALE)
 }
 
 pub fn readout_rect(rows: i32) -> Rect {
@@ -146,26 +149,69 @@ pub fn show_entry(list: &mut DrawList, rows: i32, band: &str, param: &str, text:
     show_hint(list, &lines, hint);
 }
 
-pub fn panel_rect(anchor: Rect, options: &[&str], icon_w: i32, bounds: Rect) -> Rect {
-    let widest = options.iter().map(|option| font::width(option, LABEL_SCALE)).max().unwrap_or(0);
-    let w = anchor.w.max(PANEL_MIN_W).max(widest + icon_w + 2 * OPTION_PAD + 2 * FRAME);
-    let h = options.len() as i32 * OPTION_H + 2 * FRAME;
-    Rect::new(anchor.x.min(bounds.x + bounds.w - w), (anchor.y + anchor.h - FRAME).min(bounds.y + bounds.h - h), w, h)
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Popup {
+    pub rect: Rect,
+    rows: usize,
+    scale: i32,
 }
 
-pub fn option_rect(panel: Rect, index: usize) -> Rect {
-    Rect::new(panel.x + FRAME, panel.y + FRAME + index as i32 * OPTION_H, panel.w - 2 * FRAME, OPTION_H)
+fn stacked(rows: usize) -> i32 {
+    rows as i32 * PITCH + FRAME
 }
 
-pub fn option_at(panel: Rect, options: &[&str], x: i32, y: i32) -> Option<usize> {
-    (0..options.len()).find(|&index| option_rect(panel, index).contains(x, y))
+fn row_h(h: i32, rows: usize) -> i32 {
+    (h - 2 * FRAME) / rows.max(1) as i32
 }
 
-pub fn draw_options(list: &mut DrawList, panel: Rect, options: &[&str], current: Option<usize>, hovered: Option<usize>, pressed: Option<usize>, icon: Option<Icon>) {
-    list.fill(panel, Tone::Ground);
-    let icon_w = if icon.is_some() { ICON_W + OPTION_PAD } else { 0 };
-    for (index, option) in options.iter().enumerate() {
-        let row = option_rect(panel, index);
+fn needed_w(options: &[&str], icon_w: i32, scale: i32) -> i32 {
+    options.iter().map(|option| font::width(option, scale)).max().unwrap_or(0) + icon_w + 2 * OPTION_PAD + 2 * FRAME
+}
+
+fn option_scale(options: &[&str], icon_w: i32, row_h: i32, most_w: i32, most: i32) -> i32 {
+    (LABEL_SCALE..=most).rev().find(|&scale| font::GLYPH_H * scale <= row_h && needed_w(options, icon_w, scale) <= most_w).unwrap_or(LABEL_SCALE)
+}
+
+fn strip_print() -> i32 {
+    clear_scale(CELL - 2 * FRAME).max(LABEL_SCALE)
+}
+
+fn rising_room(strip: Rect, bounds: Rect) -> i32 {
+    strip.y + FRAME - bounds.y
+}
+
+pub fn drop_panel(anchor: Rect, options: &[&str], icon_w: i32, bounds: Rect) -> Popup {
+    let rows = options.len();
+    let (top, full) = (anchor.y + anchor.h - FRAME, stacked(rows));
+    let (y, h) = if top + full <= bounds.y + bounds.h { (top, full) } else { (bounds.y, bounds.h) };
+    let scale = option_scale(options, icon_w, row_h(h, rows), bounds.w, strip_print());
+    let w = anchor.w.max(PANEL_MIN_W).max(needed_w(options, icon_w, scale)).min(bounds.w);
+    Popup { rect: Rect::new(anchor.x.min(bounds.x + bounds.w - w).max(bounds.x), y, w, h), rows, scale }
+}
+
+pub(super) fn square_panel(square: Rect, options: &[&str], icon_w: i32, bounds: Rect) -> Popup {
+    let (main, strip) = (part_rect(square, Some(Place::Main)), part_rect(square, Some(Place::Strip)));
+    let (rows, full) = (options.len(), stacked(options.len()));
+    let (y, h) = if full <= rising_room(strip, bounds) { (strip.y + FRAME - full, full) } else { (bounds.y, bounds.h) };
+    let scale = option_scale(options, icon_w, row_h(h, rows), square.w, strip_scale(strip, label_scale(main)));
+    Popup { rect: Rect::new(square.x, y, square.w, h), rows, scale }
+}
+
+pub fn option_rect(popup: Popup, index: usize) -> Rect {
+    let inner = interior(popup.rect);
+    let edge = |at: usize| inner.y + inner.h * at as i32 / popup.rows.max(1) as i32;
+    Rect::new(inner.x, edge(index), inner.w, edge(index + 1) - edge(index))
+}
+
+pub fn option_at(popup: Popup, x: i32, y: i32) -> Option<usize> {
+    (0..popup.rows).find(|&index| option_rect(popup, index).contains(x, y))
+}
+
+pub fn draw_options(list: &mut DrawList, popup: Popup, options: &[&str], current: Option<usize>, hovered: Option<usize>, pressed: Option<usize>, icon: Option<Icon>) {
+    list.fill(popup.rect, Tone::Ground);
+    let lead = if icon.is_some() { ICON_W + OPTION_PAD } else { 0 };
+    for (index, option) in options.iter().enumerate().take(popup.rows) {
+        let row = option_rect(popup, index);
         let ink = if current == Some(index) || pressed == Some(index) {
             list.fill(row, Tone::Ink100);
             Tone::Ground
@@ -176,11 +222,11 @@ pub fn draw_options(list: &mut DrawList, panel: Rect, options: &[&str], current:
             Tone::Ink100
         };
         if let Some(icon) = icon {
-            icon(list, index, row.x + OPTION_PAD, row.y + (OPTION_H - ICON_H) / 2, ink);
+            icon(list, index, row.x + OPTION_PAD, row.y + (row.h - ICON_H) / 2, ink);
         }
-        list.text(row.x + OPTION_PAD + icon_w, row.y + (OPTION_H - font::GLYPH_H * LABEL_SCALE) / 2, option, ink, LABEL_SCALE);
+        list.text_centered(Rect::new(row.x + lead, row.y, row.w - lead, row.h), option, ink, popup.scale);
     }
-    list.frame(panel, FRAME, Tone::Ink100);
+    list.frame(popup.rect, FRAME, Tone::Ink100);
 }
 
 pub const fn entry_glyphs(w: i32) -> usize {

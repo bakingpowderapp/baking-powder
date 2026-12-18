@@ -620,14 +620,14 @@ impl App {
         }
         if self.save.is_some() {
             let labels = self.save_labels();
-            return match face::option_at(self.save_panel(&labels), &labels, x, y) {
+            return match face::option_at(self.save_panel(&labels), x, y) {
                 Some(index) => Hover::SaveOption(index),
                 None => Hover::Nothing,
             };
         }
         if self.stock.is_some() {
             let labels = self.stock_labels();
-            return match face::option_at(self.stock_panel(&labels), &labels, x, y) {
+            return match face::option_at(self.stock_panel(&labels), x, y) {
                 Some(index) => Hover::StockOption(index),
                 None => Hover::Nothing,
             };

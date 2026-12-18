@@ -93,11 +93,13 @@ pub(crate) fn description(kind: Kind, key: &str) -> Option<&'static str> {
         (Kind::ReverbN, "modDepthMs") => "how far the tank's delays sway on a 0.7 Hz sine whose phase follows song time, held to 90% of each delay; 0 is still",
         (Kind::Sidechain, "holdMs") => "time the duck holds before releaseMs",
         (Kind::Time, "play") => "false slows to a stop; true speeds back up to live input",
-        (Kind::Utility, "truePeak") => "4x true-peak detection; needs about two samples of lookaheadMs",
-        (Kind::Utility, "releaseMs") => "limiter release; the first stage when tailMs is on",
-        (Kind::Utility, "tailMs") => "slow release for tailShare of the reduction; 0 is off",
-        (Kind::Utility, "tailShare") => "share of the reduction given to tailMs",
-        (Kind::Utility, "lookaheadCurve") => "lookahead ramp: linear in dB, or smooth",
+        (Kind::Utility, "truePeak") => "4x true-peak detection; needs about two samples of lookaheadMs; unheard while hardClip is true",
+        (Kind::Utility, "releaseMs") => "limiter release; the first stage when tailMs is on; unheard while hardClip is true",
+        (Kind::Utility, "holdMs") => "hold the deepest reduction this long; 0 is off; unheard while hardClip is true",
+        (Kind::Utility, "tailMs") => "slow release for tailShare of the reduction; 0 is off; unheard while hardClip is true",
+        (Kind::Utility, "tailShare") => "share of the reduction given to tailMs; unheard while hardClip is true",
+        (Kind::Utility, "lookaheadMs") => "limiter lookahead and latency; unheard while hardClip is true",
+        (Kind::Utility, "lookaheadCurve") => "lookahead ramp: linear in dB, or smooth; unheard while hardClip is true",
         _ => return None,
     })
 }

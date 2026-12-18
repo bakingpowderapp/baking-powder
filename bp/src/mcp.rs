@@ -19,6 +19,7 @@ mod identity;
 mod library;
 mod notes;
 mod path;
+mod picks;
 mod presets;
 mod rpc;
 mod skim;

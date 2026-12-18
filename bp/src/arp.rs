@@ -367,7 +367,7 @@ params!(Arp (fields, read, document) {
     flag lock = false, "presetLock" => "keeps this arp and its pattern when a preset lands on the track";
     pick style: Style = Style::Up, "style" => "order the held notes play in, with stepMode false";
     switch sync = true, "sync" => "true steps at division, false at timeMs";
-    own rate: Division = Division::Eighth, "division", |p, d, key, f| f.lead(key, Json::from(p.rate.name()), p.rate == d.rate), |json, d, key| name(json, key).and_then(Division::from_name).filter(|rate| RATES.contains(rate)).unwrap_or(d.rate), |d, key, about, f| f.manual(key, one_of(RATE_LABELS, d.rate.name()), about) => "how fast the steps fire, as a note value";
+    own rate: Division = Division::Eighth, "division", |p, d, key, f| f.lead(key, Json::from(p.rate.name()), p.rate == d.rate), |json, d, key| name(json, key).and_then(Division::from_name).map_or(d.rate, |rate| if RATES.contains(&rate) { rate } else { RATES[0] }), |d, key, about, f| f.manual(key, one_of(RATE_LABELS, d.rate.name()), about) => "how fast the steps fire, as a note value";
     lead time_ms = 250.0, "timeMs", Arp::MIN_TIME..=Arp::MAX_TIME => "how fast the steps fire, in milliseconds, when sync is false";
     lead gate = 0.5, "gate", Arp::MIN_GATE..=Arp::MAX_GATE => "how much of its step each note sounds, 1 the whole step; with stepMode true each step's own gate is used";
     number swing = 0.0, "swing", 0.0..=1.0 => "delays every second step; 1 is a step and a half then a half, 0.67 the triplet feel";

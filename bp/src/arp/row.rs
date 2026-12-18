@@ -78,9 +78,13 @@ impl MidiRow {
         face::param_of(PARAMS, band, name).is_some()
     }
 
-    pub fn unheard(&self, path: &str) -> Option<Vec<(String, Json)>> {
+    pub fn faced() -> &'static [Knob] {
         static FACED: OnceLock<Vec<Knob>> = OnceLock::new();
-        face::unheard(&CELLS, FACED.get_or_init(|| face::knobs_of(&CELLS, MidiRow::DEFAULT, spelled)), self, path, spelled)
+        FACED.get_or_init(|| face::knobs_of(&CELLS, MidiRow::DEFAULT, spelled))
+    }
+
+    pub fn unheard(&self, path: &str) -> Option<Vec<(String, Json)>> {
+        face::unheard(&CELLS, MidiRow::faced(), self, path, spelled)
     }
 
     pub fn steps(band: &str, name: &str) -> &'static [&'static str] {

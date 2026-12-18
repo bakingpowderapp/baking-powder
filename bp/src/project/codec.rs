@@ -729,7 +729,7 @@ params!(pub(super) impl File (fields, read, document) {
     number level, "levelDb", -File::DECIBELS..=File::DECIBELS => "the wave's level";
     flag warp, "warp" => "plays the file at the song's tempo, transient by transient; semitones then keep time";
     number tempo, "warpBpm", 0.0..=MOST_BPM, "number" => "the file's own tempo; 0 takes the song's when warp turns on";
-    own gap: Loop, "warpGap", |p, d, key, f| f.name(key, p.gap.name(), d.gap.name()), |json, _, key| Loop::parse(name(json, key).unwrap_or_default()), |d, key, about, f| f.manual(key, Json::from(format!("rest, forward or backAndForth, default {}", d.gap.name())), about) => "what fills a gap when the song runs slower, silence, the segment's second half again, or that half back and forth";
+    own gap: Loop, "warpGap", |p, d, key, f| f.name(key, p.gap.name(), d.gap.name()), |json, _, key| Loop::parse(name(json, key).unwrap_or_default()), |d, key, about, f| f.manual(key, one_of(&Loop::ALL.map(Loop::name), d.gap.name()), about) => "what fills a gap when the song runs slower, silence, the segment's second half again, or that half back and forth";
     number envelope, "warpEnvelope", 0.0..=f64::from(ENVELOPE_MAX) => "with warpGap rest, how long each transient holds, 100 to the next";
 });
 

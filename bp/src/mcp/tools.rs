@@ -268,8 +268,8 @@ fn past_list(document: &Json, steps: &[String]) -> bool {
 }
 
 fn default_in(line: &str) -> Option<Json> {
-    if let Some(numbers) = path::listed_numbers(line) {
-        return Some(Json::Array(numbers));
+    if let Some(defaults) = path::set_defaults(line) {
+        return Some(Json::Array(defaults));
     }
     let (_, rest) = line.split_once("default ")?;
     let said = rest.split([':', ';']).next()?.trim();

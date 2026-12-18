@@ -8,7 +8,7 @@ use sdk::schema::{Fields, bounded, either, one_of};
 const ABOUT: [&str; 7] = [
     "Project schema; each list opens with its description, then item shapes.",
     "Unit suffixes: Ms, S, Hz, Db, Bpm, Beats, Seconds, Semitones, Cents, Octaves, Times.",
-    "Omitted keys take defaults; unknown keys are ignored; out-of-range numbers clamp.",
+    "Omitted keys take defaults; unknown keys are ignored; out-of-range numbers clamp; a name outside a key's one of or any of keeps what the key held, or its default where its object is written whole; names, and the app's labels for them, match in any case.",
     "References are zero-based list indices, a track's id standing in for its index; omit for none.",
     "Beats are song-relative, four per bar; note startBeat is clip-relative.",
     "Automation uses dotted paths, e.g. filter.cutoffHz; each row lists its lanes.",

@@ -508,6 +508,11 @@ pub fn knobs_of<P: Copy>(cells: &[Cell<P>], default: P, spell: impl Fn(&P, &P) -
     knobs(&params, default, spell)
 }
 
+pub fn menus_of<P: Copy>(cells: &[Cell<P>], default: P, spell: impl Fn(&P, &P) -> Json) -> Vec<Knob> {
+    let params: Vec<Param<P>> = cells.iter().filter_map(|cell| cell.menu.as_ref().map(|menu| Param::new(cell.param.band, cell.param.name, Field { get: menu.get, set: menu.set }, Scale::Steps(menu.options)))).collect();
+    knobs(&params, default, spell)
+}
+
 fn hides<P>(cells: &[Cell<P>], cell: &Cell<P>, patch: &P) -> bool {
     let closed = |tray: usize| {
         let mut openers = cells.iter().filter(|other| matches!(other.kind, Open(first, count) if (first..first + count).contains(&tray))).peekable();

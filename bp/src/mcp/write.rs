@@ -1,6 +1,6 @@
 use super::tools::{self, Host, flag_arg, revision_arg, text_arg};
 use super::identity::{self, DRAWN};
-use super::{aim, arrange, bands, counted, harmony, library, notes, path, presets};
+use super::{aim, arrange, bands, counted, harmony, library, notes, path, picks, presets};
 use crate::arp::Arp;
 use crate::grid::Marks;
 use sdk::json::{Json, tidy};
@@ -534,7 +534,9 @@ fn applied(host: &mut dyn Host, args: &Json) -> Result<String, String> {
         }
         numbering.check(asked, &at, pinned, &next);
         ids_given(asked, &at, &mut given)?;
-        let asked = &pinned_edit(asked, &at, &next)?;
+        let mut asked = pinned_edit(asked, &at, &next)?;
+        let picked = picks::settled(&mut asked, &at, &next, &manual, &preset_kind);
+        let asked = &asked;
         let own = done.len();
         for mut edit in edit(&*host, asked, at, &next, missing, &mut bounces, &fetch, open.as_ref())? {
             if edit.reread {
@@ -623,6 +625,7 @@ fn applied(host: &mut dyn Host, args: &Json) -> Result<String, String> {
             ledger.extend(poured, &next);
             edits.push(edit);
         }
+        ledger.differing.extend(picked);
         open.iter_mut().for_each(|open| open.follow(&next, asked));
     }
     seeds.restore(&mut next);

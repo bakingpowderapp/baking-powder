@@ -1,4 +1,4 @@
-use super::{MOST_REPLY_BYTES, counted};
+use super::{MOST_REPLY_BYTES, counted, picks};
 use crate::project::{Row, TRACKS, is_track_id};
 use crate::theory::pitch_class_name;
 use sdk::json::{self, Json, tidy};
@@ -26,6 +26,7 @@ const MASTER: &str = "master";
 const LANES: [&str; 2] = ["curves", "lfos"];
 const ROW: &str = "row";
 const NUMBERS: &str = "numbers";
+const NAMES: &str = "names";
 
 pub(super) fn steps(path: &str) -> Vec<String> {
     path.split(['/', '.', '[', ']']).filter(|step| !step.is_empty()).map(String::from).collect()
@@ -260,7 +261,7 @@ pub(super) fn defaulted<'a>(document: &'a Json, steps: &[String], manual: &Json)
 fn list_length(entry: &Json) -> Option<usize> {
     match entry {
         Json::Array(shapes) => set_count(shapes.first()?.as_str()?),
-        Json::String(line) => numbers_count(line),
+        Json::String(line) => set_length(line),
         _ => None,
     }
 }
@@ -268,7 +269,7 @@ fn list_length(entry: &Json) -> Option<usize> {
 fn list_defaults(entry: &Json) -> Option<Vec<Json>> {
     match entry {
         Json::Array(_) => list_length(entry).map(|length| vec![Json::Object(Vec::new()); length]),
-        Json::String(line) => listed_numbers(line),
+        Json::String(line) => set_defaults(line),
         _ => None,
     }
 }
@@ -279,17 +280,19 @@ fn set_count(about: &str) -> Option<usize> {
     words.next().filter(|word| *word != "to").map(|_| count)
 }
 
-fn numbers_count(line: &str) -> Option<usize> {
-    line.split_whitespace().nth(1).filter(|word| *word == NUMBERS).and_then(|_| set_count(line))
+fn set_length(line: &str) -> Option<usize> {
+    line.split_whitespace().nth(1).filter(|word| [NUMBERS, NAMES].contains(word)).and_then(|_| set_count(line))
 }
 
-pub(super) fn listed_numbers(line: &str) -> Option<Vec<Json>> {
-    let count = numbers_count(line)?;
+pub(super) fn set_defaults(line: &str) -> Option<Vec<Json>> {
+    let count = set_length(line)?;
+    let named = line.split_whitespace().nth(1) == Some(NAMES);
     let said = line.split_once("default ")?.1.split([':', ';']).next()?;
-    let numbers = said.split(',').map(|number| number.trim().parse::<f64>().ok().map(Json::Number)).collect::<Option<Vec<Json>>>()?;
-    match numbers.as_slice() {
+    let item = |word: &str| if named { Some(Json::from(word.trim())) } else { word.trim().parse::<f64>().ok().map(Json::Number) };
+    let defaults = said.split(',').map(item).collect::<Option<Vec<Json>>>()?;
+    match defaults.as_slice() {
         [one] => Some(vec![one.clone(); count]),
-        _ => (numbers.len() == count).then_some(numbers),
+        _ => (defaults.len() == count).then_some(defaults),
     }
 }
 
@@ -492,9 +495,15 @@ pub(super) fn differences<'a>(sent: &Json, kept: Option<&Json>, manual: Option<&
         None => format!("written {}", short(sent)),
     };
     let listed = |items: &[Json]| format!("{} {}", counted(items.len(), "item"), if own(at).is_some() { "sent" } else { "written" });
-    let worded = || match (sent, manual.and_then(Json::as_str)) {
-        (Json::Number(number), Some(line)) if line.starts_with(TEXT) => format!("; it is text, so send \"{}\"", json::number(*number)),
-        _ => String::new(),
+    let worded = || {
+        let line = manual.and_then(Json::as_str);
+        if let Some(offered) = line.and_then(|line| picks::refused(line, sent)) {
+            return format!("; send one of {offered}");
+        }
+        match (sent, line) {
+            (Json::Number(number), Some(line)) if line.starts_with(TEXT) => format!("; it is text, so send \"{}\"", json::number(*number)),
+            _ => String::new(),
+        }
     };
     match (sent, kept) {
         (Json::Null, _) => {}
@@ -512,7 +521,7 @@ pub(super) fn differences<'a>(sent: &Json, kept: Option<&Json>, manual: Option<&
                 }
             }
         }
-        (Json::Array(items), None) => match manual.and_then(Json::as_str).and_then(listed_numbers) {
+        (Json::Array(items), None) => match manual.and_then(Json::as_str).and_then(set_defaults) {
             Some(defaults) => differences(sent, Some(&Json::Array(defaults)), manual, at, own, out),
             None => {
                 let mut inner = Vec::new();
@@ -567,7 +576,7 @@ fn item_manual<'a>(manual: Option<&'a Json>, item: &Json) -> Option<&'a Json> {
     }
 }
 
-fn shape<'a>(list: &'a Json, item: &Json) -> Option<&'a Json> {
+pub(super) fn shape<'a>(list: &'a Json, item: &Json) -> Option<&'a Json> {
     let shapes = list.as_array()?.get(1..)?;
     if let [only] = shapes {
         return Some(only);
@@ -576,7 +585,7 @@ fn shape<'a>(list: &'a Json, item: &Json) -> Option<&'a Json> {
     shapes.iter().find(|shape| shape.get("kind").and_then(Json::as_str) == Some(kind))
 }
 
-fn default_of(line: &str) -> Option<&str> {
+pub(super) fn default_of(line: &str) -> Option<&str> {
     line.split_once("default ").and_then(|(_, rest)| rest.split([':', ';', ',']).next()).map(str::trim)
 }
 

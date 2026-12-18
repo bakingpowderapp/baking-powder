@@ -150,7 +150,7 @@ macro_rules! effects {
                 &spelled[self as usize]
             }
 
-            fn faced(self) -> &'static [Knob] {
+            pub fn faced(self) -> &'static [Knob] {
                 static FACED: [OnceLock<Vec<Knob>>; Kind::COUNT] = [const { OnceLock::new() }; Kind::COUNT];
                 FACED[self as usize].get_or_init(|| match self {
                     $(Kind::$kind => sdk::face::knobs_of(<params::$kind as sdk::face::Cells>::CELLS, params::$kind::DEFAULT, spelled::<params::$kind>),)+

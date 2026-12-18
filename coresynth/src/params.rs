@@ -512,6 +512,11 @@ pub fn knobs() -> &'static [Knob] {
     KNOBS.get_or_init(|| param::knobs(&face::listed(PARAMS), Params::DEFAULT, spelled))
 }
 
+pub fn labelled() -> &'static [Knob] {
+    static LABELLED: OnceLock<Vec<Knob>> = OnceLock::new();
+    LABELLED.get_or_init(|| face::knobs_of(&CORE, Params::DEFAULT, spelled).into_iter().chain(face::menus_of(&CORE, Params::DEFAULT, spelled)).collect())
+}
+
 pub fn manual(fields: &mut Fields) {
     let described = face::described(&CORE, Params::DEFAULT, spelled);
     let describe = |path: &str| keyed_description(path).map_or_else(|| face::description(&described, path), String::from);

@@ -278,6 +278,7 @@ pub struct Knob {
     pub scale: Scale,
     pub spell: fn(f64) -> f64,
     pub read: fn(f64) -> f64,
+    pub stored: Vec<Json>,
 }
 
 impl Knob {
@@ -291,14 +292,33 @@ impl Knob {
             None => self.scale.travel((self.read)(value)),
         }
     }
+
+    pub fn picks(&self) -> bool {
+        let named = |value: &Json| matches!(value, Json::String(_) | Json::Null);
+        let distinct = self.stored.iter().enumerate().all(|(at, value)| !self.stored[..at].contains(value));
+        self.stored.len() == self.scale.steps() && self.stored.iter().any(|value| matches!(value, Json::String(_))) && self.stored.iter().all(named) && distinct
+    }
+
+    pub fn listed(&self) -> Vec<&str> {
+        let words = self.scale.words();
+        if !self.picks() {
+            return words.to_vec();
+        }
+        self.stored.iter().zip(words).map(|(value, word)| value.as_str().unwrap_or(word)).collect()
+    }
+
+    pub fn named(&self, text: &str) -> Option<&Json> {
+        let step = self.scale.words().iter().position(|word| word.eq_ignore_ascii_case(text))?;
+        self.stored.get(step).filter(|_| self.picks())
+    }
 }
 
 const PROBES: [f64; 3] = [0.2, 0.5, 0.8];
 
 pub fn lanes(knobs: &[Knob]) -> Json {
-    let listed = |knob: &Knob| match knob.scale.words() {
+    let listed = |knob: &Knob| match knob.listed().as_slice() {
         [] => knob.path.clone(),
-        words => format!("{} ({})", knob.path, words.join("|")),
+        steps => format!("{} ({})", knob.path, steps.join("|")),
     };
     let paths: Vec<String> = knobs.iter().map(listed).collect();
     Json::from(format!("the keys a curve or LFO lane may move, by path, a stepped key with its steps in brackets: {}", paths.join(", ")))
@@ -320,9 +340,15 @@ pub fn knobs<P: Copy>(params: &[Param<P>], default: P, spell: impl Fn(&P, &P) ->
             spell(&far, &near).changed(&spell(&near, &far))
         })
     };
+    let stored = |param: &Param<P>, path: &str| -> Vec<Json> {
+        let steps = param.scale.steps();
+        let step = |step: usize| turned(param, step_travel(steps, step));
+        (0..steps).map(|own| spell(&step(own), &step(usize::from(own == 0))).at(path).cloned().unwrap_or(Json::Null)).collect()
+    };
     let found = params.iter().filter_map(|param| {
         let path = param.path.map(String::from).or_else(|| probed(param))?;
-        Some(Knob { path, band: param.band, name: param.name, scale: param.scale, spell: param.spell, read: param.read })
+        let stored = stored(param, &path);
+        Some(Knob { path, band: param.band, name: param.name, scale: param.scale, spell: param.spell, read: param.read, stored })
     });
     found.collect()
 }

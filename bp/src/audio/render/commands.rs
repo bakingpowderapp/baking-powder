@@ -204,11 +204,12 @@ impl Renderer {
                 if let Some(cell) = self.table.tracks.get(track)
                     && let Some(mut strip) = hold(&cell.strip)
                 {
-                    strip.gain.set(gain);
                     if strip.unplayed() {
+                        strip.gain.set(gain);
                         strip.heard.snap(heard);
                         strip.pours.snap(pours);
                     } else {
+                        strip.gain.glide(gain, mix_glide(sample_rate));
                         strip.heard.turn(heard, sample_rate);
                         strip.pours.turn(pours, sample_rate);
                     }
@@ -224,7 +225,8 @@ impl Renderer {
                     strip.sends = amounts;
                 }
             }
-            Message::Master { gain } => self.master.set(gain),
+            Message::Master { gain } if self.unplayed() => self.master.set(gain),
+            Message::Master { gain } => self.master.glide(gain, mix_glide(self.sample_rate)),
             Message::PreviewGain { gain } => self.preview_gain = gain,
             Message::PreviewFrom { to } => {
                 if let Some(preview) = &mut self.preview {
@@ -232,10 +234,21 @@ impl Renderer {
                 }
             }
             Message::Return { send, gain } => {
+                let (unplayed, span) = (self.unplayed(), mix_glide(self.sample_rate));
                 if let Some(cell) = self.table.sends.get(send)
                     && let Some(mut ret) = grab(&cell.strip)
                 {
-                    ret.gain.set(gain);
+                    if unplayed {
+                        ret.gain.set(gain);
+                    } else {
+                        ret.gain.glide(gain, span);
+                    }
+                }
+            }
+            Message::SendSolo { send } if self.unplayed() => {
+                self.direct.snap(send.is_none());
+                for (index, gate) in self.returned.iter_mut().enumerate() {
+                    gate.snap(send.is_none_or(|solo| solo == index));
                 }
             }
             Message::SendSolo { send } => {
@@ -417,12 +430,22 @@ impl Renderer {
         }
     }
 
+    fn unplayed(&self) -> bool {
+        self.table.generation.load(Ordering::Relaxed) == 0
+    }
+
     fn settle_mix(&mut self) {
         for cell in self.table.tracks.iter().take(self.count) {
             if let Some(mut strip) = hold(&cell.strip) {
                 strip.settle_mix();
             }
         }
+        for cell in &self.table.sends {
+            if let Some(mut ret) = grab(&cell.strip) {
+                ret.gain.settle();
+            }
+        }
+        self.master.settle();
         self.direct.settle();
         for gate in &mut self.returned {
             gate.settle();

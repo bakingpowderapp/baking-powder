@@ -22,6 +22,12 @@ const SMOOTHING: f32 = 0.25;
 
 const LEVEL_GLIDE_SECONDS: f64 = 0.005;
 
+const MIX_GLIDE_SECONDS: f64 = 0.01;
+
+pub(super) fn mix_glide(sample_rate: f64) -> usize {
+    ((MIX_GLIDE_SECONDS * sample_rate).round() as usize).max(1)
+}
+
 fn empty_rows() -> Rows {
     std::array::from_fn(|_| Mutex::new(None))
 }
@@ -55,6 +61,16 @@ impl Fader {
 
     pub(super) fn sweep(&mut self, from: f32, to: f32, frames: usize) {
         *self = Fader { from, to, over: frames, done: 0 };
+    }
+
+    pub(super) fn glide(&mut self, gain: f32, frames: usize) {
+        if gain != self.to {
+            self.sweep(self.at(0), gain, frames);
+        }
+    }
+
+    pub(super) fn settle(&mut self) {
+        self.set(self.to);
     }
 
     pub(super) fn at(&self, frame: usize) -> f32 {
@@ -184,6 +200,7 @@ impl Strip {
     }
 
     pub(super) fn settle_mix(&mut self) {
+        self.gain.settle();
         self.heard.settle();
         self.pours.settle();
     }

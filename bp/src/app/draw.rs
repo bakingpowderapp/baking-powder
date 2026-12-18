@@ -92,16 +92,6 @@ impl App {
         self.draw_control(self.export_button(), BORDER, CANCEL, false, self.hover == Hover::Cancel, false);
     }
 
-    pub fn screenshot(&mut self, width: i32, height: i32, scale: i32) -> Vec<u8> {
-        let window = (self.width, self.height);
-        let theme = self.theme();
-        self.typed_mut().for_each(Typed::show_caret);
-        let mut png = Png::new(width, height, scale);
-        png.paint(self.draw(width, height), theme);
-        (self.width, self.height) = window;
-        png.finish()
-    }
-
     pub(super) fn draw_main(&mut self) {
         if self.roll_big() {
             self.list.frame(self.stage_rect(), BORDER, Tone::Ink100);

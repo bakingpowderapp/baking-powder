@@ -11,7 +11,7 @@ use objc::{Bool, NO, NSPoint, NSRect, Sel, YES, alloc, class, id, msg, nil, nsst
 use std::cell::{Cell, RefCell};
 use std::ffi::{CString, c_void};
 use drag::{drag_out, dragging_entered, perform_drag_operation, source_operation_mask};
-use files::{Told, default_path, finish_writes, hold_folders, keep_access, list, listing, open, own_path, read_file, relocate, reveal, scan, session_path, settle_lists, settle_scans, settle_writes, stow, sweep, trash, write_later, write_own};
+use files::{Told, default_path, finish_writes, hold_folders, keep_access, list, open, own_path, read_file, relocate, reveal, scan, session_path, settle_lists, settle_scans, settle_writes, stow, sweep, trash, write_later, write_own};
 use panels::{ask_later, export_panel, folder_panel, panel, save_file, string_of};
 
 pub(crate) type CGContextRef = *mut c_void;
@@ -591,32 +591,6 @@ fn main_menu() -> id {
     bar
 }
 
-fn screenshot(arguments: &[String]) -> Result<(), String> {
-    let usage = || String::from("usage: baking-powder --screenshot WIDTHxHEIGHT@SCALE FILE.png");
-    let [size, path] = arguments else {
-        return Err(usage());
-    };
-    let (size, scale) = size.split_once('@').ok_or_else(usage)?;
-    let (width, height) = size.split_once('x').ok_or_else(usage)?;
-    let parse = |text: &str| text.parse::<i32>().ok().filter(|&value| value > 0).ok_or_else(usage);
-    let (width, height, scale) = (parse(width)?, parse(height)?, parse(scale)?);
-    SIZED.with(|cell| cell.set(true));
-    begin();
-    loop {
-        serve();
-        let pending = listing();
-        if !settle_lists() && !pending {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(1));
-    }
-    let png = with_app(|app| app.screenshot(width, height, scale));
-    if let Some(directory) = std::path::Path::new(path).parent() {
-        let _ = std::fs::create_dir_all(directory);
-    }
-    std::fs::write(path, png).map_err(|error| format!("{path}: {error}"))
-}
-
 fn sized(arguments: &[String]) -> Result<Option<(f64, f64)>, String> {
     let Some(at) = arguments.iter().position(|argument| argument == "--size") else {
         return Ok(None);
@@ -629,13 +603,6 @@ fn sized(arguments: &[String]) -> Result<Option<(f64, f64)>, String> {
 
 pub fn run() {
     let arguments: Vec<String> = std::env::args().collect();
-    if let Some(at) = arguments.iter().position(|argument| argument == "--screenshot") {
-        if let Err(problem) = screenshot(&arguments[at + 1..]) {
-            eprintln!("{problem}");
-            std::process::exit(1);
-        }
-        return;
-    }
     let sized = match sized(&arguments) {
         Ok(sized) => sized,
         Err(problem) => {

@@ -7,7 +7,7 @@ use std::collections::HashSet;
 use std::ffi::{CStr, CString};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Sender, channel};
 use std::thread::JoinHandle;
 
@@ -29,7 +29,6 @@ static WRITES: AtomicU64 = AtomicU64::new(0);
 static SCANNED: Mutex<Vec<(String, Vec<Found>)>> = Mutex::new(Vec::new());
 static LISTER: Mutex<Option<Sender<String>>> = Mutex::new(None);
 static LISTED: Mutex<Vec<(String, Vec<Found>)>> = Mutex::new(Vec::new());
-static LISTING: AtomicUsize = AtomicUsize::new(0);
 static SEEN: Mutex<Seen> = Mutex::new(Seen::NONE);
 
 fn locked<T>(lock: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -223,7 +222,6 @@ fn listed(path: String, found: Vec<Found>) {
 
 pub(crate) fn list(path: String) {
     hold_access(&path);
-    LISTING.fetch_add(1, Ordering::Relaxed);
     let mut lister = locked(&LISTER);
     if lister.is_none() {
         let (sender, paths) = channel::<String>();
@@ -246,15 +244,10 @@ pub(crate) fn list(path: String) {
     }
 }
 
-pub(crate) fn listing() -> bool {
-    LISTING.load(Ordering::Relaxed) > 0
-}
-
 pub(crate) fn settle_lists() -> bool {
     let done = std::mem::take(&mut *locked(&LISTED));
     let any = !done.is_empty();
     for (path, found) in done {
-        LISTING.fetch_sub(1, Ordering::Relaxed);
         with_app(|app| app.listed(&path, found));
     }
     any

@@ -18,7 +18,6 @@ use crate::arp;
 use crate::mcp;
 use crate::midi;
 use crate::palette::{Palette, SCALE as PALETTE_SCALE, Up};
-use crate::png::Png;
 use crate::project::{Aim, Automation, BEATS_PER_BAR, Bus, CHAINS, Ceiling, Chord, Clip, Copied, Cores, Curve, DECKS, DEFAULT_BPM, DELAY_MS, Denial, Document, Fade, Fades, File, Grip, Host, LONGEST_TICKS, Landed, LaneLfo, Layer, LfoField, NO_ROOM, Node, Note, Passage, Piece, Plan, Preset, Project, RACK_ROWS, Row, SEND_COUNT, SEND_NAMES, Slope, SongNote, Sounding, Span, TICKS_PER_BAR, TICKS_PER_BEAT, Track, VELOCITY, bands_below, beats, bend_through, gain_to_position, group, heard_at, level_among, moved_index, next_times, pitch_range, position_to_gain, room, settle_chains, split, taken, ticks, top_of, tops, travel_at};
 use crate::project::codec::wave_names;
 use crate::rack::{self, Action, Offer, Pick, Rack};

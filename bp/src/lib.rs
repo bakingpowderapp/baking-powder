@@ -25,7 +25,6 @@ pub(crate) mod midi;
 pub use sdk::notes;
 pub(crate) mod palette;
 pub use sdk::param;
-pub(crate) mod png;
 pub mod project;
 pub mod rack;
 pub mod record;

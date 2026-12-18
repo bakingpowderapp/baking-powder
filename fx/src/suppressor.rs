@@ -279,6 +279,7 @@ pub struct Suppressor {
     wet_l: Vec<f32>,
     wet_r: Vec<f32>,
     silence: Silence,
+    stopped: bool,
     half: usize,
     plain_l: Ring,
     plain_r: Ring,
@@ -479,6 +480,7 @@ impl Unit for Suppressor {
             wet_l: vec![0.0; room],
             wet_r: vec![0.0; room],
             silence: Silence::default(),
+            stopped: true,
             half,
             plain_l: Ring::new(half + 2),
             plain_r: Ring::new(half + 2),
@@ -489,7 +491,7 @@ impl Unit for Suppressor {
     }
 
     fn restart(&mut self) {
-        if !self.silence.lasting(self.sample_rate) {
+        if !self.stopped && !self.silence.lasting(self.sample_rate) {
             return;
         }
         self.ring_l.clear();
@@ -525,10 +527,11 @@ impl Unit for Suppressor {
         Some(&self.shown)
     }
 
-    fn process(&mut self, l: &mut [f32], r: &mut [f32], params: &params::Suppressor, wet: f32, _: &Clock) {
+    fn process(&mut self, l: &mut [f32], r: &mut [f32], params: &params::Suppressor, wet: f32, clock: &Clock) {
         let n = l.len().min(r.len());
         let (l, r) = (&mut l[..n], &mut r[..n]);
         sanitize(l, r);
+        self.stopped = clock.beat.is_none();
         let quiet = Silence::trailing(l, r);
         let mut start = 0;
         while start < n {

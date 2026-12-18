@@ -388,6 +388,10 @@ impl App {
         Column::all().find(|&column| self.column_rack(column).panel_open())
     }
 
+    pub(super) fn close_search(&mut self, column: Column) -> bool {
+        self.column_parts(column).0.close_panel()
+    }
+
     pub(super) fn typing_column(&self) -> Option<Column> {
         Column::all().filter(|_| self.core_shown()).find(|&column| self.column_rack(column).typing())
     }

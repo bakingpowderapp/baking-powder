@@ -313,7 +313,7 @@ impl App {
     pub(super) fn stock_key(&mut self, key: Key, repeat: bool) -> Option<bool> {
         let panel = self.stock?;
         match key {
-            Key::Escape | Key::Return => {
+            Key::Return => {
                 self.stock = None;
                 Some(true)
             }

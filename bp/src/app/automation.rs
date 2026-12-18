@@ -418,6 +418,14 @@ impl App {
         changed
     }
 
+    pub(super) fn close_lfo_list(&mut self, lane: usize) -> bool {
+        let closed = self.lfo_face.close_panel();
+        if !self.project.lock && let Some((host, armed)) = self.automations().get(lane).cloned() {
+            self.settle_lane(host, &armed, true);
+        }
+        closed
+    }
+
     pub(super) fn lfo_hover(&mut self, x: i32, y: i32) -> bool {
         if self.lfo_face.dragging() {
             let Some(row) = self.lfo_strip else {

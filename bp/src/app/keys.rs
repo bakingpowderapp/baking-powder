@@ -95,6 +95,9 @@ impl App {
             }
             return changed;
         }
+        if key == Key::Escape && let Some(list) = self.open_list() {
+            return self.close_list(list);
+        }
         match (key, command) {
             (Key::Char('z'), true) if !self.dragging() => {
                 let step = if shift { self.history.redo() } else { self.history.undo() };
@@ -130,7 +133,7 @@ impl App {
             }
             (Key::Char('j' | 'f' | 'i' | 'd' | 'u' | 'g' | 'v'), true) if self.browser_big() => false,
             (Key::Char('j'), true) if !self.dragging() => self.join(),
-            (Key::Char('f'), true) if !self.dragging() => self.search_rack(),
+            (Key::Char('f'), true) if !self.dragging() => self.open_alone(App::search_rack),
             (Key::Char('i'), true) if !self.dragging() => self.insert_silence(),
             (Key::Char('d'), true) if !self.dragging() => self.duplicate(),
             (Key::Char('u'), true) if !self.dragging() => self.quantize(),

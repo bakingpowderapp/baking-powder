@@ -465,6 +465,10 @@ impl Rack {
         self.panel.is_some()
     }
 
+    pub fn close_panel(&mut self) -> bool {
+        self.panel.take().is_some()
+    }
+
     pub fn on_panel(&self, x: i32, y: i32) -> bool {
         self.panel.is_some() && self.menu_rect().contains(x, y)
     }

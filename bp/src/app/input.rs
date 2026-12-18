@@ -378,6 +378,27 @@ impl App {
         self.wave_face.panel_open().then_some(List::Wave)
     }
 
+    pub(super) fn close_list(&mut self, list: List) -> bool {
+        match list {
+            List::Menu(_) => self.menu.take().is_some(),
+            List::Save => self.save.take().is_some(),
+            List::Stock(_) => self.stock.take().is_some(),
+            List::Face => self.face.close_panel(),
+            List::Column(column) => self.close_search(column),
+            List::Lfo(lane) => self.close_lfo_list(lane),
+            List::Wave => self.wave_face.close_panel(),
+        }
+    }
+
+    pub(super) fn open_alone(&mut self, open: impl FnOnce(&mut App) -> bool) -> bool {
+        let was = self.open_list();
+        let opened = open(self);
+        if opened && let Some(was) = was {
+            self.close_list(was);
+        }
+        opened
+    }
+
     fn list_hover(&self, list: List, x: i32, y: i32) -> Option<Hover> {
         match list {
             List::Menu(menu) => (0..self.menu_labels(menu).len()).find(|&index| self.menu_item(menu, index).contains(x, y)).map(Hover::Item),

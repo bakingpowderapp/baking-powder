@@ -199,6 +199,7 @@ struct Sound {
     comp: f64,
     stepped: Stepped,
     sign: f64,
+    fm_turns: f64,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -217,7 +218,6 @@ struct Block {
     drift: DriftPlan,
     scatter: ScatterPlan,
     heat: HeatPlan,
-    fm_turns: [f64; OSCS],
     fm_linear: [bool; OSCS],
     sync: [bool; OSCS],
     sync_phase: [f64; OSCS],
@@ -343,6 +343,10 @@ fn mod_levels(modulation: &Modulation) -> [f64; OSCS] {
 
 fn sign(osc: &Osc) -> f64 {
     if osc.invert { -1.0 } else { 1.0 }
+}
+
+fn fm_turns(fm: f64) -> f64 {
+    fm * FM_MAX_RADIANS / (2.0 * PI)
 }
 
 fn level_target(osc: usize) -> Target {
@@ -742,7 +746,7 @@ impl Core {
                 let mut b = 0.0;
                 let synced = c.sync[osc];
                 if c.carrier[osc] {
-                    let fm_turns = c.fm_turns[osc] + m.fm[osc];
+                    let fm_turns = sound[osc].fm_turns + m.fm[osc];
                     let (fm_turns, deviation) = if c.fm_linear[osc] { (0.0, fm_turns * LINEAR_FM_PER_TURN) } else { (fm_turns, 0.0) };
                     for (u, modulator) in (0..c.unison[osc]).zip(mod_values[..unison_mod].iter().copied().cycle()) {
                         let sub = &mut v.subs[osc][u];

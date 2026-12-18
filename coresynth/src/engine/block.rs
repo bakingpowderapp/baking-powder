@@ -18,7 +18,7 @@ impl Core {
         let mod_level = mod_levels(&modulation);
         let mod_tune = modulation.tunes();
         let pure: [bool; OSCS] = std::array::from_fn(|k| oscs[k].pure());
-        let fm_on: [bool; OSCS] = std::array::from_fn(|k| oscs[k].fm > 0.0 || p.motion.moves(Target::fm_of(k)));
+        let fm_on: [bool; OSCS] = std::array::from_fn(|k| oscs[k].fm > 0.0 || p.motion.moves(Target::fm_of(k)) || self.ramps.fm_leaving(k));
         let noise = p.noise;
         if noise.on && !self.last_noise_on {
             self.noise_smooth = NoiseSmooth { level: noise.level, tone: noise.tone, width: noise.width, high_pass_hz: noise.high_pass_hz, low_pass_hz: noise.low_pass_hz };
@@ -156,7 +156,6 @@ impl Core {
             drift,
             scatter: ScatterPlan::of(&p.analog),
             heat: self.curves.heat.plan(&p.analog, &sources, n),
-            fm_turns: oscs.map(|osc| osc.fm * FM_MAX_RADIANS / (2.0 * PI)),
             fm_linear: oscs.map(|osc| osc.linear_fm),
             sync,
             sync_phase: oscs.map(|osc| osc.sync_phase),
@@ -165,7 +164,7 @@ impl Core {
             modulator,
             carrier,
             shapes,
-            sound: std::array::from_fn(|k| Sound { level: oscs[k].level, mod_level: mod_level[k], levels: levels[k], comp: comp[k], stepped: Stepped::of(&shapes[k], &levels[k]), sign: sign(&oscs[k]) }),
+            sound: std::array::from_fn(|k| Sound { level: oscs[k].level, mod_level: mod_level[k], levels: levels[k], comp: comp[k], stepped: Stepped::of(&shapes[k], &levels[k]), sign: sign(&oscs[k]), fm_turns: fm_turns(oscs[k].fm) }),
             swaying: std::array::from_fn(|k| self.ramps.moving(k)),
             edge,
             edged,

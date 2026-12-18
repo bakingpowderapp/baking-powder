@@ -839,11 +839,12 @@ impl App {
 
     fn land_score(&mut self, landing: Landing, parts: &[midi::Part], stem: &str) {
         let landing = self.checked(landing, browser::Kind::Midi);
-        let start = landing.tick.max(0);
-        if start >= LONGEST_TICKS {
+        let (start, limit) = (landing.tick.max(0), self.project.limit());
+        if start >= limit {
+            self.no_room(stem);
             return;
         }
-        let clip = |name: String, part: &midi::Part| Clip::midi(start, name, part.notes.clone(), part.length);
+        let clip = |name: String, part: &midi::Part| Clip::midi_within(start, name, part.notes.clone(), part.length, limit);
         let at = landing.at.min(self.project.tracks.len());
         let mut parts = parts.iter();
         let mut placed = Vec::new();
@@ -887,7 +888,8 @@ impl App {
             None => (wave.seconds() * bpm / 60.0 * f64::from(TICKS_PER_BEAT)).ceil().max(1.0) as i32,
         };
         let mut clip = Clip::audio(landing.tick.max(0), length, String::from(name), String::from(name));
-        if clip.start > LONGEST_TICKS - clip.length {
+        if clip.start > self.project.limit() - clip.length {
+            self.no_room(name);
             return;
         }
         if let (Some(tempo), Some(file)) = (tempo, &mut clip.file) {

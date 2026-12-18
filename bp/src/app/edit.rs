@@ -187,7 +187,9 @@ impl App {
                 };
                 self.roll.paste(&mut self.project.tracks[track].clips[index], &notes)
             }
+            Clipboard::Setting(setting) if self.core_shown() && self.carries_past_end(&setting.curves) => self.no_room("PASTE"),
             Clipboard::Setting(setting) => self.core_shown() && self.paste_setting(&setting),
+            Clipboard::Rows { rows, .. } if self.core_shown() && self.carries_past_end(rows.iter().flat_map(|copied| &copied.curves)) => self.no_room("PASTE"),
             Clipboard::Rows { rows, song, .. } => {
                 self.core_shown()
                     && match self.picking() {
@@ -201,8 +203,9 @@ impl App {
                     return false;
                 };
                 let span = pieces.iter().map(|(_, piece)| piece.clip.end()).max().unwrap_or(0);
-                if span > LONGEST_TICKS - at {
-                    return false;
+                let limit = self.project.limit();
+                if span > limit - at {
+                    return self.no_room("PASTE");
                 }
                 let carry = !self.project.lock;
                 let mut pasted = Vec::with_capacity(pieces.len());
@@ -220,7 +223,7 @@ impl App {
                     let copy = piece.shifted(at);
                     pasted.push((track, copy.clip.start));
                     let bpm = self.project.bpm;
-                    self.project.tracks[track].lay(copy, carry, bpm);
+                    self.project.tracks[track].lay_within(copy, carry, bpm, limit);
                 }
                 self.selection.clips = pasted;
                 if !self.selection.clips.is_empty() {
@@ -229,6 +232,9 @@ impl App {
                 true
             }
             Clipboard::Tracks { tracks, homes, song, .. } => {
+                if tracks.iter().filter_map(Track::material_end).any(|end| end > self.project.limit()) {
+                    return self.no_room("PASTE");
+                }
                 let at = self.selection.track + 1;
                 let added = self.paste_tracks(at, tracks, &homes, song);
                 if added > 0 {
@@ -238,6 +244,11 @@ impl App {
                 true
             }
         }
+    }
+
+    fn carries_past_end<'a>(&self, curves: impl IntoIterator<Item = &'a Curve>) -> bool {
+        let limit = self.project.limit();
+        !self.project.lock && curves.into_iter().flat_map(|curve| &curve.nodes).any(|node| node.tick > limit)
     }
 
     pub(super) fn settle_roll(&mut self) {
@@ -274,7 +285,7 @@ impl App {
             return false;
         };
         let clips = &self.project.tracks[track].clips;
-        let room = clips.get(index + 1).map_or(LONGEST_TICKS, |next| next.start) - clips[index].end();
+        let room = clips.get(index + 1).map_or(self.project.limit(), |next| next.start) - clips[index].end();
         let (changed, action) = self.roll.down(x, y, clicks, self.shift, &mut self.project.tracks[track].clips[index], room);
         match action {
             Some(roll::Action::Save) => {

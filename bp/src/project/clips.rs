@@ -414,7 +414,11 @@ impl Clip {
     }
 
     pub fn midi(start: i32, label: String, notes: Vec<Note>, until: f32) -> Clip {
-        let room = (LONGEST_TICKS - start).max(0);
+        Clip::midi_within(start, label, notes, until, LONGEST_TICKS)
+    }
+
+    pub fn midi_within(start: i32, label: String, notes: Vec<Note>, until: f32, limit: i32) -> Clip {
+        let room = (limit - start).max(0);
         let room_beats = beats(room) as f32;
         let notes: Vec<Note> = notes.into_iter().filter(|note| note.start < room_beats).map(|note| Note { length: note.length.min(room_beats - note.start), ..note }).collect();
         let end = notes.iter().map(|note| note.start + note.length).fold(0.0, f32::max);
@@ -655,23 +659,27 @@ impl Track {
         Piece { curves, edges, clip }
     }
 
-    pub fn lift(&mut self, start: i32, carry: bool) -> Option<Piece> {
+    pub fn lift(&mut self, start: i32, carry: bool, limit: i32) -> Option<Piece> {
         let index = self.clips.iter().position(|clip| clip.start == start)?;
         let clip = self.clips.remove(index);
         let piece = self.piece(clip, carry);
         if carry {
-            let reach = self.reach(piece.clip.end());
+            let reach = self.reach(piece.clip.end()).min(limit);
             self.automation.replace(start, reach, &[], &[]);
         }
         Some(piece)
     }
 
     pub fn lay(&mut self, piece: Piece, carry: bool, bpm: f64) {
+        self.lay_within(piece, carry, bpm, i32::MAX);
+    }
+
+    pub fn lay_within(&mut self, piece: Piece, carry: bool, bpm: f64, limit: i32) {
         let Piece { clip, curves, edges } = piece;
         let (start, end) = (clip.start, clip.end());
         self.place(clip, bpm);
         if carry {
-            let reach = self.reach(end);
+            let reach = self.reach(end).min(limit);
             self.automation.replace(start, reach, &edges, &curves);
         }
     }
@@ -828,6 +836,11 @@ impl Track {
         };
         clip.file = Some(cut);
         Ok(true)
+    }
+
+    pub fn material_end(&self) -> Option<i32> {
+        let nodes = self.automation.curves.iter().flat_map(|curve| &curve.nodes).map(|node| node.tick);
+        self.clips.iter().map(Clip::end).chain(nodes).max()
     }
 
     pub fn insert(&mut self, at: i32, by: i32, bpm: f64) {

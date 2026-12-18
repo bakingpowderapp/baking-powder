@@ -89,18 +89,20 @@ fn bar_above(beat: f64) -> i32 {
     (beat / f64::from(BEATS_PER_BAR)).ceil() as i32 * TICKS_PER_BAR
 }
 
-pub fn lay(clips: &[Clip], take: &[SongNote], grid: f64) -> Vec<Clip> {
+pub fn lay(clips: &[Clip], take: &[SongNote], grid: f64, limit: i32) -> Vec<Clip> {
+    let limit_beat = beats(limit);
     let notes: Vec<SongNote> = take
         .iter()
         .map(|note| {
             let start = snapped(note.start, grid);
-            SongNote { start, end: snapped(note.end, grid).max(start + grid), ..*note }
+            SongNote { start, end: snapped(note.end, grid).max(start + grid).min(limit_beat), ..*note }
         })
+        .filter(|note| note.start < limit_beat)
         .collect();
     let (Some(first), Some(last)) = (notes.iter().map(|note| note.start).min_by(f64::total_cmp), notes.iter().map(|note| note.end).max_by(f64::total_cmp)) else {
         return clips.to_vec();
     };
-    let (mut cursor, close) = (bar_below(first), bar_above(last));
+    let (mut cursor, close) = (bar_below(first), bar_above(last).min(limit));
     let starts_between = |from: i32, to: i32| notes.iter().any(|note| note.start >= beats(from) && note.start < beats(to));
     let mut laid = clips.to_vec();
     for (start, stop) in clips.iter().map(|clip| (clip.start, clip.end())).chain(std::iter::once((close, close))) {
@@ -114,5 +116,9 @@ pub fn lay(clips: &[Clip], take: &[SongNote], grid: f64) -> Vec<Clip> {
         }
     }
     laid.sort_by_key(|clip| clip.start);
-    flatten::overdub(&laid, &notes)
+    let mut dubbed = flatten::overdub(&laid, &notes);
+    for clip in dubbed.iter_mut().filter(|clip| clip.end() > limit) {
+        clip.resize(limit - clip.start);
+    }
+    dubbed
 }

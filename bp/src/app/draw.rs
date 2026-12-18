@@ -179,9 +179,8 @@ impl App {
         let Some(Drag::Chord(drag)) = self.drag else {
             return;
         };
-        match self.lane_target(drag.at) {
-            Some((track, lane)) => {
-                let clip = self.chord_clip(drag, lane.bar_at(drag.at.0).max(0));
+        match self.chord_landing(drag) {
+            Some((track, lane, clip)) => {
                 let range = self.project.tracks[track].pitch_range();
                 let bpm = self.project.bpm;
                 self.list.clip(Some(self.song_side(lane.rect.intersect(self.track_viewport()))));

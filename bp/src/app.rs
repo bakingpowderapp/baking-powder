@@ -113,6 +113,7 @@ const TOO_LONG: &str = "TOO LONG";
 const AUDIO: &str = "AUDIO";
 const MIDI: &str = "MIDI";
 const TRACK: &str = "TRACK";
+const SONG_END: &str = "SONG END";
 const ROW: &str = "ROW";
 const DEFAULT: &str = "DEFAULT";
 const LOAD: &str = "LOAD";

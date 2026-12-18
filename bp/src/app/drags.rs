@@ -302,14 +302,11 @@ impl App {
                 }
             }
             Drag::Chord(drag) => {
-                if let Some((track, lane)) = self.lane_target(drag.at)
+                if let Some((track, _, clip)) = self.chord_landing(drag)
                     && !self.project.tracks[track].audio
                 {
-                    let clip = self.chord_clip(drag, lane.bar_at(drag.at.0).max(0));
-                    if clip.start <= LONGEST_TICKS - clip.length {
-                        let bpm = self.project.bpm;
-                        self.project.tracks[track].place(clip, bpm);
-                    }
+                    let bpm = self.project.bpm;
+                    self.project.tracks[track].place(clip, bpm);
                 }
             }
         }

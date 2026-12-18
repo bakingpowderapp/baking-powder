@@ -166,8 +166,8 @@ impl App {
             return false;
         };
         let length = region.length();
-        if region.end + length > LONGEST_TICKS {
-            return false;
+        if region.end > self.project.limit() - length {
+            return self.no_room("DUPLICATE");
         }
         let passages = self.region_passages(&region);
         if self.lay_passages(passages, region.end).is_empty() {
@@ -215,8 +215,8 @@ impl App {
             (None, Some((track, tick))) if track < self.project.tracks.len() => (Some(track), tick),
             (None, _) => (self.landing(self.selection.track), self.play_from),
         };
-        if at + length > LONGEST_TICKS {
-            return false;
+        if at > self.project.limit() - length {
+            return self.no_room("PASTE");
         }
         let mut targets = Vec::with_capacity(passages.len());
         for (covered, passage) in passages {

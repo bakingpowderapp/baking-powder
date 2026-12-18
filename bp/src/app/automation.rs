@@ -28,9 +28,9 @@ pub(super) enum AutoDrag {
     Bend { at: f64, travel: f64, y: i32 },
 }
 
-pub(super) fn neighbors(nodes: &[Node], tick: i32) -> (i32, i32) {
+pub(super) fn neighbors(nodes: &[Node], tick: i32, limit: i32) -> (i32, i32) {
     let lo = nodes.iter().map(|node| node.tick).filter(|node| *node < tick).max().map_or(0, |node| node + 1);
-    let hi = nodes.iter().map(|node| node.tick).filter(|node| *node > tick).min().map_or(i32::MAX, |node| node - 1);
+    let hi = nodes.iter().map(|node| node.tick).filter(|node| *node > tick).min().map_or(limit.max(tick), |node| node - 1);
     (lo, hi)
 }
 
@@ -203,7 +203,7 @@ impl App {
                 self.project.automation_mut(host).remove_node(&armed.aim, armed.lfo, held.tick);
                 return true;
             }
-            let (lo, hi) = neighbors(&nodes, held.tick);
+            let (lo, hi) = neighbors(&nodes, held.tick, self.project.limit());
             self.drag = Some(Drag::Auto { host, armed, slot, drag: AutoDrag::Node { tick: held.tick, lo, hi, travel: held.travel, bend: held.bend, grab: 0 } });
             return true;
         }
@@ -214,7 +214,7 @@ impl App {
             self.drag = self.bend_down(host, &armed, lane, (x, y), clicks, &nodes).map(|drag| Drag::Auto { host, armed, slot, drag });
             return true;
         }
-        let tick = lane.snapped(x).max(0);
+        let tick = lane.snapped(x).clamp(0, self.project.limit());
         let travel = self.line_travel(host, &armed, &nodes, tick);
         let bend = match nodes.iter().find(|node| node.tick == tick) {
             Some(held) => held.bend,
@@ -222,7 +222,7 @@ impl App {
             None => self.split_bow(host, &armed, &nodes, Node { tick, travel, bend: 0.0 }),
         };
         self.project.automation_mut(host).set_node(&armed.aim, armed.lfo, steps, Node { tick, travel, bend });
-        let (lo, hi) = neighbors(&nodes, tick);
+        let (lo, hi) = neighbors(&nodes, tick, self.project.limit());
         self.drag = Some(Drag::Auto { host, armed, slot, drag: AutoDrag::Node { tick, lo, hi, travel, bend, grab: y - auto_y(lane, travel) } });
         true
     }

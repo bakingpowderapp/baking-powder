@@ -77,8 +77,10 @@ impl App {
             return false;
         };
         let (at, by) = (range.start, range.end - range.start);
-        if self.reach_after(at).is_some_and(|reach| reach > LONGEST_TICKS - by) {
-            return false;
+        let limit = self.project.limit();
+        let past = |end: i32| end > limit - by;
+        if self.reach_after(at).is_some_and(past) || (self.project.has_firm_end() && past(range.end)) {
+            return self.no_room("INSERT SILENCE");
         }
         self.project.insert_time(at, by);
         let shifted = |tick: i32| if tick >= at { tick + by } else { tick };
@@ -194,16 +196,22 @@ impl App {
         };
         let end = picked.iter().map(|(_, piece)| piece.clip.end()).max().unwrap_or(first);
         let span = end - first;
-        if span > LONGEST_TICKS - end {
-            return false;
+        let limit = self.project.limit();
+        if span > limit - end {
+            return self.no_room("DUPLICATE");
         }
         let (bpm, carry) = (self.project.bpm, !self.project.lock);
         self.selection.clips.clear();
         for (track, piece) in picked {
             let copy = piece.shifted(span);
             self.selection.clips.push((track, copy.clip.start));
-            self.project.tracks[track].lay(copy, carry, bpm);
+            self.project.tracks[track].lay_within(copy, carry, bpm, limit);
         }
+        true
+    }
+
+    pub(super) fn no_room(&mut self, name: &str) -> bool {
+        self.notice = Some(Notice { band: SONG_END, name: String::from(name), reason: NO_ROOM });
         true
     }
 
@@ -211,9 +219,9 @@ impl App {
         if self.selection.clips.is_empty() {
             return false;
         }
-        let carry = !self.project.lock;
+        let (carry, limit) = (!self.project.lock, self.project.limit());
         for (track, start) in std::mem::take(&mut self.selection.clips) {
-            self.project.tracks[track].lift(start, carry);
+            self.project.tracks[track].lift(start, carry, limit);
         }
         true
     }
@@ -229,10 +237,10 @@ impl App {
         let step = if shift { TICKS_PER_BAR } else { self.timeline.grid_step() };
         let by = match key {
             Key::Left => grid::line_below(first - 1, step).max(0) - first,
-            Key::Right => grid::line_after(grid::line_below(first, step), step) - first,
+            Key::Right => (grid::line_after(grid::line_below(first, step), step) - first).min(self.project.limit() - last),
             _ => return false,
         };
-        if by == 0 || by > LONGEST_TICKS - last {
+        if by == 0 {
             return false;
         }
         let phrase = self.lift_clips();
@@ -263,10 +271,10 @@ impl App {
     }
 
     pub(super) fn lift_clips(&mut self) -> Vec<(usize, Piece)> {
-        let carry = !self.project.lock;
+        let (carry, limit) = (!self.project.lock, self.project.limit());
         let mut phrase = Vec::new();
         for (track, start) in std::mem::take(&mut self.selection.clips) {
-            if let Some(piece) = self.project.tracks.get_mut(track).and_then(|owner| owner.lift(start, carry)) {
+            if let Some(piece) = self.project.tracks.get_mut(track).and_then(|owner| owner.lift(start, carry, limit)) {
                 phrase.push((track, piece));
             }
         }
@@ -274,12 +282,12 @@ impl App {
     }
 
     pub(super) fn lay_clips(&mut self, phrase: Vec<(usize, Piece)>, by: i32, rows: i32) {
-        let (bpm, carry) = (self.project.bpm, !self.project.lock);
+        let (bpm, carry, limit) = (self.project.bpm, !self.project.lock, self.project.limit());
         for (track, piece) in phrase {
             let track = (track as i32 + rows) as usize;
             let piece = piece.shifted(by);
             self.selection.clips.push((track, piece.clip.start));
-            self.project.tracks[track].lay(piece, carry, bpm);
+            self.project.tracks[track].lay_within(piece, carry, bpm, limit);
         }
     }
 
@@ -292,7 +300,7 @@ impl App {
         let last = phrase.iter().map(|(_, clip)| clip.end()).max().unwrap_or(anchor.end());
         let top = phrase.iter().map(|(track, _)| *track).min().unwrap_or(drag.track) as i32;
         let bottom = phrase.iter().map(|(track, _)| *track).max().unwrap_or(drag.track) as i32;
-        let by = (lane.snapped(drag.at.0 - drag.grab) - anchor.start).max(-first).min(LONGEST_TICKS - last);
+        let by = (lane.snapped(drag.at.0 - drag.grab) - anchor.start).max(-first).min(self.project.limit() - last);
         let rows = (track as i32 - drag.track as i32).clamp(-top, self.project.tracks.len() as i32 - 1 - bottom);
         let pinned = phrase.iter().any(|(track, _)| {
             let target = &self.project.tracks[(*track as i32 + rows) as usize];
@@ -301,9 +309,11 @@ impl App {
         Some((by, if pinned { 0 } else { rows }))
     }
 
-    pub(super) fn chord_clip(&self, drag: ChordDrag, start: i32) -> Clip {
+    pub(super) fn chord_landing(&self, drag: ChordDrag) -> Option<(usize, Lane, Clip)> {
+        let (track, lane) = self.lane_target(drag.at)?;
         let roman = self.project.chord(drag.chord).roman;
-        Clip::chord(start, roman, &self.project.chord_notes(drag.chord))
+        let clip = Clip::chord(lane.bar_at(drag.at.0).max(0), roman, &self.project.chord_notes(drag.chord));
+        (clip.start <= self.project.limit() - clip.length).then_some((track, lane, clip))
     }
 
     pub(super) fn resized(&self, drag: ClipDrag, clip: &Clip) -> Clip {
@@ -317,7 +327,7 @@ impl App {
                 resized.trim_head(start - clip.start, self.project.bpm);
             }
             ClipHit::Body | ClipHit::End => {
-                let end = if tick < clip.end() { tick.max(grid::line_above(clip.start + step, step)).min(clip.end()) } else { tick.min(LONGEST_TICKS) };
+                let end = if tick < clip.end() { tick.max(grid::line_above(clip.start + step, step)).min(clip.end()) } else { tick.min(self.project.limit()) };
                 resized.resize(end - clip.start);
             }
         }

@@ -216,7 +216,7 @@ impl App {
         let owner = self.project.tracks.get(track).filter(|owner| owner.generates())?;
         let take = self.live.takes.as_ref()?.of(&owner.id)?;
         let audio = self.audio.as_ref()?;
-        Some(record::lay(&owner.clips, &take.preview(audio.position(), self.loop_beats()), self.timeline.snap.beats()))
+        Some(record::lay(&owner.clips, &take.preview(audio.position(), self.loop_beats()), self.timeline.snap.beats(), self.project.limit()))
     }
 
     pub(super) fn settle_take(&mut self) {
@@ -236,14 +236,14 @@ impl App {
         let (Some(takes), Some(at)) = (self.live.takes.take(), self.audio.as_ref().map(Audio::position)) else {
             return;
         };
-        let (range, grid) = (self.loop_beats(), self.timeline.snap.beats());
+        let (range, grid, limit) = (self.loop_beats(), self.timeline.snap.beats(), self.project.limit());
         for (id, take) in takes.0 {
             let notes = take.close(at, range);
             let Some(track) = self.project.track_by_id(&id).filter(|&track| self.project.tracks[track].generates() && !notes.is_empty()) else {
                 continue;
             };
             let track = &mut self.project.tracks[track];
-            track.clips = record::lay(&track.clips, &notes, grid);
+            track.clips = record::lay(&track.clips, &notes, grid, limit);
         }
     }
 

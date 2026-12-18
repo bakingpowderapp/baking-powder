@@ -269,6 +269,14 @@ impl Row {
         }
     }
 
+    pub fn faced_knobs(kind: &str) -> &'static [Knob] {
+        match kind {
+            MidiRow::KIND => MidiRow::faced(),
+            "core" => coresynth::params::labelled(),
+            _ => fx::Kind::from_name(kind).map(fx::Kind::faced).unwrap_or_default(),
+        }
+    }
+
     pub fn unheard(&self, key: &str) -> Option<Vec<(String, Json)>> {
         match self {
             Row::Midi(midi) => midi.unheard(key),

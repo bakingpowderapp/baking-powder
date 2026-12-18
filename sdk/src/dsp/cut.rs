@@ -1,10 +1,8 @@
-use crate::dsp::filter::Slope;
 use crate::dsp::settled;
 use crate::dsp::svf::{Svf, Tap};
+use crate::param::{Slope, high_cut_off, low_cut_off};
 use std::f64::consts::{PI, SQRT_2};
 
-const LOW_OFF_HZ: f64 = 20.0;
-const HIGH_OFF_HZ: f64 = 20_000.0;
 const LOW_REST_HZ: f64 = 1.0;
 const NYQUIST_GUARD: f64 = 0.45;
 const FADE_SHARE: f64 = 0.25;
@@ -15,14 +13,6 @@ const BUTTERWORTH_TWENTY_FOUR: [f64; 2] = [1.847_759_065_022_573_5, 0.765_366_86
 const SILENT_SVF: Svf = Svf { s1: 0.0, s2: 0.0 };
 const RILEY_TWELVE: Riley = Riley { damping: 2.0, turn: 1.0 };
 const RILEY_TWENTY_FOUR: Riley = Riley { damping: BUTTERWORTH_TWELVE, turn: 0.0 };
-
-pub fn low_off(hz: f64) -> bool {
-    hz <= LOW_OFF_HZ
-}
-
-pub fn high_off(hz: f64) -> bool {
-    hz >= HIGH_OFF_HZ
-}
 
 fn eased(u: f64) -> f64 {
     let u = u.clamp(0.0, 1.0);
@@ -39,11 +29,11 @@ pub struct Corner {
 
 impl Corner {
     pub fn low(hz: f64, slope: Slope) -> Corner {
-        Corner::keeping(Tap::High, hz, slope, !low_off(hz))
+        Corner::keeping(Tap::High, hz, slope, !low_cut_off(hz))
     }
 
     pub fn high(hz: f64, slope: Slope) -> Corner {
-        Corner::keeping(Tap::Low, hz, slope, !high_off(hz))
+        Corner::keeping(Tap::Low, hz, slope, !high_cut_off(hz))
     }
 
     fn keeping(keeps: Tap, hz: f64, slope: Slope, on: bool) -> Corner {

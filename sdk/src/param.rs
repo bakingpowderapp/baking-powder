@@ -106,6 +106,19 @@ pub fn release_ms(db_per_second: f64) -> f64 {
     6000.0 / db_per_second.max(0.0001)
 }
 
+crate::choice!(pub Slope { Six = "6" / "6", Twelve = "12" / "12", TwentyFour = "24" / "24" });
+
+const LOW_CUT_OFF_HZ: f64 = 20.0;
+const HIGH_CUT_OFF_HZ: f64 = 20_000.0;
+
+pub fn low_cut_off(hz: f64) -> bool {
+    hz <= LOW_CUT_OFF_HZ
+}
+
+pub fn high_cut_off(hz: f64) -> bool {
+    hz >= HIGH_CUT_OFF_HZ
+}
+
 pub struct Field<P: 'static> {
     pub get: fn(&P) -> f64,
     pub set: fn(&mut P, f64),

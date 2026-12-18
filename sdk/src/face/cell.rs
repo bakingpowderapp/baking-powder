@@ -1,9 +1,7 @@
 use super::*;
 use crate::division::{self, Division};
-use crate::dsp::cut::{high_off, low_off};
-use crate::dsp::filter::Slope;
 use crate::json::Json;
-use crate::param::{Knob, Scale, joined, knobs};
+use crate::param::{Knob, Scale, Slope, high_cut_off, joined, knobs, low_cut_off};
 use Format::*;
 use Kind::*;
 
@@ -342,11 +340,11 @@ const fn synced<P>(free: Cell<P>, beat: Cell<P>, lock: Cell<P>, rate: Rate<P>) -
 const STEEPNESS: [&str; Slope::ALL.len()] = ["6 DB", "12 DB", "24 DB"];
 
 pub const fn low_cut<P>(hertz: Cell<P>, slope: Field<P>) -> [Cell<P>; 2] {
-    cut(hertz, slope, "LOW CUT SLOPE", "How steeply LOW CUT falls: 6, 12 or 24 dB per octave, flat with no bump at any; reads OFF while LOW CUT is off", low_off)
+    cut(hertz, slope, "LOW CUT SLOPE", "How steeply LOW CUT falls: 6, 12 or 24 dB per octave, flat with no bump at any; reads OFF while LOW CUT is off", low_cut_off)
 }
 
 pub const fn high_cut<P>(hertz: Cell<P>, slope: Field<P>) -> [Cell<P>; 2] {
-    cut(hertz, slope, "HIGH CUT SLOPE", "How steeply HIGH CUT falls: 6, 12 or 24 dB per octave, flat with no bump at any; reads OFF while HIGH CUT is off", high_off)
+    cut(hertz, slope, "HIGH CUT SLOPE", "How steeply HIGH CUT falls: 6, 12 or 24 dB per octave, flat with no bump at any; reads OFF while HIGH CUT is off", high_cut_off)
 }
 
 const fn cut<P>(hertz: Cell<P>, slope: Field<P>, name: &'static str, about: &'static str, off: fn(f64) -> bool) -> [Cell<P>; 2] {

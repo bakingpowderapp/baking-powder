@@ -5,7 +5,8 @@ use crate::{Kind, Params};
 use sdk::json::{Json, tidy};
 use sdk::param::{BIPOLAR, LIMITER_RELEASE_MS, Param, Scale, UNIT, bank, field, flat, floored, int, linear, log, release_ms, skewed, table};
 pub use crate::lfo_shape::VolumeLfo;
-pub use sdk::dsp::filter::{Pass, Slope};
+pub use sdk::dsp::filter::Pass;
+pub use sdk::param::Slope;
 
 bank!(pub FilterKnobs<P> { freq, q });
 

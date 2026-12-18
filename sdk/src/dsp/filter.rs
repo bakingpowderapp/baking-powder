@@ -1,5 +1,6 @@
 use crate::dsp::svf::{Biquad, BiquadCoeffs, band_pass, high_pass, low_pass};
 use crate::dsp::{Fade, OnePoleHp, blend, lp_coeff, one_pole_lp, settle};
+use crate::param::Slope;
 use std::f64::consts::{FRAC_1_SQRT_2, TAU};
 
 const NYQUIST_GUARD: f64 = 0.45;
@@ -9,8 +10,6 @@ const FLOOR: f64 = 1e-24;
 const FADE_SECONDS: f64 = 0.020;
 
 crate::choice!(pub Pass { Low = "LP" / "low-pass", High = "HP" / "high-pass", Band = "BP" / "band-pass" });
-
-crate::choice!(pub Slope { Six = "6" / "6", Twelve = "12" / "12", TwentyFour = "24" / "24" });
 
 crate::params!(Filter {
     flag on = false, "on";

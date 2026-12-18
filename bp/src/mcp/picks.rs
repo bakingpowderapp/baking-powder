@@ -1,6 +1,6 @@
 use super::write::Placed;
 use super::{aim, bands, path};
-use crate::arp::MidiRow;
+use crate::project::Row;
 use sdk::division::Division;
 use sdk::json::{self, Json};
 use sdk::param::Knob;
@@ -13,7 +13,6 @@ const INSERT: &str = "insert";
 const RACK: &str = "rack";
 const PRESET: &str = "preset";
 const KIND: &str = "kind";
-const CORE: &str = "core";
 
 type Knobs = Option<(&'static [Knob], usize)>;
 
@@ -128,7 +127,7 @@ impl Settling<'_> {
         let Some(entry) = self.shaped(shapes, row) else {
             return;
         };
-        let knobs = self.kind_of(row).filter(|_| list.last().is_some_and(|step| step == RACK)).map(|kind| (knobs_of(&kind), at.len()));
+        let knobs = self.kind_of(row).filter(|_| list.last().is_some_and(|step| step == RACK)).map(|kind| (Row::faced_knobs(&kind), at.len()));
         self.walk(row, entry, &mut at.to_vec(), knobs);
     }
 
@@ -211,7 +210,7 @@ impl Settling<'_> {
                 continue;
             };
             at.push(index.to_string());
-            let knobs = self.kind_of(row).map(|kind| (knobs_of(&kind), at.len()));
+            let knobs = self.kind_of(row).map(|kind| (Row::faced_knobs(&kind), at.len()));
             self.walk(row, shape, at, knobs);
             at.pop();
         }
@@ -231,7 +230,7 @@ impl Settling<'_> {
     fn row_of(&self, document: &Json, at: &[String], value: &Json) -> Knobs {
         let start = (1..at.len()).rev().find(|&index| at[index - 1] == RACK && at[index].parse::<usize>().is_ok())? + 1;
         let row = if start == at.len() { value } else { path::locate(document, &at[..start])? };
-        Some((knobs_of(&self.kind_of(row)?), start))
+        Some((Row::faced_knobs(&self.kind_of(row)?), start))
     }
 }
 
@@ -242,14 +241,6 @@ fn line_at<'a>(manual: &'a Json, document: &Json, at: &[String]) -> Option<&'a s
     let (last, list) = at.split_last()?;
     last.parse::<usize>().ok()?;
     path::manual_at(manual, document, list)??.as_str()
-}
-
-fn knobs_of(kind: &str) -> &'static [Knob] {
-    match kind {
-        MidiRow::KIND => MidiRow::faced(),
-        CORE => coresynth::params::labelled(),
-        _ => fx::Kind::from_name(kind).map(fx::Kind::faced).unwrap_or_default(),
-    }
 }
 
 fn knob(knobs: Knobs, at: &[String]) -> Option<&'static Knob> {

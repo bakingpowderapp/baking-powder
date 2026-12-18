@@ -2,8 +2,9 @@ use crate::lfo_shape::{Join, seconds};
 use crate::params::{self, ReverbNTank};
 use crate::silence::Silence;
 use crate::{Clock, Unit};
-use sdk::dsp::cut::{Corner, Cut, Warped, high_off};
+use sdk::dsp::cut::{Corner, Cut, Warped};
 use sdk::dsp::{self, DcBlock, Mix, Ring, lp_coeff, one_pole_lp, settle, wrap};
+use sdk::param::high_cut_off;
 use std::f64::consts::{LN_10, PI};
 
 const FS0: f64 = 29_761.0;
@@ -133,7 +134,7 @@ struct Damping {
 
 impl Damping {
     fn at(hz: f64) -> Damping {
-        Damping { hz: hz.min(params::ReverbN::MAX_DAMPING_HZ).ln() as f32, on: f32::from(u8::from(!high_off(hz))) }
+        Damping { hz: hz.min(params::ReverbN::MAX_DAMPING_HZ).ln() as f32, on: f32::from(u8::from(!high_cut_off(hz))) }
     }
 
     fn toward(&mut self, target: &Damping, a: f32) {

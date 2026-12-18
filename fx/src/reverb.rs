@@ -1,3 +1,4 @@
+// This effect is being phased out in favour of its N version; its DSP stays here as a reference in case we want to bring anything back from it.
 use sdk::dsp::filter::Filter;
 use sdk::dsp::noise::{white, xorshift32_after};
 use sdk::dsp::svf::{Biquad, BiquadCoeffs, high_pass, low_pass};

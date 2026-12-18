@@ -1,3 +1,4 @@
+// This effect is being phased out in favour of its N version; its DSP stays here as a reference in case we want to bring anything back from it.
 use sdk::dsp::noise::white;
 use sdk::dsp::filter::{Coeffs, Filter, Path, State, Tuned};
 use sdk::dsp::{DcBlock, Ring, SINC_HALF, db_to_gain, finite, follow, lp_coeff, one_pole_lp, sanitize, settle, smoothing, widen};

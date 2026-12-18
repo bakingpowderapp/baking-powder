@@ -1,3 +1,4 @@
+// This effect is being phased out in favour of its N version; its DSP stays here as a reference in case we want to bring anything back from it.
 use sdk::dsp::filter::{Coeffs, Path, State, Tuned};
 use sdk::dsp::svf::Svf;
 use crate::lfo_shape::{Join, begun, seconds, turns};

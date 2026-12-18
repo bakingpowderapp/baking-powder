@@ -65,6 +65,7 @@ impl Offer {
         match pick {
             Pick::Paste => self.paste,
             Pick::Midi | Pick::Core => self.cores.holds(RowKind::Notes, self.chained),
+            Pick::Effect(kind) if !kind.offered() => false,
             Pick::Effect(Kind::Parallel) => self.cores.holds(RowKind::Parallel, self.chained),
             Pick::Effect(_) => self.cores.holds(RowKind::Effect, self.chained),
         }

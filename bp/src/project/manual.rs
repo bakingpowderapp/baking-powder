@@ -72,6 +72,8 @@ fn track() -> Json {
 }
 
 fn rack(about: &str) -> Json {
+    let phased: Vec<String> = Kind::ALL.iter().filter_map(|kind| Some(format!("{} for {}", kind.name(), kind.successor()?.name()))).collect();
+    let about = format!("{about}; being phased out, each for its N kind: {}; the app no longer offers them for a new row, so add the N kind; rows of them a song or preset holds still load, play and edit by their keys, and write takes them as before", phased.join(", "));
     let mut rows = vec![Json::from(about), midi_row(), core_row(), bus_row()];
     rows.extend(Kind::ALL.iter().map(|kind| effect_row(*kind)));
     Json::Array(rows)

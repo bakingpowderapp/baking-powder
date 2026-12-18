@@ -366,6 +366,21 @@ impl Kind {
     pub fn takes_signal(self) -> bool {
         Params::default_for(self).signal().is_some()
     }
+
+    pub const fn successor(self) -> Option<Kind> {
+        match self {
+            Kind::Chorus => Some(Kind::ChorusN),
+            Kind::Delay => Some(Kind::DelayN),
+            Kind::Flanger => Some(Kind::FlangerN),
+            Kind::Phaser => Some(Kind::PhaserN),
+            Kind::Reverb => Some(Kind::ReverbN),
+            _ => None,
+        }
+    }
+
+    pub const fn offered(self) -> bool {
+        self.successor().is_none()
+    }
 }
 
 effects! {

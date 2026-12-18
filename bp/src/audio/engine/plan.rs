@@ -116,6 +116,20 @@ impl Line {
         r[first..n].copy_from_slice(&self.r[..n - first]);
     }
 
+    pub(crate) fn blend(&self, offset: usize, l: &mut [f32], r: &mut [f32], mut wet: impl FnMut() -> f32) {
+        let n = l.len().min(r.len());
+        let (len, start) = (self.l.len(), self.start(n, offset));
+        for i in 0..n {
+            let gain = wet();
+            let (dry_l, dry_r) = start.map_or((0.0, 0.0), |start| {
+                let at = (start + i) % len;
+                (self.l[at], self.r[at])
+            });
+            l[i] = l[i] * gain + dry_l * (1.0 - gain);
+            r[i] = r[i] * gain + dry_r * (1.0 - gain);
+        }
+    }
+
     pub(crate) fn delay(&mut self, offset: usize, l: &mut [f32], r: &mut [f32]) {
         self.push(l, r);
         self.read(offset, l, r);
@@ -182,6 +196,12 @@ pub(crate) struct RowPlan {
     pub(crate) folds: Vec<FoldPlan>,
     pub(crate) pre: Delay,
     pub(crate) twin_pre: Delay,
+}
+
+impl RowPlan {
+    pub(crate) fn lag(&self) -> RowLag {
+        RowLag { signal: self.signal, upstream: self.upstream, latency: self.latency }
+    }
 }
 
 const NEW_ROW: usize = usize::MAX;

@@ -392,20 +392,21 @@ pub(crate) fn lane_of(layer: &Layer, place: usize) -> u64 {
 pub(crate) enum Insert {
     Midi { row: MidiRow, runner: Box<Runner>, stream: Box<Stream> },
     Core { layer: Box<Layer>, core: Box<Core>, stream: Box<Stream>, l: Vec<f32>, r: Vec<f32>, pass: u64 },
-    Effect { slot: fx::Slot, unit: Effect, vision: Option<Box<Vision>>, capture: Option<Capture>, warm: Warm, twin: Option<Box<Twin>> },
+    Effect { slot: fx::Slot, unit: Effect, vision: Option<Box<Vision>>, capture: Option<Capture>, warm: Warm, engage: Engage, twin: Option<Box<Twin>> },
     Bus { levels: [f32; BUSES], master: usize, l: Vec<f32>, r: Vec<f32> },
 }
 
 pub(crate) struct Twin {
     unit: Effect,
     warm: Warm,
+    engage: Engage,
     level: f32,
     vision: Option<Box<Vision>>,
 }
 
 impl Twin {
     fn new(slot: &fx::Slot, sample_rate: f64, max_frames: usize) -> Twin {
-        Twin { unit: Effect::new(slot.kind(), sample_rate, max_frames), warm: Warm::SETTLED, level: 0.0, vision: None }
+        Twin { unit: Effect::new(slot.kind(), sample_rate, max_frames), warm: Warm::SETTLED, engage: Engage::new(slot.kind(), !slot.bypass, sample_rate, max_frames), level: 0.0, vision: None }
     }
 }
 
@@ -449,16 +450,27 @@ impl Insert {
         match row {
             Row::Midi(midi) => Insert::Midi { row: midi, runner: Box::new(Runner::new(midi.heard())), stream: Box::new(Stream::new(max_frames)) },
             Row::Core(layer) => Insert::Core { layer: Box::new(layer), core: Box::new(Core::new(sample_rate, layer.patch)), stream: Box::new(Stream::new(max_frames)), l: vec![0.0; max_frames], r: vec![0.0; max_frames], pass: 0 },
-            Row::Effect(slot) => Insert::Effect { slot, unit: Effect::new(slot.kind(), sample_rate, max_frames), vision: None, capture: None, warm: Warm::SETTLED, twin: twinned.then(|| Box::new(Twin::new(&slot, sample_rate, max_frames))) },
+            Row::Effect(slot) => Insert::Effect { slot, unit: Effect::new(slot.kind(), sample_rate, max_frames), vision: None, capture: None, warm: Warm::SETTLED, engage: Engage::new(slot.kind(), !slot.bypass, sample_rate, max_frames), twin: twinned.then(|| Box::new(Twin::new(&slot, sample_rate, max_frames))) },
             Row::Bus(bus) => Insert::Bus { levels: bus.levels.map(|level| level as f32), master: bus.master, l: vec![0.0; max_frames], r: vec![0.0; max_frames] },
         }
     }
 
     fn wake(&mut self, sample_rate: f64) {
-        if let Insert::Effect { slot, warm, twin, .. } = self {
-            *warm = Warm::woken(slot, sample_rate);
+        if let Insert::Effect { slot, warm, engage, twin, .. } = self {
+            if !engage.fading() {
+                *warm = Warm::woken(slot, sample_rate);
+            }
+            if let Some(twin) = twin.as_deref_mut().filter(|twin| !twin.engage.fading()) {
+                twin.warm = Warm::woken(slot, sample_rate);
+            }
+        }
+    }
+
+    fn enter(&mut self) {
+        if let Insert::Effect { engage, twin, .. } = self {
+            engage.settle(false);
             if let Some(twin) = twin {
-                twin.warm = *warm;
+                twin.engage.settle(false);
             }
         }
     }
@@ -475,15 +487,19 @@ impl Insert {
                 core.set_params(next.patch);
                 [None, None]
             }
-            (Insert::Effect { slot, vision, warm, twin, .. }, Row::Effect(next)) => {
-                if slot.bypass && !next.bypass {
+            (Insert::Effect { slot, vision, warm, engage, twin, .. }, Row::Effect(next)) => {
+                let back = slot.bypass && !next.bypass;
+                let woken = back && !engage.fading();
+                let twin_woken = back && twin.as_deref().is_some_and(|twin| !twin.engage.fading());
+                if woken {
                     *warm = Warm::woken(&next, sample_rate);
-                    if let Some(twin) = twin.as_deref_mut() {
-                        twin.warm = *warm;
-                    }
+                }
+                if let Some(twin) = twin.as_deref_mut().filter(|_| twin_woken) {
+                    twin.warm = Warm::woken(&next, sample_rate);
                 }
                 *slot = next;
-                if slot.reverse_band().is_some() { [None, None] } else { [vision.take(), twin.as_deref_mut().and_then(|twin| twin.vision.take())] }
+                let kept = slot.reverse_band().is_some();
+                [vision.take_if(|_| !kept || woken), twin.as_deref_mut().and_then(|twin| twin.vision.take_if(|_| !kept || twin_woken))]
             }
             (Insert::Bus { levels, master, .. }, Row::Bus(next)) => {
                 *levels = next.levels.map(|level| level as f32);
@@ -495,14 +511,15 @@ impl Insert {
     }
 
     fn renew(&mut self, fresh: &mut Insert, sample_rate: f64) -> [Option<Box<Vision>>; 2] {
-        let (Insert::Effect { unit, twin, .. }, Insert::Effect { slot, unit: clean, twin: spare, .. }) = (&mut *self, fresh) else {
+        let (Insert::Effect { unit, engage, twin, .. }, Insert::Effect { slot, unit: clean, twin: spare, .. }) = (&mut *self, fresh) else {
             return [None, None];
         };
-        if !unit.holding() {
+        if !unit.holding() && !engage.fading() {
             std::mem::swap(unit, clean);
         }
         if let (Some(twin), Some(spare)) = (twin.as_deref_mut(), spare.as_deref_mut())
             && !twin.unit.holding()
+            && !twin.engage.fading()
         {
             std::mem::swap(&mut twin.unit, &mut spare.unit);
         }
@@ -512,13 +529,17 @@ impl Insert {
     }
 
     fn mend(&mut self, fresh: &mut Insert, sample_rate: f64) {
-        let (Insert::Effect { slot, unit, twin, .. }, Insert::Effect { slot: made, unit: clean, twin: spare, .. }) = (&mut *self, fresh) else {
+        let (Insert::Effect { slot, unit, engage, twin, .. }, Insert::Effect { slot: made, unit: clean, twin: spare, .. }) = (&mut *self, fresh) else {
             return;
         };
         if slot.kind() != made.kind() {
             return;
         }
         std::mem::swap(unit, clean);
+        engage.reset(!slot.bypass);
+        if let Some(twin) = twin.as_deref_mut() {
+            twin.engage.reset(!slot.bypass);
+        }
         if let (Some(twin), Some(spare)) = (twin.as_deref_mut(), spare.as_deref_mut()) {
             std::mem::swap(&mut twin.unit, &mut spare.unit);
             twin.level = 0.0;

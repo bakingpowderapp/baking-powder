@@ -1,14 +1,16 @@
 use super::*;
 
+mod engage;
 mod pass;
 mod plan;
 mod pool;
 mod stream;
 
+pub(super) use engage::Engage;
 pub use pool::{Demote, Workers};
 pub(super) use pass::{each_midi, each_runner, each_struck, forget_onsets, restart_rows, retime_onsets, run_rows};
 use pass::run_twin;
-pub(super) use plan::{Delay, Lags, Line, Plan, ReturnPlan, TrackPlan, shift};
+pub(super) use plan::{Delay, Lags, Line, Plan, ReturnPlan, RowLag, TrackPlan, shift};
 pub(super) use pool::{Countdown, Lead, Phase, start_pool};
 pub(super) use stream::{Printer, Stream};
 use pass::{Pass, run_routed};

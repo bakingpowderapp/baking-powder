@@ -156,7 +156,7 @@ fn walk(rows: &[Row], source: usize, track: usize, done: &[Option<TrackTiming>],
                         });
                         end - start
                     });
-                    timing.latency = if row.bypassed() { 0 } else { latency + parallel.slowest(latencies, rate) };
+                    timing.latency = latency + parallel.slowest(latencies, rate);
                 }
                 sum = timing.upstream + timing.latency;
                 timings.push(timing);

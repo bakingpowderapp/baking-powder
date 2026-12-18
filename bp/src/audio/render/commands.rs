@@ -580,7 +580,10 @@ impl Renderer {
 
     fn forget(&self, host: Host, index: usize) {
         let stale = match self.row(host, index).as_deref_mut() {
-            Some(Some(Insert::Effect { vision, twin, .. })) => [vision.take(), twin.as_deref_mut().and_then(|twin| twin.vision.take())],
+            Some(Some(Insert::Effect { slot, vision, engage, twin, .. })) => {
+                let fades = |engage: &Engage| slot.bypass && engage.sounding();
+                [vision.take_if(|_| !fades(engage)), twin.as_deref_mut().and_then(|twin| twin.vision.take_if(|_| !fades(&twin.engage)))]
+            }
             _ => [None, None],
         };
         for vision in stale.into_iter().flatten() {
@@ -602,6 +605,7 @@ impl Renderer {
     }
 
     pub(super) fn insert_row(&self, host: Host, index: usize, mut insert: Insert, joins: bool) {
+        insert.enter();
         insert.wake(self.sample_rate);
         let Some(rows) = self.table.rows(host) else {
             self.retire(Displaced::Insert(insert));

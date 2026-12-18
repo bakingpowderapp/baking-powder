@@ -261,6 +261,7 @@ pub struct Renderer {
     between: Option<Interpolator>,
     blown: Option<Blown>,
     fused: bool,
+    leaving: Cell<bool>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -401,6 +402,7 @@ impl Renderer {
             between: None,
             blown: None,
             fused: true,
+            leaving: Cell::new(false),
         }
     }
 }
@@ -849,8 +851,8 @@ impl Renderer {
         self.table.work_returns(&d);
         self.table.join(&self.table.returns, &d, SEND_COUNT);
         self.blend(out_l, out_r, n, &d);
-        self.table.feed_mixed(&self.table.master, &self.master_rows, &mut self.master_signal_l[..n], &mut self.master_signal_r[..n], &d);
-        run_rows(&self.table.master, Host::Master, &mut out_l[..n], &mut out_r[..n], &self.meters, &d, &self.master_rows, &self.table.segments, d.measured);
+        self.table.feed_mixed(&self.table.master, &self.table.master_leaving, &self.master_rows, &mut self.master_signal_l[..n], &mut self.master_signal_r[..n], &d);
+        run_rows(&self.table.master, &self.table.master_leaving, Host::Master, &mut out_l[..n], &mut out_r[..n], &self.meters, &d, &self.master_rows, &self.table.segments, d.measured);
         let pulse = self.playing.then_some(frames_per_beat);
         if let Some(mut fading) = self.fading.take() {
             fading.pour(&mut out_l[..n], &mut out_r[..n], self.sample_rate, pulse, true, self.preview_gain);

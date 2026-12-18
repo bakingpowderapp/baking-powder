@@ -6,9 +6,10 @@ mod plan;
 mod pool;
 mod stream;
 
-pub(super) use engage::Engage;
+pub(super) use engage::{Engage, Leaver, Leavers, leavers_compact, leavers_inserted, leavers_join, leavers_moved, leavers_rank, leavers_removed};
+use engage::no_leavers;
 pub use pool::{Demote, Workers};
-pub(super) use pass::{each_midi, each_runner, each_struck, forget_onsets, restart_rows, retime_onsets, run_rows};
+pub(super) use pass::{banded, each_midi, each_runner, each_struck, forget_onsets, restart_rows, retime_onsets, run_rows};
 use pass::run_twin;
 pub(super) use plan::{Delay, Lags, Line, Plan, ReturnPlan, RowLag, TrackPlan, shift};
 pub(super) use pool::{Countdown, Lead, Phase, start_pool};
@@ -174,6 +175,7 @@ impl Return {
 
 pub(super) struct TrackCell {
     pub(super) rows: Rows,
+    pub(super) leaving: Mutex<Leavers>,
     pub(super) strip: RwLock<Strip>,
     pub(super) unrendered: Countdown,
     pub(super) core_nanos: AtomicU64,
@@ -187,6 +189,7 @@ impl TrackCell {
 
 pub(super) struct SendCell {
     pub(super) rows: Rows,
+    pub(super) leaving: Mutex<Leavers>,
     pub(super) strip: Mutex<Return>,
 }
 
@@ -378,6 +381,7 @@ pub(super) struct Table {
     pub(super) tracks: Vec<TrackCell>,
     pub(super) sends: Vec<SendCell>,
     pub(super) master: Rows,
+    pub(super) master_leaving: Mutex<Leavers>,
     pub(super) block: Mutex<Dispatch>,
     pub(super) generation: AtomicU64,
     pub(super) mixed: AtomicU64,
@@ -398,9 +402,10 @@ pub(super) struct Table {
 impl Table {
     pub(super) fn new(max_frames: usize, cap: usize, meters: Arc<Meters>) -> Table {
         Table {
-            tracks: (0..TRACKS).map(|_| TrackCell { rows: empty_rows(), strip: RwLock::new(Strip::empty()), unrendered: Countdown::new(), core_nanos: AtomicU64::new(0) }).collect(),
-            sends: (0..SEND_COUNT).map(|_| SendCell { rows: empty_rows(), strip: Mutex::new(Return::fresh(max_frames, cap)) }).collect(),
+            tracks: (0..TRACKS).map(|_| TrackCell { rows: empty_rows(), leaving: Mutex::new(no_leavers()), strip: RwLock::new(Strip::empty()), unrendered: Countdown::new(), core_nanos: AtomicU64::new(0) }).collect(),
+            sends: (0..SEND_COUNT).map(|_| SendCell { rows: empty_rows(), leaving: Mutex::new(no_leavers()), strip: Mutex::new(Return::fresh(max_frames, cap)) }).collect(),
             master: empty_rows(),
+            master_leaving: Mutex::new(no_leavers()),
             block: Mutex::new(Dispatch::idle()),
             generation: AtomicU64::new(0),
             mixed: AtomicU64::new(0),
@@ -581,17 +586,20 @@ impl Table {
             for row in &cell.rows {
                 drop(row.lock());
             }
+            drop(cell.leaving.lock());
             drop(cell.strip.write());
         }
         for cell in &self.sends {
             for row in &cell.rows {
                 drop(row.lock());
             }
+            drop(cell.leaving.lock());
             drop(cell.strip.lock());
         }
         for row in &self.master {
             drop(row.lock());
         }
+        drop(self.master_leaving.lock());
         drop(self.block.lock());
     }
 
@@ -600,6 +608,14 @@ impl Table {
             Host::Track(track) => self.tracks.get(track).map(|cell| &cell.rows),
             Host::Send(send) => self.sends.get(send).map(|cell| &cell.rows),
             Host::Master => Some(&self.master),
+        }
+    }
+
+    pub(super) fn leaving(&self, host: Host) -> Option<&Mutex<Leavers>> {
+        match host {
+            Host::Track(track) => self.tracks.get(track).map(|cell| &cell.leaving),
+            Host::Send(send) => self.sends.get(send).map(|cell| &cell.leaving),
+            Host::Master => Some(&self.master_leaving),
         }
     }
 
@@ -634,19 +650,12 @@ impl Table {
     fn feed_signals(&self, cell: &TrackCell, strip: &mut Strip, index: usize, d: &Dispatch) {
         let n = d.frames;
         let Strip { signal_l, signal_r, plan, .. } = strip;
-        for (position, row) in cell.rows.iter().enumerate() {
-            let Some(mut row) = grab(row) else {
-                continue;
-            };
-            let Some(insert) = row.as_mut() else {
-                break;
-            };
+        let mut feed = |insert: &mut Insert, offset: usize| {
             let Insert::Effect { slot, unit, twin, .. } = insert else {
-                continue;
+                return;
             };
             let (source, pre) = slot.source().unzip();
             let fed = source.filter(|&source| self.before(source, index, d)).and_then(|source| self.tracks.get(source)).filter(|source| self.source_ready(source, d)).and_then(|source| peek(&source.strip)).filter(|source| source.l.len() >= n && source.pre_l.len() >= n);
-            let offset = plan.as_deref().and_then(|plan| plan.rows.get(position)).map_or(0, |row| row.signal);
             let signal = match (fed.as_deref().map(Strip::signal), pre == Some(true)) {
                 (Some(signal), true) if offset == 0 => Some((&signal.pre_l[..n], &signal.pre_r[..n])),
                 (Some(signal), false) if offset == 0 => Some((&signal.l[..n], &signal.r[..n])),
@@ -662,11 +671,39 @@ impl Table {
                     None => unit.starve(),
                 }
             }
+        };
+        for (position, row) in cell.rows.iter().enumerate() {
+            let Some(mut row) = grab(row) else {
+                continue;
+            };
+            let Some(insert) = row.as_mut() else {
+                break;
+            };
+            feed(insert, plan.as_deref().and_then(|plan| plan.rows.get(position)).map_or(0, |row| row.signal));
+        }
+        if let Some(mut leavers) = grab(&cell.leaving) {
+            for leaver in leavers.iter_mut().flatten() {
+                feed(&mut leaver.insert, leaver.lag.signal);
+            }
         }
     }
 
-    pub(super) fn feed_mixed(&self, rows: &Rows, lags: &Lags, signal_l: &mut [f32], signal_r: &mut [f32], d: &Dispatch) {
+    pub(super) fn feed_mixed(&self, rows: &Rows, leaving: &Mutex<Leavers>, lags: &Lags, signal_l: &mut [f32], signal_r: &mut [f32], d: &Dispatch) {
         let n = d.frames.min(signal_l.len()).min(signal_r.len());
+        let mut feed = |insert: &mut Insert, offset: usize| {
+            let Insert::Effect { slot, unit, .. } = insert else {
+                return;
+            };
+            let fed = slot.source().filter(|&(source, _)| source < d.tracks).and_then(|(source, pre)| Some((peek(&self.tracks.get(source)?.strip)?, pre))).filter(|(source, _)| source.pass == d.generation && source.l.len() >= n);
+            match fed {
+                Some((source, pre)) => {
+                    let signal = source.signal();
+                    (if pre { signal.pre } else { signal.out }).read(offset, &mut signal_l[..n], &mut signal_r[..n]);
+                    unit.feed(&signal_l[..n], &signal_r[..n]);
+                }
+                None => unit.starve(),
+            }
+        };
         for (row, lag) in rows.iter().zip(lags) {
             let Some(mut row) = grab(row) else {
                 continue;
@@ -674,17 +711,11 @@ impl Table {
             let Some(insert) = row.as_mut() else {
                 break;
             };
-            let Insert::Effect { slot, unit, .. } = insert else {
-                continue;
-            };
-            let fed = slot.source().filter(|&(source, _)| source < d.tracks).and_then(|(source, pre)| Some((peek(&self.tracks.get(source)?.strip)?, pre))).filter(|(source, _)| source.pass == d.generation && source.l.len() >= n);
-            match fed {
-                Some((source, pre)) => {
-                    let signal = source.signal();
-                    (if pre { signal.pre } else { signal.out }).read(lag.signal, &mut signal_l[..n], &mut signal_r[..n]);
-                    unit.feed(&signal_l[..n], &signal_r[..n]);
-                }
-                None => unit.starve(),
+            feed(insert, lag.signal);
+        }
+        if let Some(mut leavers) = grab(leaving) {
+            for leaver in leavers.iter_mut().flatten() {
+                feed(&mut leaver.insert, leaver.lag.signal);
             }
         }
     }
@@ -782,7 +813,7 @@ impl Table {
         let latency = plan.as_deref().map_or(0, |plan| plan.latency) as i64;
         let measured = d.measured.map(|span| Window::of(span, shift)).map(|window| (window.from, window.to));
         let pass = Pass { meters, d, host: Host::Track(index), solo: core_solo, segments: &self.segments, measured };
-        run_routed(&cell.rows, &pass, l, r, plan.as_deref_mut());
+        run_routed(&cell.rows, &cell.leaving, &pass, l, r, plan.as_deref_mut());
         let mut fader = *gain;
         let (peak_l, peak_r) = faded(l, r, gain, &meters.fuse, Host::Track(index));
         if *heard && let Some(meter) = meters.tracks.get(index) {
@@ -798,7 +829,7 @@ impl Table {
         *doubled = match twin {
             Some(TwinLines { l, r, pre_l, pre_r, aside_l, aside_r, out, pre }) => {
                 let (l, r) = (&mut l[..n], &mut r[..n]);
-                let whole = run_twin(&cell.rows, &pass, l, r, (&mut aside_l[..n], &mut aside_r[..n]), plan);
+                let whole = run_twin(&cell.rows, &cell.leaving, &pass, l, r, (&mut aside_l[..n], &mut aside_r[..n]), plan);
                 faded(l, r, &mut fader, &meters.fuse, Host::Track(index));
                 out.push(l, r);
                 pre.push(&pre_l[..n], &pre_r[..n]);
@@ -821,11 +852,11 @@ impl Table {
             ret.r[..n].fill(0.0);
         }
         let measured = d.measured.map(|(from, to)| (from - ret.plan.shift as i64, to - ret.plan.shift as i64));
-        if fed || grab(&cell.rows[0]).is_none_or(|row| row.is_some()) {
+        if fed || grab(&cell.rows[0]).is_none_or(|row| row.is_some()) || grab(&cell.leaving).is_none_or(|leavers| leavers.iter().any(Option::is_some)) {
             let Return { l, r, signal_l, signal_r, plan, gain, .. } = ret;
             let (l, r) = (&mut l[..n], &mut r[..n]);
-            self.feed_mixed(&cell.rows, &plan.rows, signal_l, signal_r, d);
-            run_rows(&cell.rows, Host::Send(index), l, r, meters, d, &plan.rows, &self.segments, measured);
+            self.feed_mixed(&cell.rows, &cell.leaving, &plan.rows, signal_l, signal_r, d);
+            run_rows(&cell.rows, &cell.leaving, Host::Send(index), l, r, meters, d, &plan.rows, &self.segments, measured);
             let (peak_l, peak_r) = faded(l, r, gain, &meters.fuse, Host::Send(index));
             meters.sends[index].raise(peak_l, peak_r);
         }

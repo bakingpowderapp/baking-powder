@@ -51,6 +51,27 @@ impl Group {
     }
 }
 
+pub(in crate::audio) fn banded(rows: &Rows, index: usize) -> bool {
+    let mut next = 0;
+    while let Some(row) = rows.get(next) {
+        let position = next;
+        next += 1;
+        let Some(row) = grab(row) else {
+            continue;
+        };
+        let Some(insert) = row.as_ref() else {
+            break;
+        };
+        if let Some(group) = Group::of(insert, position) {
+            if group.rows().contains(&index) {
+                return true;
+            }
+            next = group.end;
+        }
+    }
+    false
+}
+
 fn run_band(rows: &Rows, band: Range<usize>, sample_rate: f64, l: &mut [f32], r: &mut [f32], play: &mut Play) -> usize {
     let mut latency = 0;
     for at in band {
@@ -228,6 +249,65 @@ fn twin_apply(pass: &Pass, insert: &mut Insert, l: &mut [f32], r: &mut [f32], la
     true
 }
 
+fn fade_out(pass: &Pass, leaver: &mut Leaver, l: &mut [f32], r: &mut [f32]) {
+    let Insert::Effect { slot, unit, vision, warm, engage, .. } = &mut leaver.insert else {
+        return;
+    };
+    if pass.solo.is_some_and(|solo| !solo.effects) {
+        engage.settle(false);
+        return;
+    }
+    if engage.begin(false, 0, l, r) {
+        let clock = pass.d.behind(leaver.lag.upstream, pass.segments);
+        unit.process(l, r, slot, &clock);
+        if let Some((vision, beat)) = vision.as_deref_mut().zip(clock.beat.map(|beat| beat.at(0))) {
+            vision.lay(beat, l, r, (slot.wet * slot.reverse_level()) as f32);
+        }
+        if scrub(l, r) {
+            pass.meters.fuse.catch(pass.host);
+        }
+        warm.apply(l, r);
+    }
+    engage.end(l, r);
+}
+
+fn twin_fade_out(pass: &Pass, leaver: &mut Leaver, l: &mut [f32], r: &mut [f32]) {
+    let Insert::Effect { slot, vision, twin: Some(twin), .. } = &mut leaver.insert else {
+        return;
+    };
+    let Twin { unit, warm, engage, level, vision: seen } = &mut **twin;
+    if engage.begin(false, 0, l, r) {
+        let clock = pass.d.behind(leaver.lag.upstream, pass.segments);
+        unit.process(l, r, slot, &clock);
+        if let Some((vision, beat)) = seen.as_deref().or(vision.as_deref()).zip(clock.beat.map(|beat| beat.at(0))) {
+            vision.lay_with(level, beat, l, r, (slot.wet * slot.reverse_level()) as f32);
+        }
+        if scrub(l, r) {
+            pass.meters.fuse.catch(pass.host);
+        }
+        warm.apply(l, r);
+    }
+    engage.end(l, r);
+}
+
+fn leave(pass: &Pass, leavers: Option<&mut Leavers>, left: &mut usize, upto: usize, twin: bool, l: &mut [f32], r: &mut [f32]) {
+    let Some(leavers) = leavers else {
+        return;
+    };
+    while let Some(leaver) = leavers.get_mut(*left).and_then(Option::as_mut).filter(|leaver| leaver.before <= upto) {
+        *left += 1;
+        if twin {
+            twin_fade_out(pass, leaver, l, r);
+        } else {
+            fade_out(pass, leaver, l, r);
+        }
+    }
+}
+
+fn leavers(leaving: &Mutex<Leavers>) -> Option<MutexGuard<'_, Leavers>> {
+    grab(leaving).filter(|leavers| leavers.iter().any(Option::is_some))
+}
+
 fn twin_group(pass: &Pass, rows: &Rows, head: &mut Insert, group: &Group, l: &mut [f32], r: &mut [f32], lag: RowLag, mut plan: Option<&mut TrackPlan>) -> bool {
     let (mut whole, mut ran) = (true, 0u64);
     let mut play = |at: usize, insert: &mut Insert, l: &mut [f32], r: &mut [f32]| {
@@ -252,13 +332,15 @@ fn twin_group(pass: &Pass, rows: &Rows, head: &mut Insert, group: &Group, l: &mu
     routed && whole
 }
 
-pub(super) fn run_twin(rows: &Rows, pass: &Pass, l: &mut [f32], r: &mut [f32], (aside_l, aside_r): (&mut [f32], &mut [f32]), mut plan: Option<&mut TrackPlan>) -> bool {
+pub(super) fn run_twin(rows: &Rows, leaving: &Mutex<Leavers>, pass: &Pass, l: &mut [f32], r: &mut [f32], (aside_l, aside_r): (&mut [f32], &mut [f32]), mut plan: Option<&mut TrackPlan>) -> bool {
     let n = l.len();
     let (mut split, mut whole) = (None, true);
+    let (mut leavers, mut left) = (leavers(leaving), 0);
     let mut next = 0;
     while let Some(row) = rows.get(next) {
         let position = next;
         next += 1;
+        leave(pass, leavers.as_deref_mut(), &mut left, position, true, l, r);
         let Some(mut row) = grab(row) else {
             continue;
         };
@@ -301,6 +383,8 @@ pub(super) fn run_twin(rows: &Rows, pass: &Pass, l: &mut [f32], r: &mut [f32], (
             Insert::Midi { .. } | Insert::Bus { .. } => {}
         }
     }
+    leave(pass, leavers.as_deref_mut(), &mut left, usize::MAX, true, l, r);
+    drop(leavers);
     let Some(position) = split else {
         return whole;
     };
@@ -328,12 +412,14 @@ fn pour(pass: &Pass, insert: &Insert, position: usize, l: &mut [f32], r: &mut [f
     pour_core(layer, core_l, core_r, l, r);
 }
 
-pub(in crate::audio) fn run_rows(rows: &Rows, host: Host, l: &mut [f32], r: &mut [f32], meters: &Meters, d: &Dispatch, lags: &Lags, segments: &Segments, measured: Option<(i64, i64)>) {
+pub(in crate::audio) fn run_rows(rows: &Rows, leaving: &Mutex<Leavers>, host: Host, l: &mut [f32], r: &mut [f32], meters: &Meters, d: &Dispatch, lags: &Lags, segments: &Segments, measured: Option<(i64, i64)>) {
     let pass = Pass { meters, d, host, solo: None, segments, measured };
+    let (mut leavers, mut left) = (leavers(leaving), 0);
     let mut next = 0;
     while let Some(row) = rows.get(next) {
         let position = next;
         next += 1;
+        leave(&pass, leavers.as_deref_mut(), &mut left, position, false, l, r);
         let Some(mut row) = grab(row) else {
             continue;
         };
@@ -348,6 +434,7 @@ pub(in crate::audio) fn run_rows(rows: &Rows, host: Host, l: &mut [f32], r: &mut
         apply(&pass, insert, position, l, r, false, lags[position], None);
         pour(&pass, insert, position, l, r);
     }
+    leave(&pass, leavers.as_deref_mut(), &mut left, usize::MAX, false, l, r);
 }
 
 fn lingers(insert: &Insert, n: usize) -> bool {
@@ -358,14 +445,16 @@ fn lingers(insert: &Insert, n: usize) -> bool {
     }
 }
 
-pub(super) fn run_routed(rows: &Rows, pass: &Pass, l: &mut [f32], r: &mut [f32], mut plan: Option<&mut TrackPlan>) {
+pub(super) fn run_routed(rows: &Rows, leaving: &Mutex<Leavers>, pass: &Pass, l: &mut [f32], r: &mut [f32], mut plan: Option<&mut TrackPlan>) {
     let n = l.len();
     let mut split = None;
     let mut sounding = 0;
+    let (mut leavers, mut left) = (leavers(leaving), 0);
     let mut next = 0;
     while let Some(row) = rows.get(next) {
         let position = next;
         next += 1;
+        leave(pass, leavers.as_deref_mut(), &mut left, position, false, l, r);
         let Some(mut row) = grab(row) else {
             continue;
         };
@@ -420,6 +509,8 @@ pub(super) fn run_routed(rows: &Rows, pass: &Pass, l: &mut [f32], r: &mut [f32],
             Insert::Midi { .. } | Insert::Effect { .. } | Insert::Bus { .. } => {}
         }
     }
+    leave(pass, leavers.as_deref_mut(), &mut left, usize::MAX, false, l, r);
+    drop(leavers);
     pass.meters.gauges(pass.host).linger(sounding, pass.d.batches);
     let Some(position) = split else {
         return;

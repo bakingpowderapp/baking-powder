@@ -298,6 +298,10 @@ impl TrackPlan {
         }
     }
 
+    pub(crate) fn lag_at(&self, row: usize) -> Option<RowLag> {
+        self.layout.get(row).and_then(|&was| self.rows.get(was)).map(RowPlan::lag)
+    }
+
     pub(crate) fn inserted(&mut self, at: usize) {
         if at < RACK_ROWS {
             self.layout.copy_within(at..RACK_ROWS - 1, at + 1);

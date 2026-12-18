@@ -10,7 +10,7 @@ use crate::project::{Aim, Automation, BUSES, Clip, Curve, DEFAULT_BPM, Fades, Fi
 use sdk::spectrum::{Analyzer, SCOPES, Scope, Spectrum, Tap, Target};
 use crate::wav::{self, Wav, Wave};
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU64, AtomicUsize, Ordering};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, RwLock, RwLockReadGuard, RwLockWriteGuard};
@@ -513,6 +513,60 @@ impl Insert {
         }
     }
 
+    fn leaves(&self, sample_rate: f64) -> bool {
+        let Insert::Effect { slot, engage, twin, .. } = self else {
+            return false;
+        };
+        !matches!(slot.params, fx::Params::Parallel(_)) && slot.latency(sample_rate) == 0 && engage.sounding() && !engage.delays() && twin.as_deref().is_none_or(|twin| !twin.engage.delays())
+    }
+
+    fn holding(&self) -> bool {
+        matches!(self, Insert::Effect { unit, .. } if unit.holding())
+    }
+
+    fn hold(&mut self, held: bool) {
+        if let Insert::Effect { engage, twin, .. } = self {
+            engage.hold(held);
+            if let Some(twin) = twin {
+                twin.engage.hold(held);
+            }
+        }
+    }
+
+    fn same_kind(&self, other: &Insert) -> bool {
+        matches!((self, other), (Insert::Effect { slot: mine, .. }, Insert::Effect { slot: theirs, .. }) if mine.kind() == theirs.kind())
+    }
+
+    fn same_row(&self, other: &Insert) -> bool {
+        match (self, other) {
+            (Insert::Effect { slot: mine, .. }, Insert::Effect { slot: theirs, .. }) => self.same_kind(other) && !mine.id.is_none() && mine.id.same(theirs.id),
+            _ => false,
+        }
+    }
+
+    fn take_units(&mut self, from: &mut Insert) {
+        if let (Insert::Effect { slot, unit, twin, .. }, Insert::Effect { slot: was, unit: running, twin: double, .. }) = (&mut *self, from)
+            && slot.kind() == was.kind()
+        {
+            std::mem::swap(unit, running);
+            if let (Some(twin), Some(double)) = (twin.as_deref_mut(), double.as_deref_mut()) {
+                std::mem::swap(&mut twin.unit, &mut double.unit);
+            }
+        }
+        self.hold(false);
+    }
+
+    fn adopt(&mut self, landed: &mut Insert, sample_rate: f64) -> [Option<Box<Vision>>; 2] {
+        let (Insert::Effect { twin, .. }, Insert::Effect { slot, twin: spare, .. }) = (&mut *self, landed) else {
+            return [None, None];
+        };
+        if twin.is_some() != spare.is_some() {
+            std::mem::swap(twin, spare);
+        }
+        let slot = *slot;
+        self.set(Row::Effect(slot), sample_rate)
+    }
+
     fn renew(&mut self, fresh: &mut Insert, sample_rate: f64) -> [Option<Box<Vision>>; 2] {
         let (Insert::Effect { unit, engage, twin, .. }, Insert::Effect { slot, unit: clean, twin: spare, .. }) = (&mut *self, fresh) else {
             return [None, None];
@@ -561,7 +615,7 @@ pub(crate) enum Message {
     Mend(Vec<(Host, usize, Insert)>),
     InsertRow { host: Host, index: usize, insert: Insert, joins: bool },
     RemoveRow { host: Host, index: usize },
-    MoveRow { host: Host, from: usize, to: usize },
+    MoveRow { host: Host, from: usize, to: usize, insert: Option<Insert> },
     Vision { host: Host, index: usize, vision: Box<Vision>, twin: bool },
     Forget { host: Host, index: usize },
     Strip { track: usize, gain: f32, heard: bool, pours: bool, unmuted: bool, group: Option<usize> },
@@ -608,10 +662,11 @@ impl Message {
             Message::Remove { .. } => RACK_ROWS + STRIP_PARTS,
             Message::Timing(_) => TRACKS + 1,
             Message::Twins { .. } => RACK_ROWS + 2,
-            Message::Mend(_) | Message::InsertRow { .. } | Message::RemoveRow { .. } | Message::Vision { .. } | Message::Plays { .. } | Message::Preview(_) | Message::Rehearse(_) | Message::Song(_) | Message::Curves(..) | Message::ReturnCurves(_) => 1,
+            Message::Mend(_) | Message::RemoveRow { .. } | Message::Vision { .. } | Message::Plays { .. } | Message::Preview(_) | Message::Rehearse(_) | Message::Song(_) | Message::Curves(..) | Message::ReturnCurves(_) => 1,
             Message::Row { .. } | Message::Forget { .. } | Message::Lfos(..) | Message::ReturnLfos(..) => 2,
-            Message::RenewRow { .. } => 3,
-            Message::Move { .. } | Message::MoveRow { .. } | Message::Strip { .. } | Message::Sends { .. } | Message::Master { .. } | Message::Return { .. } | Message::SendSolo { .. } | Message::CoreSolo { .. } | Message::PreviewGain { .. } | Message::PreviewFrom { .. } | Message::NoteOn { .. } | Message::NoteOff { .. } | Message::Leaders { .. } | Message::Tempo { .. } | Message::Key { .. } | Message::Metronome { .. } | Message::Play { .. } | Message::Export { .. } | Message::Measure { .. } | Message::Place { .. } | Message::Stop | Message::Loop { .. } | Message::End { .. } | Message::Begin | Message::Split | Message::Commit => 0,
+            Message::RenewRow { .. } | Message::InsertRow { .. } => 3,
+            Message::MoveRow { .. } => 4,
+            Message::Move { .. } | Message::Strip { .. } | Message::Sends { .. } | Message::Master { .. } | Message::Return { .. } | Message::SendSolo { .. } | Message::CoreSolo { .. } | Message::PreviewGain { .. } | Message::PreviewFrom { .. } | Message::NoteOn { .. } | Message::NoteOff { .. } | Message::Leaders { .. } | Message::Tempo { .. } | Message::Key { .. } | Message::Metronome { .. } | Message::Play { .. } | Message::Export { .. } | Message::Measure { .. } | Message::Place { .. } | Message::Stop | Message::Loop { .. } | Message::End { .. } | Message::Begin | Message::Split | Message::Commit => 0,
         }
     }
 }

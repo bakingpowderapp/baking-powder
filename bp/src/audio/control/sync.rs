@@ -154,7 +154,8 @@ impl Link {
             seats.insert(to, seat);
             settled.insert(to, true);
             if from != to {
-                self.send(Message::MoveRow { host, from, to });
+                let row = mirror[from];
+                self.send(Message::MoveRow { host, from, to, insert: (row.is_effect() && row.parallel().is_none()).then(|| self.insert(row, twinned)) });
                 let row = mirror.remove(from);
                 mirror.insert(to, row);
                 let held = kept.remove(from);

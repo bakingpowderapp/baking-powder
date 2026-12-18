@@ -235,7 +235,8 @@ impl Audio {
         self.link.open();
         let played = played(&track.rack, at);
         let rack = self.link.rack(&played);
-        self.link.send(Message::Insert { at, rack, strip: Strip::fresh(self.link.max_frames, cap(self.link.sample_rate)) });
+        let id = RowId::parse(&track.id).unwrap_or(RowId::NONE);
+        self.link.send(Message::Insert { at, rack, strip: Strip { id, ..Strip::fresh(self.link.max_frames, cap(self.link.sample_rate)) } });
         self.tracks.insert(at, Mirror { id: track.id.clone(), gain: 1.0, heard: true, pours: true, unmuted: true, twinned: false, group: None, sends: [0.0; SEND_COUNT], rack: played, places: places(&track.rack), written: track.rack.clone(), lingering: Vec::new(), solo: None, level: (0.0, 0.0), gauges: [0.0; RACK_ROWS], signals: [0.0; RACK_ROWS], strips: NO_STRIPS, plays: Vec::new(), was: None });
     }
 

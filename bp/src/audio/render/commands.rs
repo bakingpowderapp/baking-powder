@@ -26,6 +26,9 @@ impl Renderer {
         if self.leaving.get() {
             self.let_go(false);
         }
+        if self.departing > 0 && self.ready == 0 {
+            self.let_tracks_go();
+        }
         self.settle_plays();
         if matches!(self.splice, Splice::Down(_)) {
             return;
@@ -108,6 +111,7 @@ impl Renderer {
     fn install(&mut self, mut plan: Box<Plan>) {
         if plan.moves && self.playing {
             self.let_go_cores();
+            self.hush_departing();
         }
         for (index, cell) in self.table.tracks.iter().enumerate().take(self.count) {
             let Some(mut next) = plan.tracks.get_mut(index).and_then(Option::take) else {
@@ -344,11 +348,12 @@ impl Renderer {
                 self.arm();
                 self.hand_over(now);
                 let ratio = frames_per_beat(self.sample_rate, bpm) / self.frames_per_beat;
-                for track in 0..self.count {
-                    each_runner(&self.table, self.count, track, |runner| runner.retime(now, ratio));
+                let cells = self.cells();
+                for track in 0..cells {
+                    each_runner(&self.table, cells, track, |runner| runner.retime(now, ratio));
                 }
                 let gained = (1.0 - 1.0 / ratio) / self.frames_per_beat;
-                retime_onsets(&self.table, self.count, now, gained);
+                retime_onsets(&self.table, cells, now, gained);
                 for key in self.keys.iter_mut().flatten().filter(|key| key.frame < now) {
                     key.drift += (now - key.frame) as f64 * gained;
                 }
@@ -434,6 +439,7 @@ impl Renderer {
             }
             self.mark.forget();
             self.let_go(true);
+            self.hush_departing();
         }
         for cell in self.table.tracks.iter().take(self.count) {
             let effects = peek(&cell.strip).and_then(|strip| strip.core_solo).is_none_or(|solo| solo.effects);
@@ -504,18 +510,26 @@ impl Renderer {
             return;
         }
         let at = at.min(self.count);
-        shift(self.count, at, |index| self.swap_tracks(index, index + 1));
-        if let Some(cell) = self.table.tracks.get(at) {
-            self.place_rows(&cell.rows, &mut rack);
-            match hold(&cell.strip) {
-                Some(mut slot) => {
-                    let old = std::mem::replace(&mut *slot, strip);
-                    self.reclaim_strip(old);
+        match self.returning(&rack, &strip) {
+            Some(found) => self.come_back(found, at, rack, strip),
+            None => {
+                if self.cells() >= TRACKS {
+                    self.drop_departing(self.cells() - 1);
                 }
-                None => self.reclaim_strip(strip),
+                self.relocate(self.cells(), at);
+                if let Some(cell) = self.table.tracks.get(at) {
+                    self.place_rows(&cell.rows, &mut rack);
+                    match hold(&cell.strip) {
+                        Some(mut slot) => {
+                            let old = std::mem::replace(&mut *slot, strip);
+                            self.reclaim_strip(old);
+                        }
+                        None => self.reclaim_strip(strip),
+                    }
+                }
+                self.retire(Displaced::Rack(rack));
             }
         }
-        self.retire(Displaced::Rack(rack));
         self.count += 1;
         self.keys[at..].rotate_right(1);
         self.keys[at] = None;
@@ -525,6 +539,86 @@ impl Renderer {
             }
         }
         self.retrack_rehearsal(|track| Some(track + usize::from(track >= at)));
+    }
+
+    fn returning(&self, rack: &[Insert], strip: &Strip) -> Option<usize> {
+        if strip.id.is_none() {
+            return None;
+        }
+        let same = |rows: &Rows| Table::len(rows) == rack.len() && rows.iter().zip(rack).all(|(row, insert)| grab(row).is_some_and(|row| row.as_ref().is_some_and(|held| held.same_as(insert))));
+        (self.count..self.cells()).find(|&index| self.table.tracks.get(index).is_some_and(|cell| peek(&cell.strip).is_some_and(|held| held.id.same(strip.id)) && same(&cell.rows)))
+    }
+
+    fn come_back(&mut self, found: usize, at: usize, mut rack: Vec<Insert>, strip: Strip) {
+        self.relocate(found, at);
+        self.departing -= 1;
+        if let Some(cell) = self.table.tracks.get(at)
+            && let Some(mut held) = hold(&cell.strip)
+        {
+            held.rejoin(&strip, self.sample_rate);
+        }
+        self.land_plays(at, Vec::new(), self.frame);
+        for insert in rack.drain(..) {
+            self.retire(Displaced::Insert(insert));
+        }
+        self.retire(Displaced::Rack(rack));
+        self.reclaim_strip(strip);
+    }
+
+    fn relocate(&self, from: usize, to: usize) {
+        if from == to {
+            return;
+        }
+        shift(from, to, |index| self.swap_tracks(index, index + 1));
+        self.regroup(|group| Some(moved_index(group, from, to)));
+    }
+
+    fn regroup(&self, map: impl Fn(usize) -> Option<usize>) {
+        for cell in &self.table.tracks {
+            if let Some(mut strip) = hold(&cell.strip) {
+                strip.regroup(&map);
+            }
+        }
+    }
+
+    fn see_off(&self, cell: &TrackCell) {
+        release_rows(&cell.rows);
+        release_carried(&cell.leaving);
+        if let Some(mut strip) = hold(&cell.strip) {
+            strip.fall(self.sample_rate);
+        }
+    }
+
+    fn drop_departing(&mut self, index: usize) {
+        let last = self.cells() - 1;
+        self.relocate(index, last);
+        if let Some(cell) = self.table.tracks.get(last) {
+            self.clear_cell(cell);
+        }
+        self.regroup(|group| (group != last).then_some(group));
+        self.departing -= 1;
+    }
+
+    fn hush_departing(&self) {
+        for cell in self.table.tracks.iter().take(self.cells()).skip(self.count) {
+            if let Some(mut strip) = hold(&cell.strip) {
+                strip.hush();
+            }
+        }
+    }
+
+    fn let_tracks_go(&mut self) {
+        let mut dropped = false;
+        for index in (self.count..self.cells()).rev() {
+            let quiet = self.table.tracks.get(index).and_then(|cell| peek(&cell.strip)).is_some_and(|strip| !strip.heard.sounds() && !strip.pours.sounds());
+            if quiet && self.retired.load(Ordering::Relaxed) + CELL_PARTS <= BUDGET {
+                self.drop_departing(index);
+                dropped = true;
+            }
+        }
+        if dropped {
+            self.plan();
+        }
     }
 
     fn place_rows(&self, rows: &Rows, inserts: &mut Vec<Insert>) {
@@ -643,11 +737,22 @@ impl Renderer {
         if at >= self.count {
             return;
         }
-        if let Some(cell) = self.table.tracks.get(at) {
+        let Some(cell) = self.table.tracks.get(at) else {
+            return;
+        };
+        let leaves = peek(&cell.strip).is_some_and(|strip| strip.sounds());
+        let to = if leaves { self.count - 1 } else { self.cells() - 1 };
+        if leaves {
+            self.see_off(cell);
+        } else {
             self.clear_cell(cell);
         }
-        shift(at, self.count - 1, |index| self.swap_tracks(index, index + 1));
+        self.relocate(at, to);
+        if !leaves {
+            self.regroup(|group| (group != to).then_some(group));
+        }
         self.count -= 1;
+        self.departing += usize::from(leaves);
         self.keys[at..].rotate_left(1);
         self.keys[TRACKS - 1] = None;
         self.active.retain(|active| active.track != at);
@@ -663,7 +768,7 @@ impl Renderer {
         if from >= self.count || to >= self.count {
             return;
         }
-        shift(from, to, |index| self.swap_tracks(index, index + 1));
+        self.relocate(from, to);
         if from < to {
             self.keys[from..=to].rotate_left(1);
         } else {
@@ -676,10 +781,11 @@ impl Renderer {
     }
 
     pub(super) fn clear_all(&mut self) {
-        for cell in self.table.tracks.iter().take(self.count) {
+        for cell in self.table.tracks.iter().take(self.cells()) {
             self.clear_cell(cell);
         }
         self.count = 0;
+        self.departing = 0;
         for cell in &self.table.sends {
             self.take_rows(&cell.rows);
             self.take_leavers(&cell.leaving);
@@ -729,6 +835,7 @@ impl Renderer {
 
     fn renew(&mut self, mut fresh: Vec<(Host, usize, Insert)>) {
         self.let_go(true);
+        self.hush_departing();
         for (host, index, insert) in &mut fresh {
             if let Some(Some(held)) = self.row(*host, *index).as_deref_mut() {
                 held.mend(insert, self.sample_rate);

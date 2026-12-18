@@ -252,6 +252,7 @@ impl Glide {
 }
 
 pub(crate) struct Strip {
+    pub(super) id: RowId,
     pub(super) l: Vec<f32>,
     pub(super) r: Vec<f32>,
     pub(super) pre_l: Vec<f32>,
@@ -325,7 +326,7 @@ pub(super) struct Signal<'a> {
 
 impl Strip {
     pub(super) const fn empty() -> Strip {
-        Strip { l: Vec::new(), r: Vec::new(), pre_l: Vec::new(), pre_r: Vec::new(), gain: Fader::UNITY, ride: Ride::STILL, heard: Gate::OPEN, pours: Gate::OPEN, unmuted: true, listened: false, doubled: false, group: None, members: 0, inputs: 0, cost: 0.0, core_cost: 0.0, sends: Sends::SHUT, core_solo: None, pass: 0, plays: Vec::new(), gone: Vec::new(), gone_at: 0, waiting: None, out: Line::empty(), pre: Line::empty(), signal_l: Vec::new(), signal_r: Vec::new(), plan: None, twin: None }
+        Strip { id: RowId::NONE, l: Vec::new(), r: Vec::new(), pre_l: Vec::new(), pre_r: Vec::new(), gain: Fader::UNITY, ride: Ride::STILL, heard: Gate::OPEN, pours: Gate::OPEN, unmuted: true, listened: false, doubled: false, group: None, members: 0, inputs: 0, cost: 0.0, core_cost: 0.0, sends: Sends::SHUT, core_solo: None, pass: 0, plays: Vec::new(), gone: Vec::new(), gone_at: 0, waiting: None, out: Line::empty(), pre: Line::empty(), signal_l: Vec::new(), signal_r: Vec::new(), plan: None, twin: None }
     }
 
     pub(super) fn signal(&self) -> Signal<'_> {
@@ -349,6 +350,35 @@ impl Strip {
         self.ride.settle();
         self.heard.settle();
         self.pours.settle();
+    }
+
+    pub(super) fn sounds(&self) -> bool {
+        !self.unplayed() && (self.heard.sounds() || self.pours.sounds())
+    }
+
+    pub(super) fn fall(&mut self, sample_rate: f64) {
+        self.heard.turn(false, sample_rate);
+        self.pours.turn(false, sample_rate);
+    }
+
+    pub(super) fn hush(&mut self) {
+        self.heard.snap(false);
+        self.pours.snap(false);
+    }
+
+    pub(super) fn rejoin(&mut self, fresh: &Strip, sample_rate: f64) {
+        let span = mix_glide(sample_rate);
+        self.gain.glide(fresh.gain.to, span);
+        self.sends.glide(fresh.sends.levels.map(|level| level.to), span);
+        self.heard.turn(fresh.heard.on(), sample_rate);
+        self.pours.turn(fresh.pours.on(), sample_rate);
+        self.unmuted = fresh.unmuted;
+        self.core_solo = fresh.core_solo;
+        self.group = fresh.group;
+    }
+
+    pub(super) fn regroup(&mut self, map: impl Fn(usize) -> Option<usize>) {
+        self.group = self.group.and_then(map);
     }
 
     pub(super) fn charge(&mut self, spent: Duration, cores: u64, frames: usize) {
@@ -491,6 +521,7 @@ impl Segments {
 pub(super) struct Dispatch {
     pub(super) frames: usize,
     pub(super) tracks: usize,
+    pub(super) cells: usize,
     pub(super) cores: usize,
     pub(super) generation: u64,
     pub(super) now: i64,
@@ -563,6 +594,7 @@ impl Dispatch {
         Dispatch {
             frames: 0,
             tracks: 0,
+            cells: 0,
             cores: 0,
             generation: 0,
             now: 0,
@@ -926,14 +958,18 @@ impl Table {
         rows.iter().position(|row| grab(row).is_none_or(|row| row.is_none())).unwrap_or(RACK_ROWS)
     }
 
+    fn earlier(&self, source: usize, track: usize, d: &Dispatch) -> bool {
+        let position = |track: usize| self.order[..d.cells.min(self.order.len())].iter().position(|slot| slot.load(Ordering::Relaxed) == track);
+        source != track && source < d.cells && position(source).zip(position(track)).is_some_and(|(earlier, mine)| earlier < mine)
+    }
+
     fn before(&self, source: usize, track: usize, d: &Dispatch) -> bool {
-        let position = |track: usize| self.order[..d.tracks.min(self.order.len())].iter().position(|slot| slot.load(Ordering::Relaxed) == track);
-        source != track && source < d.tracks && position(source).zip(position(track)).is_some_and(|(earlier, mine)| earlier < mine)
+        source < d.tracks && self.earlier(source, track, d)
     }
 
     fn pour_members(&self, members: u64, index: usize, l: &mut [f32], r: &mut [f32], mut twin: Option<&mut TwinLines>, d: &Dispatch) {
         let n = l.len();
-        for member in (0..d.tracks).filter(|&member| members & (1 << member) != 0 && self.before(member, index, d)) {
+        for member in (0..d.cells).filter(|&member| members & (1 << member) != 0 && self.earlier(member, index, d)) {
             let Some(cell) = self.tracks.get(member).filter(|cell| self.source_ready(cell, d)) else {
                 continue;
             };
@@ -956,13 +992,14 @@ impl Table {
 
     fn feed_signals(&self, cell: &TrackCell, strip: &mut Strip, index: usize, d: &Dispatch) {
         let n = d.frames;
+        let keyed = index < d.tracks;
         let Strip { signal_l, signal_r, plan, .. } = strip;
         let mut feed = |insert: &mut Insert, offset: usize| {
             let asleep = insert.asleep();
             let Insert::Effect { slot, unit, twin, .. } = insert else {
                 return;
             };
-            let (source, pre) = slot.source().filter(|_| !asleep).unzip();
+            let (source, pre) = slot.source().filter(|_| keyed && !asleep).unzip();
             let fed = source.filter(|&source| self.before(source, index, d)).and_then(|source| self.tracks.get(source)).filter(|source| self.source_ready(source, d)).and_then(|source| peek(&source.strip)).filter(|source| source.l.len() >= n && source.pre_l.len() >= n);
             let signal = match (fed.as_deref().map(Strip::signal), pre == Some(true)) {
                 (Some(signal), true) if offset == 0 => Some((&signal.pre_l[..n], &signal.pre_r[..n])),

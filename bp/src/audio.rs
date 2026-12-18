@@ -6,7 +6,7 @@ use crate::project::warp::{self, Beats, Warped};
 use fx::{Beat, Clock, Effect, params::FREAK_BANDS};
 use crate::flatten::Sent;
 use crate::metronome::Metronome;
-use crate::project::{Aim, Automation, BUSES, Clip, Curve, DEFAULT_BPM, Fades, File, Grip, Host, LaneLfo, Layer, Node, Project, RACK_ROWS, RackTiming, Row, SEND_COUNT, SongNote, Span, TRACKS, Timing, Track, TrackTiming, beats, cap, copies, moved_index, lingering, places, places_with, placing, played, position_to_gain, key_of, source_of};
+use crate::project::{Aim, Automation, BUSES, Clip, Curve, DEFAULT_BPM, Fades, File, Grip, Host, LaneLfo, Layer, Node, Project, RACK_ROWS, RackTiming, Row, RowId, SEND_COUNT, SongNote, Span, TRACKS, Timing, Track, TrackTiming, beats, cap, copies, moved_index, lingering, places, places_with, placing, played, position_to_gain, key_of, source_of};
 use sdk::spectrum::{Analyzer, SCOPES, Scope, Spectrum, Tap, Target};
 use crate::wav::{self, Wav, Wave};
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU64, AtomicUsize, Ordering};
@@ -38,6 +38,7 @@ pub use vision::Seer;
 
 const RECLAIM: usize = 8192;
 const STRIP_PARTS: usize = 13;
+const CELL_PARTS: usize = RACK_ROWS + STRIP_PARTS + 2 * LEAVERS;
 const RETIRED_BY_ONE: usize = TRACKS * (RACK_ROWS + STRIP_PARTS) + (SEND_COUNT + 1) * RACK_ROWS + 1;
 const STRAYS: usize = 3;
 const BUDGET: usize = 2 * RECLAIM - STRAYS;
@@ -548,6 +549,16 @@ impl Insert {
         matches!((self, other), (Insert::Effect { slot: mine, .. }, Insert::Effect { slot: theirs, .. }) if mine.kind() == theirs.kind())
     }
 
+    fn same_as(&self, other: &Insert) -> bool {
+        match (self, other) {
+            (Insert::Midi { row: mine, .. }, Insert::Midi { row: theirs, .. }) => mine.id.same(theirs.id) && mine == theirs,
+            (Insert::Core { layer: mine, .. }, Insert::Core { layer: theirs, .. }) => mine.id.same(theirs.id) && mine == theirs,
+            (Insert::Effect { slot: mine, .. }, Insert::Effect { slot: theirs, .. }) => mine.id.same(theirs.id) && mine == theirs,
+            (Insert::Bus { levels: mine, master: out, .. }, Insert::Bus { levels: theirs, master: into, .. }) => mine == theirs && out == into,
+            _ => false,
+        }
+    }
+
     fn same_row(&self, other: &Insert) -> bool {
         match (self, other) {
             (Insert::Effect { slot: mine, .. }, Insert::Effect { slot: theirs, .. }) => self.same_kind(other) && !mine.id.is_none() && mine.id.same(theirs.id),
@@ -673,8 +684,8 @@ impl Message {
     fn retires(&self) -> usize {
         match self {
             Message::Clear => RETIRED_BY_ONE,
-            Message::Insert { .. } => RACK_ROWS + STRIP_PARTS + 1,
-            Message::Remove { .. } => RACK_ROWS + STRIP_PARTS,
+            Message::Insert { .. } => CELL_PARTS + 2,
+            Message::Remove { .. } => CELL_PARTS,
             Message::Timing(_) => TRACKS * (LEAVERS + 1) + 1,
             Message::Twins { .. } => RACK_ROWS + 2,
             Message::Mend(_) | Message::Sweep(_) | Message::RemoveRow { .. } | Message::Vision { .. } | Message::Preview(_) | Message::Rehearse(_) | Message::Song(_) | Message::Curves(..) | Message::ReturnCurves(_) => 1,

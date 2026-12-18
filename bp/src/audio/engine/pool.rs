@@ -475,7 +475,7 @@ impl Table {
     }
 
     pub(in crate::audio) fn work_strips(&self, d: &Dispatch) {
-        while let Some((id, _turn)) = self.turn(&self.strips, d.generation, d.tracks) {
+        while let Some((id, _turn)) = self.turn(&self.strips, d.generation, d.cells) {
             let track = self.order.get(id).map_or(id, |slot| slot.load(Ordering::Relaxed));
             if let Some(cell) = self.tracks.get(track) {
                 self.until(d, || cell.unrendered.reached(d.generation));
@@ -495,7 +495,7 @@ impl Table {
 
     fn await_inputs(&self, cell: &TrackCell, track: usize, d: &Dispatch) {
         let inputs = peek(&cell.strip).map_or(0, |strip| strip.inputs);
-        for source in bits(inputs).filter(|&source| self.before(source, track, d)) {
+        for source in bits(inputs).filter(|&source| self.earlier(source, track, d)) {
             if let Some(source) = self.tracks.get(source) {
                 self.source_ready(source, d);
             }

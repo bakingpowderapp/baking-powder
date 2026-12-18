@@ -188,6 +188,7 @@ pub struct Renderer {
     meters: Arc<Meters>,
     table: Arc<Table>,
     count: usize,
+    departing: usize,
     master: Fader,
     direct: Gate,
     returned: [Gate; SEND_COUNT],
@@ -336,6 +337,7 @@ impl Renderer {
             meters,
             table,
             count: 0,
+            departing: 0,
             master: Fader::UNITY,
             direct: Gate::OPEN,
             returned: [Gate::OPEN; SEND_COUNT],
@@ -475,6 +477,10 @@ impl Renderer {
         self.printing.take().unwrap_or_default().into_iter().map(|rows| rows.into_iter().map(|row| row.printed(beat)).collect()).collect()
     }
 
+    fn cells(&self) -> usize {
+        (self.count + self.departing).min(TRACKS)
+    }
+
     pub(super) fn resting(&self) -> bool {
         let sung = self.song.iter().zip(&self.cursors).all(|(notes, cursor)| *cursor >= notes.len());
         let idle = self.table.tracks.iter().take(self.count).all(|cell| {
@@ -508,6 +514,7 @@ impl Renderer {
 
     fn plan(&mut self) {
         let count = self.count.min(self.table.tracks.len());
+        let cells = self.cells();
         let (mut keys, mut sources, mut members) = ([0u64; TRACKS], [0u64; TRACKS], [0u64; TRACKS]);
         for (track, (keyed, fed)) in keys.iter_mut().zip(sources.iter_mut()).enumerate().take(count) {
             (*keyed, *fed) = self.keys_of(track, count);
@@ -517,8 +524,8 @@ impl Renderer {
             Some(Some(Insert::Effect { slot, .. })) => heard | key_of(slot, TRACKS, count),
             _ => heard,
         });
-        for track in 0..count {
-            if let Some(group) = peek(&self.table.tracks[track].strip).and_then(|strip| strip.group).filter(|&group| group < count && group != track) {
+        for track in 0..cells {
+            if let Some(group) = peek(&self.table.tracks[track].strip).and_then(|strip| strip.group).filter(|&group| group < cells && group != track) {
                 members[group] |= 1 << track;
                 keys[group] |= 1 << track;
                 sources[group] |= 1 << track;
@@ -526,7 +533,7 @@ impl Renderer {
         }
         let listened = bits(listened).fold(listened, |heard, source| heard | members[source]);
         let mut feeds = [0u64; TRACKS];
-        for (track, keyed) in keys.iter().enumerate().take(count) {
+        for (track, keyed) in keys.iter().enumerate().take(cells) {
             for source in bits(*keyed) {
                 feeds[source] |= 1 << track;
             }
@@ -534,13 +541,13 @@ impl Renderer {
         let mut inputs = [0u64; TRACKS];
         self.after = [0; TRACKS];
         let mut placed = 0u64;
-        for (position, next) in placing(&keys, &sources, &members, count).into_iter().enumerate().take(count) {
+        for (position, next) in placing(&keys, &sources, &members, cells).into_iter().enumerate().take(cells) {
             inputs[next] = keys[next] & placed;
             self.after[next] = (keys[next] | feeds[next]) & placed;
             placed |= 1 << next;
             self.table.order[position].store(next, Ordering::Relaxed);
         }
-        for (track, ((cell, pours), reads)) in self.table.tracks.iter().zip(members).zip(inputs).enumerate().take(count) {
+        for (track, ((cell, pours), reads)) in self.table.tracks.iter().zip(members).zip(inputs).enumerate().take(cells) {
             if let Some(mut strip) = hold(&cell.strip) {
                 strip.members = pours;
                 strip.inputs = reads;
@@ -551,19 +558,19 @@ impl Renderer {
     }
 
     fn schedule(&mut self) {
-        let count = self.count.min(self.table.tracks.len());
+        let cells = self.cells();
         self.threads = self.woken + 1;
         self.reschedule = false;
         let threads = self.threads.min(TRACKS);
         let (mut cost, mut cores, mut inputs) = ([0.0f32; TRACKS], [0.0f32; TRACKS], [0u64; TRACKS]);
-        for (track, cell) in self.table.tracks.iter().enumerate().take(count) {
+        for (track, cell) in self.table.tracks.iter().enumerate().take(cells) {
             if let Some(strip) = peek(&cell.strip) {
                 (cost[track], cores[track], inputs[track]) = (strip.cost, strip.core_cost, strip.inputs);
             }
         }
-        self.guess_unmeasured(&mut cost[..count]);
+        self.guess_unmeasured(&mut cost[..cells]);
         let (mut level, mut below) = ([0.0f32; TRACKS], [0.0f32; TRACKS]);
-        for position in (0..count).rev() {
+        for position in (0..cells).rev() {
             let track = self.table.order[position].load(Ordering::Relaxed);
             level[track] = cost[track] + below[track];
             for source in bits(inputs[track]) {
@@ -571,20 +578,20 @@ impl Renderer {
             }
         }
         self.core_order = std::array::from_fn(|track| track);
-        self.core_order[..count].sort_unstable_by(|&a, &b| (cores[b] + level[b]).total_cmp(&(cores[a] + level[a])));
+        self.core_order[..cells].sort_unstable_by(|&a, &b| (cores[b] + level[b]).total_cmp(&(cores[a] + level[a])));
         let (mut free, mut rendered) = ([0.0f32; TRACKS], [0.0f32; TRACKS]);
-        for &track in self.core_order[..count].iter().filter(|&&track| cores[track] > 0.0) {
+        for &track in self.core_order[..cells].iter().filter(|&&track| cores[track] > 0.0) {
             let thread = soonest(&free[..threads]);
             free[thread] += cores[track];
             rendered[track] = free[thread];
         }
         let mut finish = [0.0f32; TRACKS];
         let mut placed = 0u64;
-        for position in 0..count {
+        for position in 0..cells {
             let thread = soonest(&free[..threads]);
             let now = free[thread];
             let mut best = None;
-            for track in (0..count).filter(|&track| placed & (1 << track) == 0) {
+            for track in (0..cells).filter(|&track| placed & (1 << track) == 0) {
                 let at = bits(inputs[track]).map(|source| finish[source]).fold(rendered[track], f32::max);
                 let urgency = if self.after[track] & !placed != 0 { f32::NEG_INFINITY } else if at <= now { level[track] } else { -at };
                 if best.is_none_or(|(_, _, held)| urgency > held) {
@@ -632,7 +639,7 @@ impl Renderer {
     }
 
     pub(super) fn mix(&self, n: usize, generation: u64) {
-        for index in 0..self.count {
+        for index in 0..self.cells() {
             let Some(cell) = self.table.tracks.get(index) else {
                 break;
             };
@@ -673,7 +680,7 @@ impl Renderer {
 
     fn feeds(&self, n: usize, d: &Dispatch, mut each: impl FnMut(Host, &Line, usize, [Gate; 2])) {
         if self.direct.sounds() {
-            for (index, cell) in self.table.tracks.iter().enumerate().take(self.count) {
+            for (index, cell) in self.table.tracks.iter().enumerate().take(self.cells()) {
                 let Some(strip) = peek(&cell.strip) else {
                     continue;
                 };
@@ -733,10 +740,10 @@ impl Renderer {
     }
 
     fn loudest(&self, n: usize, d: &Dispatch) -> Host {
-        let mut loudest = (Host::Master, 0.0f32);
+        let (mut loudest, count) = ((Host::Master, 0.0f32), self.count);
         self.feeds(n, d, |host, line, offset, _| {
             let peak = line.peak(offset, n);
-            if peak > loudest.1 {
+            if peak > loudest.1 && !matches!(host, Host::Track(index) if index >= count) {
                 loudest = (host, peak);
             }
         });
@@ -843,14 +850,19 @@ impl Renderer {
             self.schedule();
         }
         let timed = generation.is_multiple_of(TIMED_SPANS);
-        let mut d = Dispatch { frames: n, tracks: self.count, cores: 0, generation, now, frames_per_beat, transport, pour, tail, clock: Clock { sample_rate: self.sample_rate, bpm: self.bpm, beat: synced }, mark: self.mark, targets, deadline: self.deadline, line: self.line(), span: self.span, window: None, measured: self.measured, timed, batches: self.batches };
-        let (table, order, leaders, count) = (Arc::clone(&self.table), self.core_order, self.leaders, self.count);
+        let mut d = Dispatch { frames: n, tracks: self.count, cells: self.cells(), cores: 0, generation, now, frames_per_beat, transport, pour, tail, clock: Clock { sample_rate: self.sample_rate, bpm: self.bpm, beat: synced }, mark: self.mark, targets, deadline: self.deadline, line: self.line(), span: self.span, window: None, measured: self.measured, timed, batches: self.batches };
+        let (table, order, mut leaders, count, cells) = (Arc::clone(&self.table), self.core_order, self.leaders, self.count, d.cells);
         let midi = self.midi_order;
         let listed = midi[..count].iter().fold(0u64, |seen, &track| seen | 1u64.checked_shl(track as u32).unwrap_or(0));
         let every = u64::MAX.checked_shr((TRACKS - count) as u32).unwrap_or(0);
-        let midi = if listed == every { midi } else { std::array::from_fn(|track| track) };
+        let mut midi = if listed == every { midi } else { std::array::from_fn(|track| track) };
+        for (slot, track) in midi[count..cells].iter_mut().zip(count..) {
+            *slot = track;
+        }
+        leaders[count..cells].fill(None);
         let (line, dispatched) = (d.line, d);
-        d.cores = table.prime(&midi[..count], &order[..count], &leaders, &dispatched, &mut |track, row, stream| match stream {
+        d.cores = table.prime(&midi[..cells], &order[..cells], &leaders, &dispatched, &mut |track, row, stream| match stream {
+            _ if track >= count => {}
             None if laned => self.wave_row(track, row, at, lane, reach),
             None => {}
             Some(stream) => self.print_row(track, row, stream, line),
@@ -880,7 +892,7 @@ impl Renderer {
         self.table.work_cores(&d);
         self.table.work_strips(&d);
         self.table.join(&self.table.cores, &d, d.cores);
-        self.table.join(&self.table.strips, &d, d.tracks);
+        self.table.join(&self.table.strips, &d, d.cells);
         self.reschedule |= timed;
         self.step_returns(n);
         self.mix(n, generation);

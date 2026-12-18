@@ -102,6 +102,20 @@ impl Line {
         add_into(tail_r, &self.r[..n - first], gain);
     }
 
+    pub(crate) fn add_by(&self, offset: usize, gain: impl Fn(usize) -> f32, l: &mut [f32], r: &mut [f32]) {
+        let n = l.len().min(r.len());
+        let Some(start) = self.start(n, offset) else {
+            return;
+        };
+        let len = self.l.len();
+        for i in 0..n {
+            let at = if start + i < len { start + i } else { start + i - len };
+            let gain = gain(i);
+            l[i] += self.l[at] * gain;
+            r[i] += self.r[at] * gain;
+        }
+    }
+
     pub(crate) fn peak(&self, offset: usize, n: usize) -> f32 {
         let Some(start) = self.start(n, offset) else {
             return 0.0;

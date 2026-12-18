@@ -189,7 +189,8 @@ pub struct Renderer {
     table: Arc<Table>,
     count: usize,
     master: Fader,
-    solo: Option<usize>,
+    direct: Gate,
+    returned: [Gate; SEND_COUNT],
     click: bool,
     metronome: Metronome,
     sample_rate: f64,
@@ -336,7 +337,8 @@ impl Renderer {
             table,
             count: 0,
             master: Fader::UNITY,
-            solo: None,
+            direct: Gate::OPEN,
+            returned: [Gate::OPEN; SEND_COUNT],
             click: false,
             metronome: Metronome::new(sample_rate),
             sample_rate,
@@ -637,7 +639,7 @@ impl Renderer {
             let Some(strip) = peek(&cell.strip) else {
                 continue;
             };
-            if strip.pass != generation || !strip.heard || strip.l.len() < n {
+            if strip.pass != generation || !strip.heard.sounds() || strip.l.len() < n {
                 continue;
             }
             let offset = strip.plan.as_ref().map_or(0, |plan| plan.to_returns);
@@ -658,25 +660,29 @@ impl Renderer {
                     ret.fed = generation;
                 }
                 let Return { l, r, .. } = &mut *ret;
-                strip.out.add(offset, amount, &mut l[..n], &mut r[..n]);
+                if strip.heard.steady() {
+                    strip.out.add(offset, amount, &mut l[..n], &mut r[..n]);
+                } else {
+                    strip.out.add_by(offset, |i| amount * strip.heard.gain(i), &mut l[..n], &mut r[..n]);
+                }
             }
         }
     }
 
-    fn feeds(&self, n: usize, d: &Dispatch, mut each: impl FnMut(Host, &Line, usize)) {
-        if self.solo.is_none() {
+    fn feeds(&self, n: usize, d: &Dispatch, mut each: impl FnMut(Host, &Line, usize, [Gate; 2])) {
+        if self.direct.sounds() {
             for (index, cell) in self.table.tracks.iter().enumerate().take(self.count) {
                 let Some(strip) = peek(&cell.strip) else {
                     continue;
                 };
-                if strip.pass != d.generation || !strip.heard || strip.group.is_some() || strip.l.len() < n {
+                if strip.pass != d.generation || !strip.heard.sounds() || strip.group.is_some() || strip.l.len() < n {
                     continue;
                 }
-                each(Host::Track(index), &strip.out, strip.plan.as_ref().map_or(0, |plan| plan.to_master));
+                each(Host::Track(index), &strip.out, strip.plan.as_ref().map_or(0, |plan| plan.to_master), [strip.heard, self.direct]);
             }
         }
-        for (index, cell) in self.table.sends.iter().enumerate() {
-            if !self.solo.is_none_or(|solo| solo == index) {
+        for (index, (cell, gate)) in self.table.sends.iter().zip(self.returned).enumerate() {
+            if !gate.sounds() {
                 continue;
             }
             let Some(ret) = grab(&cell.strip) else {
@@ -685,12 +691,25 @@ impl Renderer {
             if ret.pass != d.generation || ret.l.len() < n {
                 continue;
             }
-            each(Host::Send(index), &ret.line, ret.plan.to_master);
+            each(Host::Send(index), &ret.line, ret.plan.to_master, [gate, Gate::OPEN]);
         }
     }
 
     pub(super) fn blend(&self, out_l: &mut [f32], out_r: &mut [f32], n: usize, d: &Dispatch) {
-        self.feeds(n, d, |_, line, offset| line.add(offset, 1.0, &mut out_l[..n], &mut out_r[..n]));
+        self.feeds(n, d, |_, line, offset, [first, second]| {
+            if first.steady() && second.steady() {
+                line.add(offset, 1.0, &mut out_l[..n], &mut out_r[..n]);
+            } else {
+                line.add_by(offset, |i| first.gain(i) * second.gain(i), &mut out_l[..n], &mut out_r[..n]);
+            }
+        });
+    }
+
+    fn step_returns(&mut self, n: usize) {
+        self.direct.step(n);
+        for gate in &mut self.returned {
+            gate.step(n);
+        }
     }
 
     fn member(&self, group: usize, n: usize, d: &Dispatch) -> Option<Host> {
@@ -700,7 +719,7 @@ impl Renderer {
             let Some(strip) = self.table.tracks.get(member).and_then(|cell| peek(&cell.strip)) else {
                 continue;
             };
-            if strip.pass != d.generation || !strip.pours {
+            if strip.pass != d.generation || !strip.pours.sounds() {
                 continue;
             }
             let peak = strip.out.peak(strip.plan.as_ref().map_or(0, |plan| plan.to_group), n);
@@ -713,7 +732,7 @@ impl Renderer {
 
     fn loudest(&self, n: usize, d: &Dispatch) -> Host {
         let mut loudest = (Host::Master, 0.0f32);
-        self.feeds(n, d, |host, line, offset| {
+        self.feeds(n, d, |host, line, offset, _| {
             let peak = line.peak(offset, n);
             if peak > loudest.1 {
                 loudest = (host, peak);
@@ -861,6 +880,7 @@ impl Renderer {
         self.table.join(&self.table.cores, &d, d.cores);
         self.table.join(&self.table.strips, &d, d.tracks);
         self.reschedule |= timed;
+        self.step_returns(n);
         self.mix(n, generation);
         self.table.mixed.store(generation, Ordering::Release);
         self.table.work_returns(&d);

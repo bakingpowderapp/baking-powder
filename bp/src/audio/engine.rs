@@ -6,7 +6,7 @@ mod plan;
 mod pool;
 mod stream;
 
-pub(super) use engage::{Carried, Closing, Engage, Going, LEAVERS, Leaver, Leavers, Swell, leavers_compact, leavers_inserted, leavers_join, leavers_moved, leavers_rank, leavers_removed};
+pub(super) use engage::{Carried, Closing, Engage, Gate, Going, LEAVERS, Leaver, Leavers, Swell, leavers_compact, leavers_inserted, leavers_join, leavers_moved, leavers_rank, leavers_removed};
 use engage::{FADE_SECONDS, no_leavers};
 pub use pool::{Demote, Workers};
 pub(super) use pass::{band_off, banded, each_midi, each_runner, each_struck, forget_onsets, restart_rows, retime_onsets, run_rows};
@@ -98,8 +98,8 @@ pub(crate) struct Strip {
     pub(super) pre_l: Vec<f32>,
     pub(super) pre_r: Vec<f32>,
     pub(super) gain: Fader,
-    pub(super) heard: bool,
-    pub(super) pours: bool,
+    pub(super) heard: Gate,
+    pub(super) pours: Gate,
     pub(super) unmuted: bool,
     pub(super) listened: bool,
     pub(super) doubled: bool,
@@ -165,7 +165,7 @@ pub(super) struct Signal<'a> {
 
 impl Strip {
     pub(super) const fn empty() -> Strip {
-        Strip { l: Vec::new(), r: Vec::new(), pre_l: Vec::new(), pre_r: Vec::new(), gain: Fader::UNITY, heard: true, pours: true, unmuted: true, listened: false, doubled: false, group: None, members: 0, inputs: 0, cost: 0.0, core_cost: 0.0, sends: [0.0; SEND_COUNT], core_solo: None, pass: 0, plays: Vec::new(), gone: Vec::new(), gone_at: 0, waiting: None, out: Line::empty(), pre: Line::empty(), signal_l: Vec::new(), signal_r: Vec::new(), plan: None, twin: None }
+        Strip { l: Vec::new(), r: Vec::new(), pre_l: Vec::new(), pre_r: Vec::new(), gain: Fader::UNITY, heard: Gate::OPEN, pours: Gate::OPEN, unmuted: true, listened: false, doubled: false, group: None, members: 0, inputs: 0, cost: 0.0, core_cost: 0.0, sends: [0.0; SEND_COUNT], core_solo: None, pass: 0, plays: Vec::new(), gone: Vec::new(), gone_at: 0, waiting: None, out: Line::empty(), pre: Line::empty(), signal_l: Vec::new(), signal_r: Vec::new(), plan: None, twin: None }
     }
 
     pub(super) fn signal(&self) -> Signal<'_> {
@@ -177,6 +177,15 @@ impl Strip {
 
     pub(super) fn shift(&self) -> (isize, isize) {
         self.plan.as_deref().map_or((0, 0), |plan| plan.shift)
+    }
+
+    pub(super) fn unplayed(&self) -> bool {
+        self.pass == 0
+    }
+
+    pub(super) fn settle_mix(&mut self) {
+        self.heard.settle();
+        self.pours.settle();
     }
 
     pub(super) fn charge(&mut self, spent: Duration, cores: u64, frames: usize) {
@@ -769,8 +778,12 @@ impl Table {
                 continue;
             };
             let offset = source.plan.as_ref().map_or(0, |plan| plan.to_group);
-            if source.pours {
-                source.out.add(offset, 1.0, l, r);
+            if source.pours.steady() {
+                if source.pours.on() {
+                    source.out.add(offset, 1.0, l, r);
+                }
+            } else {
+                source.out.add_by(offset, |i| source.pours.gain(i), l, r);
             }
             if let Some(twin) = twin.as_deref_mut().filter(|_| source.unmuted) {
                 source.signal().out.add(offset, 1.0, &mut twin.l[..n], &mut twin.r[..n]);
@@ -905,6 +918,8 @@ impl Table {
 
     fn strip_job(&self, cell: &TrackCell, strip: &mut Strip, index: usize, d: &Dispatch) {
         let n = d.frames;
+        strip.heard.step(n);
+        strip.pours.step(n);
         if strip.l.len() < n || strip.pre_l.len() < n || strip.signal_l.len() < n {
             strip.pass = d.generation;
             return;
@@ -968,7 +983,7 @@ impl Table {
         run_routed(&cell.rows, &cell.leaving, &pass, l, r, plan.as_deref_mut());
         let mut fader = *gain;
         let (peak_l, peak_r) = faded(l, r, gain, &meters.fuse, Host::Track(index));
-        if *heard && let Some(meter) = meters.tracks.get(index) {
+        if heard.on() && let Some(meter) = meters.tracks.get(index) {
             meter.raise(peak_l, peak_r);
             if let Some((from, to)) = measured
                 && let Some(ear) = meters.track_ears.get(index)

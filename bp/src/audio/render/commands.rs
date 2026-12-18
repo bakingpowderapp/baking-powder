@@ -200,12 +200,18 @@ impl Renderer {
             Message::Forget { host, index } => self.forget(host, index),
             Message::Twins { track, lines, units } => self.twin_track(track, lines, units),
             Message::Strip { track, gain, heard, pours, unmuted, group } => {
+                let sample_rate = self.sample_rate;
                 if let Some(cell) = self.table.tracks.get(track)
                     && let Some(mut strip) = hold(&cell.strip)
                 {
                     strip.gain.set(gain);
-                    strip.heard = heard;
-                    strip.pours = pours;
+                    if strip.unplayed() {
+                        strip.heard.snap(heard);
+                        strip.pours.snap(pours);
+                    } else {
+                        strip.heard.turn(heard, sample_rate);
+                        strip.pours.turn(pours, sample_rate);
+                    }
                     strip.unmuted = unmuted;
                     self.replan |= strip.group != group;
                     strip.group = group;
@@ -232,7 +238,12 @@ impl Renderer {
                     ret.gain.set(gain);
                 }
             }
-            Message::SendSolo { send } => self.solo = send,
+            Message::SendSolo { send } => {
+                self.direct.turn(send.is_none(), self.sample_rate);
+                for (index, gate) in self.returned.iter_mut().enumerate() {
+                    gate.turn(send.is_none_or(|solo| solo == index), self.sample_rate);
+                }
+            }
             Message::CoreSolo { track, solo } => {
                 if let Some(cell) = self.table.tracks.get(track)
                     && let Some(mut strip) = hold(&cell.strip)
@@ -376,6 +387,7 @@ impl Renderer {
     fn play(&mut self, from: f64) {
         self.measured = self.measuring.take().map(|song| (self.frame, self.frame + song as i64));
         let cold = !self.playing;
+        let settle = cold && (self.quiet || self.span.is_some());
         if cold {
             if self.span.is_some() {
                 self.reset_lines();
@@ -400,6 +412,21 @@ impl Renderer {
         self.closed_at = None;
         self.meters.ended.store(UNENDED, Ordering::Relaxed);
         self.seek(from);
+        if settle {
+            self.settle_mix();
+        }
+    }
+
+    fn settle_mix(&mut self) {
+        for cell in self.table.tracks.iter().take(self.count) {
+            if let Some(mut strip) = hold(&cell.strip) {
+                strip.settle_mix();
+            }
+        }
+        self.direct.settle();
+        for gate in &mut self.returned {
+            gate.settle();
+        }
     }
 
     fn release_tracks(&self) {

@@ -249,6 +249,16 @@ impl Swell {
         Swell { span, from: span, at: span, on: false }
     }
 
+    fn settled(on: bool, sample_rate: f64) -> Swell {
+        let span = fade_span(sample_rate);
+        let at = if on { span } else { 0 };
+        Swell { span, from: at, at, on }
+    }
+
+    fn rests(&self) -> bool {
+        self.from == if self.on { self.span } else { 0 }
+    }
+
     pub(crate) fn turn(&mut self, on: bool) {
         self.on = on;
     }
@@ -268,6 +278,62 @@ impl Swell {
 
     pub(crate) fn full(&self) -> bool {
         self.on && self.at == self.span
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Gate {
+    on: bool,
+    swell: Option<Swell>,
+}
+
+impl Gate {
+    pub(crate) const OPEN: Gate = Gate { on: true, swell: None };
+
+    pub(crate) fn turn(&mut self, on: bool, sample_rate: f64) {
+        if on == self.on {
+            return;
+        }
+        let was = self.on;
+        self.swell.get_or_insert_with(|| Swell::settled(was, sample_rate)).turn(on);
+        self.on = on;
+    }
+
+    pub(crate) fn snap(&mut self, on: bool) {
+        *self = Gate { on, swell: None };
+    }
+
+    pub(crate) fn settle(&mut self) {
+        self.swell = None;
+    }
+
+    pub(crate) fn step(&mut self, frames: usize) {
+        if let Some(swell) = &mut self.swell {
+            swell.step(frames);
+            if swell.rests() {
+                self.swell = None;
+            }
+        }
+    }
+
+    pub(crate) fn on(&self) -> bool {
+        self.on
+    }
+
+    pub(crate) fn sounds(&self) -> bool {
+        self.on || self.swell.is_some()
+    }
+
+    pub(crate) fn steady(&self) -> bool {
+        self.swell.is_none()
+    }
+
+    pub(crate) fn gain(&self, frame: usize) -> f32 {
+        match &self.swell {
+            Some(swell) => swell.gain(frame),
+            None if self.on => 1.0,
+            None => 0.0,
+        }
     }
 }
 

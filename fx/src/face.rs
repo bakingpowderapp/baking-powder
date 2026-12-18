@@ -125,6 +125,7 @@ macro_rules! each {
 pub(crate) const fn readout_rows(kind: Kind) -> i32 {
     match kind {
         Kind::Freak => freak::READOUT_ROWS,
+        Kind::Utility => utility::READOUT_ROWS,
         _ => face::READOUT_ROWS,
     }
 }

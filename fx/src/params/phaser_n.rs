@@ -27,7 +27,7 @@ impl PhaserNStage {
     pub const MIN_HIGH_CUT_HZ: f64 = 1000.0;
     pub const MAX_HIGH_CUT_HZ: f64 = 20_000.0;
     pub const STAGES: [usize; 6] = [2, 4, 6, 8, 12, 16];
-    pub const STAGE_LABELS: [&'static str; 6] = ["2", "4", "6", "8", "12", "16"];
+    pub const STAGE_LABELS: [&'static str; 6] = ["2 STAGE", "4 STAGE", "6 STAGE", "8 STAGE", "12 STAGE", "16 STAGE"];
 
     pub fn nearest_stages(count: f64) -> usize {
         PhaserNStage::STAGES.into_iter().min_by(|one, other| (*one as f64 - count).abs().total_cmp(&(*other as f64 - count).abs())).unwrap_or(PhaserNStage::DEFAULT.stages)

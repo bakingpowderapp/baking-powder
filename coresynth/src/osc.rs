@@ -1,18 +1,11 @@
 use crate::minblep::{MIN_BLEP_LEN, min_blep};
 use crate::params::Wave;
+use sdk::dsp::wave::{STAIR_STEP, TRI_SAW_FALL, TRI_SAW_PEAK, TRI_SAW_RISE, double_saw as naive_double_saw, full_sine, half_sine, organ, parabola, sine_cubed, sine_pulse, soft_square, stair as naive_stair, trapezoid, tri_saw as naive_tri_saw};
 use sdk::face::Drawn;
 use std::f64::consts::PI;
 
 const HALF_SINE_MEAN: f64 = 1.0 / PI;
 const FULL_SINE_MEAN: f64 = 2.0 / PI;
-const STAIR_STEP: f64 = 2.0 / 3.0;
-const TRI_SAW_PEAK: f64 = 0.25;
-const TRI_SAW_RISE: f64 = 8.0;
-const TRI_SAW_FALL: f64 = 8.0 / 3.0;
-const SOFT_DRIVE: f64 = 4.0;
-const SOFT_NORM: f64 = 1.000_671_150_401_682_5;
-const ORGAN_HARMONICS: usize = 4;
-const ORGAN_PEAK: f64 = 1.527_278_662_278_219_5;
 const CYCLE_SAMPLES: usize = 2048;
 const CYCLE_STEP: f64 = 1.0 / CYCLE_SAMPLES as f64;
 const LEAST_SMOOTHED_STEP: f64 = 1e-6;
@@ -91,31 +84,6 @@ fn naive_square(phase: f64, pulse_width: f64) -> f64 {
 
 fn naive_triangle(phase: f64) -> f64 {
     1.0 - 2.0 * (2.0 * phase - 1.0).abs()
-}
-
-fn naive_double_saw(phase: f64) -> f64 {
-    4.0 * (phase - 0.5 * (2.0 * phase).floor()) - 1.0
-}
-
-fn naive_stair(phase: f64) -> f64 {
-    STAIR_STEP * (4.0 * phase).floor() - 1.0
-}
-
-fn naive_tri_saw(phase: f64) -> f64 {
-    if phase < TRI_SAW_PEAK { TRI_SAW_RISE * phase - 1.0 } else { 1.0 - TRI_SAW_FALL * (phase - TRI_SAW_PEAK) }
-}
-
-fn soft(phase: f64) -> f64 {
-    (SOFT_DRIVE * sine(phase)).tanh() * SOFT_NORM
-}
-
-fn organ(phase: f64) -> f64 {
-    (1..=ORGAN_HARMONICS).map(|harmonic| (2.0 * PI * harmonic as f64 * phase).sin() / harmonic as f64).sum::<f64>() / ORGAN_PEAK
-}
-
-fn sine_cubed(phase: f64) -> f64 {
-    let s = sine(phase);
-    s * s * s
 }
 
 fn turned(phase: f64, by: f64) -> f64 {
@@ -199,34 +167,15 @@ pub fn naive_wave(wave: Wave, phase: f64, pulse_width: f64, cycle: &Cycle) -> f6
         Wave::Square => naive_square(phase, pulse_width),
         Wave::Triangle => naive_triangle(phase),
         Wave::Sine => sine(phase),
-        Wave::HalfSine => 2.0 * (if phase < 0.5 { (2.0 * PI * phase).sin() } else { 0.0 } - HALF_SINE_MEAN),
-        Wave::FullSine => 2.0 * ((2.0 * PI * phase).sin().abs() - FULL_SINE_MEAN),
-        Wave::SinePulse => {
-            if phase < 0.5 {
-                (4.0 * PI * phase).sin()
-            } else {
-                0.0
-            }
-        }
-        Wave::Parabola => {
-            let x = 2.0 * phase - 1.0;
-            2.0 / 3.0 - 2.0 * x * x
-        }
-        Wave::Trapezoid => {
-            if phase < 0.25 {
-                8.0 * phase - 1.0
-            } else if phase < 0.5 {
-                1.0
-            } else if phase < 0.75 {
-                5.0 - 8.0 * phase
-            } else {
-                -1.0
-            }
-        }
+        Wave::HalfSine => 2.0 * (half_sine(phase) - HALF_SINE_MEAN),
+        Wave::FullSine => 2.0 * (full_sine(phase) - FULL_SINE_MEAN),
+        Wave::SinePulse => sine_pulse(phase),
+        Wave::Parabola => 2.0 / 3.0 - 2.0 * parabola(phase),
+        Wave::Trapezoid => trapezoid(phase),
         Wave::DoubleSaw => naive_double_saw(phase),
         Wave::Stair => naive_stair(phase),
         Wave::TriSaw => naive_tri_saw(phase),
-        Wave::Soft => soft(phase),
+        Wave::Soft => soft_square(phase),
         Wave::Organ => organ(phase),
         Wave::SineCubed => sine_cubed(phase),
         Wave::Drawn => cycle.value(phase),
@@ -264,7 +213,7 @@ pub fn shaped(wave: Wave, phase: f64, dt: f64, pulse_width: f64, share: f64, cyc
         Wave::Sine => sine(phase),
         Wave::DoubleSaw => blended(share, naive_double_saw(phase), || double_saw(phase, dt)),
         Wave::Stair => blended(share, naive_stair(phase), || stair(phase, dt)),
-        Wave::Soft => soft(phase),
+        Wave::Soft => soft_square(phase),
         Wave::Organ => organ(phase),
         Wave::SineCubed => sine_cubed(phase),
         Wave::HalfSine | Wave::FullSine | Wave::SinePulse | Wave::Parabola | Wave::Trapezoid | Wave::TriSaw => kinked(wave, phase, dt, cycle),

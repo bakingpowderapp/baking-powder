@@ -2,7 +2,7 @@ use super::*;
 use crate::params::{ChorusN, ChorusNShape};
 use sdk::face::{Shows, blank, counted, four_by_two, high_cut, low_cut, pair, printed};
 
-const SHAPES: [&str; 2] = ["TRI", "SINE"];
+const SHAPES: [&str; ChorusNShape::ALL.len()] = ["TRI", "SINE", "SAW", "RAMP", "SQUARE", "HALF SN", "FULL SN", "SN PULS", "PARAB", "TRAPEZ", "DBL SAW", "STAIR", "TRI SAW", "SOFT SQ", "ORGAN", "SN CUBE", "RANDOM", "WALK", "CHAOS"];
 const VOICE_COUNTS: [&str; ChorusN::MOST_VOICES] = ["1 VOICE", "2 VOICES", "3 VOICES", "4 VOICES", "5 VOICES", "6 VOICES", "7 VOICES", "8 VOICES"];
 const PRINTED_COUNTS: [&str; ChorusN::MOST_VOICES] = ["1 VOICE", "2 VOICE", "3 VOICE", "4 VOICE", "5 VOICE", "6 VOICE", "7 VOICE", "8 VOICE"];
 
@@ -11,7 +11,7 @@ pub(crate) const CELLS: [Cell<ChorusN>; 14] = four_by_two(flat(&[
     &pair(
         desc(value(Rise, 0, 0, "DEPTH", params::chorus_n::DEPTH, Percent), "How far each voice's delay sweeps around its own centre; full swings it from the shortest delay to twice that centre"),
         Shows::Name,
-        desc(printed(switch(0, 0, ChorusNShape::LABELS, "CHORUS", "SHAPE", choose!(ChorusNShape::ALL, shape)), &SHAPES), "The sweep's shape: TRIANGLE moves at a steady speed and turns sharply, SINE slows into each turn"),
+        desc(printed(switch(0, 0, ChorusNShape::LABELS, "CHORUS", "SHAPE", choose!(ChorusNShape::ALL, shape)), &SHAPES), "The sweep's shape, each one of Core's waves; RANDOM, WALK and CHAOS wander, the same way on every play from the same spot"),
         Shows::Value,
     ),
     &[

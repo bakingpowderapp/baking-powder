@@ -8,6 +8,7 @@ pub mod ladder;
 pub mod noise;
 pub mod svf;
 pub mod unison;
+pub mod wave;
 
 use std::f64::consts::{LN_2, PI};
 use std::ops::{Add, Mul, Sub};

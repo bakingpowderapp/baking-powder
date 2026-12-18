@@ -1,10 +1,10 @@
 use crate::osc::{Cycle, Edge, Stepped, edge_share, edge_steps, naive_wave, shaped};
 use crate::params::{CombRead, Filter, FilterMode, FilterShape, GlideCurve, Modulation, Modulator, Mono, Motion, Params, Quantize, Slope, Target, WAVES, Wave};
-use crate::sway;
 use crate::voice::{Memo, Voice};
 use sdk::dsp::envelope::{Adsr, Phase, RELEASE, Smoother};
 use sdk::dsp::finite;
 use sdk::dsp::unison::{MAX_UNISON, Spread};
+use sdk::dsp::wave;
 use sdk::face::Drawn;
 use sdk::notes::Articulation;
 use std::f64::consts::{PI, SQRT_2};
@@ -406,7 +406,7 @@ pub(crate) fn mix_compensation(levels: [f64; WAVES]) -> f64 {
 
 impl Core {
     pub fn new(sample_rate: f64, params: Params) -> Core {
-        sway::ready();
+        wave::ready();
         let sr = sample_rate as f32;
         let filter = params.filter;
         let mut core = Core {

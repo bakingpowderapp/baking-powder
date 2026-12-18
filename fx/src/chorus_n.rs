@@ -3,7 +3,8 @@ use crate::params::{self, ChorusNShape};
 use crate::silence::Silence;
 use crate::{Clock, Unit};
 use sdk::dsp::cut::{Corner, Cut, Warped};
-use sdk::dsp::{Mix, Ring, finite, sanitize, smoothing, triangle};
+use sdk::dsp::wave;
+use sdk::dsp::{Mix, Ring, finite, sanitize, smoothing, square, triangle};
 use std::f64::consts::TAU;
 
 const GLIDE_SECONDS: f64 = 0.030;
@@ -12,6 +13,7 @@ const RING_PAD: usize = 2;
 const DENORMAL_TICKLE: f32 = 1e-15;
 const MOST_VOICES: usize = params::ChorusN::MOST_VOICES;
 const SIDES: usize = 2;
+const SWEEP_SEED: u64 = 0x5EED;
 
 fn samples(ms: f64, sample_rate: f64) -> f64 {
     ms * 0.001 * sample_rate
@@ -21,9 +23,61 @@ fn frac(x: f64) -> f64 {
     x - x.floor()
 }
 
-fn wave(turn: f64, sine: f64) -> f64 {
-    let pointed = triangle(turn);
-    pointed + sine * ((TAU * turn).cos() - pointed)
+fn eased(done: usize, span: usize) -> f64 {
+    let u = done as f64 / span as f64;
+    u * u * (3.0 - 2.0 * u)
+}
+
+impl ChorusNShape {
+    fn at(self, cycle: f64, turn: f64) -> f64 {
+        let phase = frac(turn);
+        match self {
+            ChorusNShape::Triangle => triangle(turn),
+            ChorusNShape::Sine => (TAU * turn).cos(),
+            ChorusNShape::Saw => wave::saw(phase),
+            ChorusNShape::Ramp => wave::ramp(phase),
+            ChorusNShape::Square => square(turn),
+            ChorusNShape::HalfSine => 2.0 * wave::half_sine(phase) - 1.0,
+            ChorusNShape::FullSine => 2.0 * wave::full_sine(phase) - 1.0,
+            ChorusNShape::SinePulse => wave::sine_pulse(phase),
+            ChorusNShape::Parabola => 1.0 - 2.0 * wave::parabola(phase),
+            ChorusNShape::Trapezoid => wave::trapezoid(phase),
+            ChorusNShape::DoubleSaw => wave::double_saw(phase),
+            ChorusNShape::Stair => wave::stair(phase),
+            ChorusNShape::TriSaw => wave::tri_saw(phase),
+            ChorusNShape::SoftSquare => wave::soft_square(phase),
+            ChorusNShape::Organ => wave::organ(phase),
+            ChorusNShape::SineCubed => wave::sine_cubed(phase),
+            ChorusNShape::Random => wave::random(cycle + turn, SWEEP_SEED),
+            ChorusNShape::Walk => wave::walk(cycle + turn, SWEEP_SEED),
+            ChorusNShape::Chaos => wave::chaos(cycle + turn),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Sweep {
+    cycle: f64,
+    from: ChorusNShape,
+    to: ChorusNShape,
+    blend: f64,
+}
+
+impl Sweep {
+    fn at(&self, turn: f64) -> f64 {
+        let to = self.to.at(self.cycle, turn);
+        if self.from == self.to {
+            return to;
+        }
+        let from = self.from.at(self.cycle, turn);
+        from + self.blend * (to - from)
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Morph {
+    from: ChorusNShape,
+    done: usize,
 }
 
 fn place(voice: usize, voices: usize) -> f64 {
@@ -34,7 +88,6 @@ fn place(voice: usize, voices: usize) -> f64 {
 struct Knobs {
     rate: f64,
     depth: f64,
-    sine: f64,
     center: f64,
     spread: f64,
     spacing: f64,
@@ -48,7 +101,6 @@ impl Knobs {
         Knobs {
             rate: clock.rate(p.sync, p.division, p.rate_hz.clamp(params::RATE_MIN_HZ, params::RATE_MAX_HZ)),
             depth: p.depth.clamp(0.0, params::ChorusN::MAX_DEPTH),
-            sine: if p.shape == ChorusNShape::Sine { 1.0 } else { 0.0 },
             center: samples(center_ms, sample_rate),
             spread: p.spread.clamp(0.0, 1.0),
             spacing: p.spacing.clamp(0.0, 1.0),
@@ -60,7 +112,6 @@ impl Knobs {
     fn glide(&mut self, target: &Knobs, coeff: f64) {
         self.rate += coeff * (target.rate - self.rate);
         self.depth += coeff * (target.depth - self.depth);
-        self.sine += coeff * (target.sine - self.sine);
         self.center += coeff * (target.center - self.center);
         self.spread += coeff * (target.spread - self.spread);
         self.spacing += coeff * (target.spacing - self.spacing);
@@ -94,7 +145,7 @@ impl Choir {
         Choir { voices, held: [[0.0; MOST_VOICES]; SIDES] }
     }
 
-    fn sing(&mut self, rings: [&Ring; SIDES], turns: [f64; SIDES], knobs: &Knobs, longest: f64) -> [f32; SIDES] {
+    fn sing(&mut self, rings: [&Ring; SIDES], turns: [f64; SIDES], sweep: &Sweep, knobs: &Knobs, longest: f64) -> [f32; SIDES] {
         let voices = self.voices;
         let mut sum = [0.0; SIDES];
         for voice in 0..voices {
@@ -102,7 +153,7 @@ impl Choir {
             let center = knobs.center_of(voice, voices);
             let excursion = knobs.depth * (center - MIN_READ_DELAY_SAMPLES).max(0.0);
             for side in 0..SIDES {
-                let delay = (center + excursion * wave(turns[side] + ahead, knobs.sine)).min(longest);
+                let delay = (center + excursion * sweep.at(turns[side] + ahead)).min(longest);
                 sum[side] += read(rings[side], delay, &mut self.held[side][voice]);
             }
         }
@@ -146,8 +197,10 @@ pub struct ChorusN {
     r: Channel,
     choir: Choir,
     fade: Option<Fade>,
+    shape: ChorusNShape,
+    morph: Option<Morph>,
     knobs: Option<Knobs>,
-    phase: Option<f64>,
+    phase: Option<(f64, f64)>,
     join: Join,
     joining: bool,
     mix: Mix,
@@ -159,6 +212,7 @@ impl Unit for ChorusN {
     type Params = params::ChorusN;
 
     fn new(sample_rate: f64, _: usize) -> ChorusN {
+        wave::ready();
         let longest = (1.0 + params::ChorusN::MAX_DEPTH) * params::ChorusN::WIDEST_FAN * samples(params::ChorusN::MAX_CENTER_MS, sample_rate);
         let ring = longest.ceil() as usize + RING_PAD;
         ChorusN {
@@ -169,6 +223,8 @@ impl Unit for ChorusN {
             r: Channel::new(ring),
             choir: Choir::of(1),
             fade: None,
+            shape: ChorusNShape::Triangle,
+            morph: None,
             knobs: None,
             phase: None,
             join: Join::default(),
@@ -184,7 +240,7 @@ impl Unit for ChorusN {
         if self.silence.lasting(self.sample_rate) {
             self.l.flush();
             self.r.flush();
-            (self.fade, self.knobs, self.phase, self.join, self.joining) = (None, None, None, Join::default(), false);
+            (self.fade, self.morph, self.knobs, self.phase, self.join, self.joining) = (None, None, None, None, Join::default(), false);
             self.mix = Mix::new(self.sample_rate);
             self.tickle = DENORMAL_TICKLE;
         }
@@ -199,16 +255,18 @@ impl Unit for ChorusN {
         let voices = p.voices.clamp(1, MOST_VOICES);
         if self.knobs.is_none() {
             self.choir = Choir::of(voices);
+            self.shape = p.shape;
         }
         let mut knobs = self.knobs.unwrap_or(target);
-        let mut phase = match self.phase {
-            Some(phase) if !self.joining => phase,
+        let (mut cycle, mut phase) = match self.phase {
+            Some(spot) if !self.joining => spot,
             was => {
-                let now = frac(turns(clock, p.sync, p.division, target.rate));
-                if let Some(was) = was {
+                let reached = turns(clock, p.sync, p.division, target.rate);
+                let now = frac(reached);
+                if let Some((_, was)) = was {
                     self.join.begin(was, now, sr);
                 }
-                now
+                (reached.floor(), now)
             }
         };
         self.joining = false;
@@ -223,14 +281,29 @@ impl Unit for ChorusN {
                 self.fade = Some(Fade { leaving: self.choir, done: 0 });
                 self.choir = Choir::of(voices);
             }
+            if self.morph.is_none() && self.shape != p.shape {
+                self.morph = Some(Morph { from: self.shape, done: 0 });
+                self.shape = p.shape;
+            }
+            let sweep = match self.morph.as_mut() {
+                Some(morph) => {
+                    morph.done += 1;
+                    Sweep { cycle, from: morph.from, to: self.shape, blend: eased(morph.done, span) }
+                }
+                None => Sweep { cycle, from: self.shape, to: self.shape, blend: 1.0 },
+            };
+            if self.morph.is_some_and(|morph| morph.done >= span) {
+                self.morph = None;
+            }
 
             let swept = self.join.swept(phase);
-            phase = frac(phase + knobs.rate / sr);
+            let next = phase + knobs.rate / sr;
+            (cycle, phase) = (cycle + next.floor(), frac(next));
             let turns = [swept, swept + 0.5 * knobs.spread];
             let rings = [&self.l.ring, &self.r.ring];
-            let mut sung = self.choir.sing(rings, turns, &knobs, longest);
+            let mut sung = self.choir.sing(rings, turns, &sweep, &knobs, longest);
             if let Some(fade) = self.fade.as_mut() {
-                let leaving = fade.leaving.sing(rings, turns, &knobs, longest);
+                let leaving = fade.leaving.sing(rings, turns, &sweep, &knobs, longest);
                 fade.done += 1;
                 let u = fade.done as f32 / span as f32;
                 let blend = u * u * (3.0 - 2.0 * u);
@@ -253,7 +326,7 @@ impl Unit for ChorusN {
         }
 
         self.knobs = Some(knobs);
-        self.phase = Some(phase);
+        self.phase = Some((cycle, phase));
         self.tickle = tickle;
         self.silence.passed(quiet.min(Silence::trailing(&l[..n], &r[..n])), n);
     }

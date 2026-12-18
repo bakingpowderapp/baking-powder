@@ -1,6 +1,6 @@
 use super::*;
 
-choice!(pub ChorusNShape { Triangle = "TRIANGLE" / "triangle", Sine = "SINE" / "sine" });
+choice!(pub ChorusNShape { Triangle = "TRIANGLE" / "triangle", Sine = "SINE" / "sine", Saw = "SAW" / "saw", Ramp = "RAMP" / "ramp", Square = "SQUARE" / "square", HalfSine = "HALF SIN" / "half-sine", FullSine = "FULL SIN" / "full-sine", SinePulse = "SIN PULS" / "sine-pulse", Parabola = "PARABOLA" / "parabola", Trapezoid = "TRAPEZ" / "trapezoid", DoubleSaw = "DBL SAW" / "double-saw", Stair = "STAIR" / "stair", TriSaw = "TRI SAW" / "tri-saw", SoftSquare = "SOFT SQR" / "soft-square", Organ = "ORGAN" / "organ", SineCubed = "SIN CUBE" / "sine-cubed", Random = "RANDOM" / "random", Walk = "WALK" / "walk", Chaos = "CHAOS" / "chaos" });
 
 params!(ChorusN {
     switch sync = false, "sync";

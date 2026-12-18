@@ -89,6 +89,7 @@ impl App {
                 self.finish_typing()
             }
         };
+        let closed = self.close_refused_list();
         if self.zoomed() != zoom && !self.dragging() {
             self.unhover();
         }
@@ -111,7 +112,7 @@ impl App {
                 }
             }
         }
-        noticed | changed
+        noticed | changed | closed
     }
 
     fn point_at(&mut self, x: i32, y: i32) {
@@ -393,6 +394,25 @@ impl App {
             List::Column(column) => self.close_search(column),
             List::Lfo(lane) => self.close_lfo_list(lane),
             List::Wave => self.wave_face.close_panel(),
+        }
+    }
+
+    pub(super) fn close_refused_list(&mut self) -> bool {
+        match self.open_list() {
+            Some(list) if self.list_refused(list) => self.close_list(list),
+            _ => false,
+        }
+    }
+
+    fn list_refused(&self, list: List) -> bool {
+        match list {
+            List::Face => self.shown().is_none_or(|(host, row)| self.project.rack(host)[row].faced().panel_refused(&self.face) || self.displayed(host, row).faced().panel_refused(&self.face)),
+            List::Lfo(lane) => self.automations().get(lane).filter(|(_, armed)| armed.lfo.is_none()).is_none_or(|(host, armed)| {
+                let entry = self.lane_lfo(*host, armed);
+                self.lfo_face.panel_refused(lfo_band(&entry), &entry)
+            }),
+            List::Wave => self.shown_file().is_none_or(|file| self.wave_face.panel_refused(&FILE_BAND, file)),
+            List::Menu(_) | List::Save | List::Stock(_) | List::Column(_) => false,
         }
     }
 

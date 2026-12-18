@@ -210,6 +210,10 @@ impl Faced for Slot {
         each!(&self.params, |p| p.on_panel(face, x, y))
     }
 
+    fn panel_refused(&self, face: &Face) -> bool {
+        each!(&self.params, |p| p.panel_refused(face))
+    }
+
     fn automatable_of(&self, band: &str, param: &str) -> Option<(usize, &'static str, &'static str)> {
         each!(&self.params, |p| p.automatable_of(band, param))
     }

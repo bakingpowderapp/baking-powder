@@ -108,13 +108,17 @@ impl App {
                 self.follow_playhead();
             }
         }
+        let closed = self.close_refused_list();
+        if closed {
+            self.finish_edit();
+        }
         let panned = self.throttle_pan(f64::from(seconds)) | self.throttle_wave_pan(f64::from(seconds)) | self.hold_cut(seconds) | self.disk.linger_saved(seconds) | self.linger_copied(seconds) | (self.roll_shown() && self.roll.tick(seconds)) | self.pool.tick_audition(seconds);
         let blinked = self.typed_mut().fold(false, |blinked, typed| typed.tick(seconds) | blinked);
         if self.small() {
             self.bounce(seconds);
             return true;
         }
-        meters || halted || self.playing || panned || blinked || self.pool.audition.is_some() || self.lfo_shown() || exporting || served || curving
+        meters || halted || closed || self.playing || panned || blinked || self.pool.audition.is_some() || self.lfo_shown() || exporting || served || curving
     }
 
     pub(super) fn typed_mut(&mut self) -> impl Iterator<Item = &mut Typed> {

@@ -65,12 +65,8 @@ impl App {
                 self.set_view_under(beat_w, beat, x)
             }
             Some(Drag::Pan(drag)) => {
-                drag.scroll = (drag.scroll - f64::from(x - drag.x) * PAN_GLIDE).max(0.0);
-                drag.x = x;
-                let scroll = drag.scroll.round() as i32;
-                let changed = scroll != self.timeline.grid_scroll;
-                self.timeline.grid_scroll = scroll;
-                changed
+                let drag = *drag;
+                self.pan_to(drag, x)
             }
             Some(Drag::Track(drag)) => {
                 drag.y = y;
@@ -238,6 +234,7 @@ impl App {
             }
             None => {}
         }
+        changed |= self.firm_up();
         if let Some(deck) = self.active_palette() {
             let (px, py) = self.palette_point(deck, x, y);
             let up = self.palettes[deck].up(px, py, &mut self.project);
@@ -332,6 +329,16 @@ impl App {
     pub(super) fn zoom_at(&mut self, x: i32, y: i32) -> bool {
         self.drag = Some(Drag::ZoomAt(ZoomAt { origin: (x, y), beat_w: self.timeline.beat_w, beat: self.timeline.beat_under(x) }));
         true
+    }
+
+    fn pan_to(&mut self, mut drag: PanDrag, x: i32) -> bool {
+        drag.scroll = (drag.scroll - f64::from(x - drag.x) * PAN_GLIDE).clamp(0.0, f64::from(self.max_grid_scroll()));
+        drag.x = x;
+        self.drag = Some(Drag::Pan(drag));
+        let scroll = drag.scroll.round() as i32;
+        let changed = scroll != self.timeline.grid_scroll;
+        self.timeline.grid_scroll = scroll;
+        changed
     }
 
     pub(super) fn pan_at(&mut self, x: i32) -> bool {

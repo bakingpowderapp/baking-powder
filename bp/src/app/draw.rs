@@ -12,6 +12,7 @@ impl App {
         self.face.tempo(self.project.bpm);
         self.width = width;
         self.height = height;
+        self.settle_grid_scroll();
         self.list.clear();
         self.list.fill(Rect::new(0, 0, width, height), Tone::Ground);
         if self.small() {
@@ -116,7 +117,7 @@ impl App {
         self.draw_ruler();
         let lane = self.lane(self.track_tile(0));
         let x = lane.x_of_beat(self.playhead);
-        if self.playing && x >= lane.rect.x && x < self.width - BORDER {
+        if self.playing && x >= lane.rect.x && x < self.width - BORDER && x < self.song_right() {
             self.list.fill(Rect::new(x, RAIL_H + BORDER, grid::PLAYHEAD_W, (bottom - RAIL_H - BORDER).max(0)), Tone::Ink100);
         }
         if self.view.big {
@@ -144,7 +145,7 @@ impl App {
             && marquee.armed
         {
             let sweep = grid::marquee(marquee.origin, marquee.at);
-            self.list.clip(Some(self.lanes_bounds()));
+            self.list.clip(Some(self.song_side(self.lanes_bounds())));
             grid::draw_marquee(&mut self.list, sweep);
         }
         if let Some(Drag::TrackMarquee(marquee)) = &self.drag
@@ -158,12 +159,12 @@ impl App {
     }
 
     pub(super) fn draw_loop_edges(&mut self) {
-        let (lane, bounds) = (self.ruler_lane(), self.lanes_bounds());
+        let (lane, bounds) = (self.ruler_lane(), self.song_side(self.lanes_bounds()));
         self.ruler.draw_edges(&mut self.list, lane, bounds);
     }
 
     pub(super) fn draw_cut_fuse(&mut self) {
-        let (lane, band) = (self.ruler_lane(), self.lanes_bounds());
+        let (lane, band) = (self.ruler_lane(), self.song_side(self.lanes_bounds()));
         if let Some(drag) = self.clip_drag().filter(|drag| !drag.armed && drag.held > 0.0) {
             let tick = self.cut_tick(drag);
             let h = (band.h as f32 * (drag.held / CUT_HOLD_SECONDS).min(1.0)).round() as i32;
@@ -183,7 +184,7 @@ impl App {
                 let clip = self.chord_clip(drag, lane.bar_at(drag.at.0).max(0));
                 let range = self.project.tracks[track].pitch_range();
                 let bpm = self.project.bpm;
-                self.list.clip(Some(lane.rect.intersect(self.track_viewport())));
+                self.list.clip(Some(self.song_side(lane.rect.intersect(self.track_viewport()))));
                 lane.draw_clip(&mut self.list, &clip, clip.start, clip.length, ClipLook::Plain, false, range, None, bpm);
                 self.list.clip(None);
             }
@@ -207,7 +208,7 @@ impl App {
                     let lane = self.lane(self.track_tile(self.track_slot(self.lane_of(target))));
                     let range = self.project.tracks.get(target).and_then(Track::pitch_range);
                     let (wave, bpm) = (self.pool.wave_of(&clip), self.project.bpm);
-                    self.list.clip(Some(lane.rect.intersect(viewport)));
+                    self.list.clip(Some(self.song_side(lane.rect.intersect(viewport))));
                     lane.draw_clip(&mut self.list, &clip, clip.start + by, clip.length, ClipLook::Plain, false, range, wave.as_deref(), bpm);
                 }
                 self.list.clip(None);
@@ -229,7 +230,7 @@ impl App {
         let lane = self.ruler_lane();
         let start = self.play_from;
         let playhead = self.playing.then_some(self.playhead);
-        self.ruler.draw(&mut self.list, lane, start, self.project.end(), playhead, self.settings.bar_numbers);
+        self.ruler.draw(&mut self.list, lane, start, self.project.end(), self.project.has_firm_end(), playhead, self.settings.bar_numbers);
     }
 
     pub(super) fn draw_zoom_cell(&mut self) {

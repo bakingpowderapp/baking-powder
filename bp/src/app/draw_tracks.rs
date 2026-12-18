@@ -160,8 +160,9 @@ impl App {
 
     fn draw_boarding(&mut self, track: usize, viewport: Rect) {
         let tile = self.track_tile(self.track_slot(track));
-        self.list.clip(Some(Rect::new(0, viewport.y, self.width, viewport.h)));
-        self.list.frame(Rect::new(-BORDER / 2, tile.y - BORDER / 2, self.width + BORDER, tile.h + BORDER), 2 * BORDER, Tone::Ink100);
+        let right = self.song_right();
+        self.list.clip(Some(Rect::new(0, viewport.y, right, viewport.h)));
+        self.list.frame(Rect::new(-BORDER / 2, tile.y - BORDER / 2, right + BORDER, tile.h + BORDER), 2 * BORDER, Tone::Ink100);
     }
 
     fn group_spans(&self, tiles: &[(Strip, Rect)], carried: &[(usize, Rect)]) -> Vec<(i32, i32)> {
@@ -323,10 +324,11 @@ impl App {
         let marker = self.selection.paste_point.filter(|(owner, _)| self.lane_of(*owner) == track);
         let held = self.selection.region.as_ref().filter(|region| region.covers.contains(&Covered::Track(track)));
         let wave_of = |clip: &Clip| clip.file.as_ref().and_then(|file| self.pool.wave(&file.name)).map(Arc::as_ref);
+        let (right, song) = (self.song_right(), self.song_side(lane.rect.intersect(viewport)));
         let list = &mut self.list;
-        list.fill(Rect::new(tile.x, tile.y, self.width, BORDER), Tone::Ink100);
-        list.fill(Rect::new(tile.x, tile.y + tile.h - BORDER, self.width, BORDER), Tone::Ink100);
-        list.clip(Some(lane.rect.intersect(viewport)));
+        list.fill(Rect::new(tile.x, tile.y, right - tile.x, BORDER), Tone::Ink100);
+        list.fill(Rect::new(tile.x, tile.y + tile.h - BORDER, right - tile.x, BORDER), Tone::Ink100);
+        list.clip(Some(song));
         if let Some(region) = held {
             list.fill(region_rect(lane, region), Tone::Ink25);
         }
@@ -378,10 +380,11 @@ impl App {
 
     pub(super) fn draw_curve_lane(&mut self, host: Host, armed: Armed, tile: Rect, viewport: Rect) {
         let lane = self.lane(tile);
+        let (right, song) = (self.song_right(), self.song_side(lane.rect.intersect(viewport)));
         let list = &mut self.list;
-        list.fill(Rect::new(tile.x, tile.y, self.width, BORDER), Tone::Ink100);
-        list.fill(Rect::new(tile.x, tile.y + tile.h - BORDER, self.width, BORDER), Tone::Ink100);
-        list.clip(Some(lane.rect.intersect(viewport)));
+        list.fill(Rect::new(tile.x, tile.y, right - tile.x, BORDER), Tone::Ink100);
+        list.fill(Rect::new(tile.x, tile.y + tile.h - BORDER, right - tile.x, BORDER), Tone::Ink100);
+        list.clip(Some(song));
         if let Some(region) = self.selection.region.as_ref().filter(|region| region.covers.contains(&Covered::Curve(host, armed.clone()))) {
             list.fill(region_rect(lane, region), Tone::Ink25);
         }

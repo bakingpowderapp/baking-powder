@@ -283,6 +283,7 @@ impl Document {
 
 params!(pub(super) impl Project (fields, read, document) {
     lead bpm, "bpm", LEAST_BPM..=MOST_BPM => "tempo";
+    own firm_end: Option<i32>, "firmEndBeat", |p, d, key, f| f.number(key, beats(p.firm_end.unwrap_or(0)), beats(d.firm_end.unwrap_or(0))), |json, d, key| firm_end_from(sdk::schema::number(json, key, beats(d.firm_end.unwrap_or(0)))), |_, key, about, f| f.manual(key, bounded(0.0, 0.0..=beats(LONGEST_TICKS), false), about) => "the song's firm end, its longest length, never left of the last clip end or automation node; 0 is off";
     pick root: Root, "root" => "the palette's key";
     pick scale: ScaleName, "scale" => "the palette's scale";
     text brief, "brief" => "user's song brief; follow it, edit only when asked";
@@ -394,6 +395,7 @@ impl Project {
         project.seed();
         project.fit_times();
         project.settle_steps();
+        project.settle_end();
         Some(project)
     }
 
@@ -412,6 +414,10 @@ impl Project {
 
 const GAIN_CEILING: f32 = 2.0;
 const LONGEST_SECONDS: f64 = crate::wav::LONGEST_SECONDS as f64;
+
+fn firm_end_from(beat: f64) -> Option<i32> {
+    Some(ticks(beat).clamp(0, LONGEST_TICKS)).filter(|end| *end > 0)
+}
 
 fn number(value: f32) -> Json {
     Json::Number(single(value))

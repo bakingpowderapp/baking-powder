@@ -147,7 +147,7 @@ impl App {
         let lane = self.lane(self.track_tile(0));
         let x = lane.x_of_beat(self.playhead);
         if x < lane.rect.x || x >= self.width {
-            self.timeline.grid_scroll = (self.playhead * self.timeline.beat_w) as i32;
+            self.timeline.grid_scroll = ((self.playhead * self.timeline.beat_w) as i32).clamp(0, self.max_grid_scroll());
         }
     }
 
@@ -163,7 +163,7 @@ impl App {
         let step = if shift { self.timeline.grid_step() } else { TICKS_PER_BAR };
         let from = if self.playing { ticks(self.playhead) } else { self.play_from };
         let tick = match key {
-            Key::Right => grid::line_after(grid::line_below(from, step), step),
+            Key::Right => grid::line_after(grid::line_below(from, step), step).min(last_before(self.project.limit(), step)),
             Key::Left => grid::line_below(from - 1, step).max(0),
             _ => return false,
         };
@@ -317,6 +317,57 @@ impl App {
         let marks = Marks::read(json);
         self.ruler.remember(marks.range);
         self.place_playhead(marks.from);
+        self.settle_marks();
+    }
+
+    pub(super) fn settle_marks(&mut self) {
+        let Some(end) = self.project.firm_end else {
+            return;
+        };
+        let marks = trimmed(self.marks(), end, self.timeline.grid_step());
+        if marks != self.marks() {
+            self.set_marks(marks);
+        }
+    }
+
+    pub(super) fn firm_down(&mut self, x: i32, y: i32) -> bool {
+        self.ruler.firm_down(self.marks());
+        self.firm_moved(x, y);
+        true
+    }
+
+    pub(super) fn firm_moved(&mut self, x: i32, y: i32) -> bool {
+        let lifted = self.ruler.firm_moved(self.ruler_zone(), x, y);
+        self.firm_to(x) | lifted
+    }
+
+    fn firm_to(&mut self, x: i32) -> bool {
+        let Some(held) = self.ruler.firm_held() else {
+            return false;
+        };
+        let lane = self.ruler_lane();
+        let end = lane.cell_end(lane.floored(x).max(0)).max(self.project.reach()).min(LONGEST_TICKS);
+        if self.project.firm_end == Some(end) {
+            return false;
+        }
+        self.project.firm_end = Some(end);
+        let marks = trimmed(held, end, lane.snap);
+        if marks != self.marks() {
+            self.set_marks(marks);
+        }
+        true
+    }
+
+    pub(super) fn firm_up(&mut self) -> bool {
+        let Some((held, lifted)) = self.ruler.firm_up() else {
+            return false;
+        };
+        if lifted {
+            self.project.firm_end = None;
+            self.set_marks(held);
+        }
+        self.settle_grid_scroll();
+        true
     }
 
     pub(super) fn install_audio(&mut self) {
@@ -415,10 +466,13 @@ impl App {
     }
 
     pub(super) fn ruler_down(&mut self, x: i32, y: i32, clicks: i32) -> bool {
+        if !self.before_end(x) {
+            return false;
+        }
         let lane = self.ruler_lane();
         let held = self.marks();
         let first = std::mem::replace(&mut self.ruler_click, (clicks < 2).then_some(held));
-        let down = self.ruler.down(lane, x, y, clicks);
+        let down = self.ruler.down(lane, x, y, clicks, self.project.firm_end);
         match down {
             Some(ruler::Down::Bar) => {
                 if let Some(held) = first {
@@ -456,15 +510,25 @@ impl App {
     }
 
     pub(super) fn ruler_hover(&mut self, x: i32) -> bool {
-        let hit = (self.hover == Hover::Ruler).then(|| self.ruler.hit(self.ruler_lane(), x));
+        let hit = (self.hover == Hover::Ruler && self.before_end(x)).then(|| self.ruler.hit(self.ruler_lane(), x));
         self.ruler.hover(hit)
     }
 
     pub(super) fn bar_hover(&mut self, x: i32) -> bool {
-        let timeline = matches!(self.hover, Hover::Ruler | Hover::Tile(_) | Hover::Clip(..) | Hover::Lane(_) | Hover::Append(_));
+        let timeline = matches!(self.hover, Hover::Ruler | Hover::Tile(_) | Hover::Clip(..) | Hover::Lane(_) | Hover::Append(_)) && self.before_end(x);
         let bar = timeline.then(|| self.ruler_lane().bar_at(x) / TICKS_PER_BAR + 1);
         let changed = bar != self.bar_under;
         self.bar_under = bar;
         changed
     }
+}
+
+fn last_before(end: i32, step: i32) -> i32 {
+    grid::line_below(end - 1, step).max(0)
+}
+
+fn trimmed(marks: Marks, end: i32, step: i32) -> Marks {
+    let range = marks.range.map(|range| Loop { end: range.end.min(end), ..range }).filter(|range| range.valid());
+    let from = if marks.from < end { marks.from } else { last_before(end, step) };
+    Marks { range, from }
 }

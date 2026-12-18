@@ -1,6 +1,6 @@
 use sdk::draw::{DrawList, Rect, Tone};
 use sdk::font;
-use crate::grid::{Lane, Line, Loop, PHRASE_BARS, PLAYHEAD_W, nearest_line};
+use crate::grid::{Lane, Line, Loop, Marks, PHRASE_BARS, PLAYHEAD_W, nearest_line};
 use crate::project::{BEATS_PER_BAR, TICKS_PER_BAR, beats};
 
 pub const H: i32 = 18;
@@ -18,6 +18,7 @@ const NUMBER_TOP: i32 = 1;
 const NUMBER_GAP: i32 = 3;
 const NUMBER_ROOM: i32 = 6;
 const NUMBER_EVERY: [i32; 4] = [1, 4, 16, 64];
+pub const MARK_REACH: i32 = PLAYHEAD_W / 2 + MARK_ROWS[0] / 2;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Hit {
@@ -43,6 +44,12 @@ struct Drag {
     lifted: bool,
 }
 
+#[derive(Clone, Copy)]
+struct Firm {
+    held: Marks,
+    lifted: bool,
+}
+
 pub enum Release {
     Click(i32),
     Edit,
@@ -58,6 +65,7 @@ pub struct Ruler {
     range: Option<Loop>,
     hover: Option<Hit>,
     drag: Option<Drag>,
+    firm: Option<Firm>,
 }
 
 impl Default for Ruler {
@@ -68,7 +76,7 @@ impl Default for Ruler {
 
 impl Ruler {
     pub fn new() -> Ruler {
-        Ruler { range: None, hover: None, drag: None }
+        Ruler { range: None, hover: None, drag: None, firm: None }
     }
 
     pub fn range(&self) -> Option<Loop> {
@@ -80,7 +88,33 @@ impl Ruler {
     }
 
     pub fn dragging(&self) -> bool {
-        self.drag.is_some()
+        self.drag.is_some() || self.firm.is_some()
+    }
+
+    pub fn firming(&self) -> bool {
+        self.firm.is_some()
+    }
+
+    pub fn firm_down(&mut self, held: Marks) {
+        self.firm = Some(Firm { held, lifted: false });
+    }
+
+    pub fn firm_held(&self) -> Option<Marks> {
+        self.firm.map(|firm| firm.held)
+    }
+
+    pub fn firm_moved(&mut self, zone: Rect, x: i32, y: i32) -> bool {
+        let Some(firm) = &mut self.firm else {
+            return false;
+        };
+        let lifted = !zone.contains(x, y);
+        let changed = lifted != firm.lifted;
+        firm.lifted = lifted;
+        changed
+    }
+
+    pub fn firm_up(&mut self) -> Option<(Marks, bool)> {
+        self.firm.take().map(|firm| (firm.held, firm.lifted))
     }
 
     fn lifted(&self) -> bool {
@@ -107,10 +141,11 @@ impl Ruler {
         changed
     }
 
-    pub fn down(&mut self, lane: Lane, x: i32, y: i32, clicks: i32) -> Option<Down> {
+    pub fn down(&mut self, lane: Lane, x: i32, y: i32, clicks: i32, limit: Option<i32>) -> Option<Down> {
         let cell = lane.floored(x).max(0);
         if clicks >= 2 {
-            self.range = Some(Loop::bar(cell));
+            let bar = Loop::bar(cell);
+            self.range = Some(Loop { end: stopped(bar.end, limit), ..bar });
             return Some(Down::Bar);
         }
         let grab = match (self.hit(lane, x), self.range) {
@@ -122,7 +157,7 @@ impl Ruler {
         (grab != Grab::Paint).then_some(Down::Seek(cell))
     }
 
-    pub fn moved(&mut self, lane: Lane, zone: Rect, x: i32, y: i32) -> bool {
+    pub fn moved(&mut self, lane: Lane, zone: Rect, x: i32, y: i32, limit: Option<i32>) -> bool {
         let Some(mut drag) = self.drag else {
             return false;
         };
@@ -133,9 +168,9 @@ impl Ruler {
             return false;
         }
         let range = match (drag.grab, drag.held) {
-            (Grab::Move(grab), Some(held)) => held.at(nearest_line((cell - grab).max(0), lane.snap)),
-            (Grab::End, Some(held)) => Loop { start: held.start, end: lane.cell_end(cell.max(held.start)) },
-            _ => Loop { start: drag.anchor.min(cell), end: lane.cell_end(drag.anchor.max(cell)) },
+            (Grab::Move(grab), Some(held)) => held.at(stopped(nearest_line((cell - grab).max(0), lane.snap), limit.map(|limit| limit - (held.end - held.start))).max(0)),
+            (Grab::End, Some(held)) => Loop { start: held.start, end: stopped(lane.cell_end(cell.max(held.start)), limit) },
+            _ => Loop { start: drag.anchor.min(cell), end: stopped(lane.cell_end(drag.anchor.max(cell)), limit) },
         };
         let lifted = matches!(drag.grab, Grab::Move(_)) && !zone.contains(x, y);
         let changed = arming || Some(range) != self.range || lifted != drag.lifted;
@@ -160,11 +195,12 @@ impl Ruler {
         Some(Release::Edit)
     }
 
-    pub fn draw(&self, list: &mut DrawList, lane: Lane, start: i32, end: i32, playhead: Option<f64>, numbered: bool) {
+    pub fn draw(&self, list: &mut DrawList, lane: Lane, start: i32, end: i32, firm: bool, playhead: Option<f64>, numbered: bool) {
         let strip = lane.rect;
         list.fill(strip, Tone::Ground);
-        list.clip(Some(strip));
-        if let (Some(Hit::Cell(cell)), None) = (self.hover, self.drag) {
+        let edge = firm.then(|| song_edge(lane, end));
+        list.clip(Some(edge.map_or(strip, |edge| cut(strip, edge))));
+        if let (Some(Hit::Cell(cell)), false) = (self.hover, self.dragging()) {
             list.fill(Rect::new(lane.x_of(cell), strip.y, lane.x_of(lane.cell_end(cell)) - lane.x_of(cell), strip.h), Tone::Ink375);
         }
         let lifted = self.lifted();
@@ -188,16 +224,18 @@ impl Ruler {
         }
         let solid = self.range.filter(|_| !lifted);
         if numbered {
-            draw_numbers(list, lane, strip, solid.map(|range| block(lane, range)), end);
+            draw_numbers(list, lane, strip, solid.map(|range| block(lane, range)), end, edge);
         }
         if let Some(beat) = playhead {
             let tone = if solid.is_some_and(|range| range.contains(beat)) { Tone::Ground } else { Tone::Ink100 };
             list.fill(Rect::new(lane.x_of_beat(beat), strip.y, PLAYHEAD_W, strip.h), tone);
         }
+        list.clip(Some(strip));
         let dark = solid.map(|range| block(lane, range)).map(|rect| (rect.x, rect.x + rect.w));
-        draw_mark(list, lane.x_of(start), strip, dark, false);
+        draw_mark(list, lane.x_of(start), strip, dark, false, Tone::Ink100);
         if end > 0 {
-            draw_mark(list, lane.x_of(end), strip, dark, true);
+            let leaving = firm && self.firm.is_some_and(|firm| firm.lifted);
+            draw_mark(list, lane.x_of(end), strip, dark.filter(|_| !leaving), true, if leaving { Tone::Ink25 } else { Tone::Ink100 });
         }
         list.clip(None);
     }
@@ -218,7 +256,19 @@ pub fn draw_cue(list: &mut DrawList, lane: Lane, band: Rect, tick: i32, h: i32, 
     list.fill(Rect::new(lane.x_of(tick) - HALO, band.y + band.h - h, LINE_W + 2 * HALO, h).intersect(band), tone);
 }
 
-fn draw_numbers(list: &mut DrawList, lane: Lane, strip: Rect, dark: Option<Rect>, end: i32) {
+fn stopped(tick: i32, limit: Option<i32>) -> i32 {
+    limit.map_or(tick, |limit| tick.min(limit))
+}
+
+pub fn song_edge(lane: Lane, end: i32) -> i32 {
+    lane.x_of(end) + LINE_W
+}
+
+pub fn cut(rect: Rect, right: i32) -> Rect {
+    Rect::new(rect.x, rect.y, (right - rect.x).clamp(0, rect.w.max(0)), rect.h)
+}
+
+fn draw_numbers(list: &mut DrawList, lane: Lane, strip: Rect, dark: Option<Rect>, end: i32, edge: Option<i32>) {
     let bar_w = beats(TICKS_PER_BAR) * lane.beat_w;
     let bar_of = |x: i32| (lane.beats_at(x) / f64::from(BEATS_PER_BAR)).floor().max(0.0) as i32;
     let (first, last) = (bar_of(strip.x), bar_of(strip.x + strip.w));
@@ -233,6 +283,9 @@ fn draw_numbers(list: &mut DrawList, lane: Lane, strip: Rect, dark: Option<Rect>
         }
         let w = if bar % PHRASE_BARS == 0 { PHRASE_W } else { BAR_W };
         let (x, y, label) = (lane.x_of(tick) + (w + LINE_W) / 2 + NUMBER_GAP, strip.y + NUMBER_TOP, (bar + 1).to_string());
+        if edge.is_some_and(|edge| x + font::width(&label, 1) > edge) {
+            continue;
+        }
         match dark {
             Some(block) => list.text_between(x, y, &label, block.x, block.x + block.w, Tone::Ground, Tone::Ink100, 1),
             None => list.text(x, y, &label, Tone::Ink100, 1),
@@ -244,23 +297,23 @@ fn block(lane: Lane, range: Loop) -> Rect {
     Rect::new(lane.x_of(range.start), lane.rect.y, lane.x_of(range.end) - lane.x_of(range.start) + LINE_W, lane.rect.h)
 }
 
-fn draw_mark(list: &mut DrawList, x: i32, strip: Rect, dark: Option<(i32, i32)>, hanging: bool) {
+fn draw_mark(list: &mut DrawList, x: i32, strip: Rect, dark: Option<(i32, i32)>, hanging: bool, tone: Tone) {
     for (row, width) in MARK_ROWS.iter().enumerate() {
         let inset = (row as i32 + 1) * MARK_ROW_H;
         let top = if hanging { strip.y + inset - MARK_ROW_H } else { strip.y + strip.h - inset };
         let rect = Rect::new(x + PLAYHEAD_W / 2 - width / 2, top, *width, MARK_ROW_H);
-        fill_over(list, rect, dark);
+        fill_over(list, rect, dark, tone);
     }
 }
 
-fn fill_over(list: &mut DrawList, rect: Rect, dark: Option<(i32, i32)>) {
+fn fill_over(list: &mut DrawList, rect: Rect, dark: Option<(i32, i32)>, tone: Tone) {
     let (left, right) = (rect.x, rect.x + rect.w);
     let Some((from, to)) = dark else {
-        list.fill(rect, Tone::Ink100);
+        list.fill(rect, tone);
         return;
     };
     let (from, to) = (from.clamp(left, right), to.clamp(left, right));
-    list.fill(Rect::new(left, rect.y, from - left, rect.h), Tone::Ink100);
+    list.fill(Rect::new(left, rect.y, from - left, rect.h), tone);
     list.fill(Rect::new(from, rect.y, to - from, rect.h), Tone::Ground);
-    list.fill(Rect::new(to, rect.y, right - to, rect.h), Tone::Ink100);
+    list.fill(Rect::new(to, rect.y, right - to, rect.h), tone);
 }

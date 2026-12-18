@@ -151,6 +151,9 @@ impl App {
         self.project.seed();
         self.project.unloop_gates();
         self.project.settle_steps();
+        self.project.settle_end();
+        self.settle_marks();
+        self.settle_grid_scroll();
         self.settle_stock();
         self.settle_roll();
         match gesture {
@@ -211,7 +214,7 @@ impl App {
             self.timeline.track_scroll = scroll;
         }
         if self.lanes_region().contains(x, y) || self.ruler_strip().contains(x, y) {
-            let scroll = (self.timeline.grid_scroll - dx).max(0);
+            let scroll = (self.timeline.grid_scroll - dx).clamp(0, self.max_grid_scroll());
             changed |= scroll != self.timeline.grid_scroll;
             self.timeline.grid_scroll = scroll;
         }
@@ -244,9 +247,12 @@ impl App {
         if self.drag.is_some() {
             return self.drag_moved(x, y);
         }
+        if self.ruler.firming() {
+            return self.firm_moved(x, y);
+        }
         if self.ruler.dragging() {
             let (lane, zone) = (self.ruler_lane(), self.ruler_zone());
-            return self.ruler.moved(lane, zone, x, y);
+            return self.ruler.moved(lane, zone, x, y, self.project.firm_end);
         }
         if self.browser.dragging() {
             let (bx, by) = self.browser_point(x, y);
@@ -650,6 +656,7 @@ impl App {
             Hover::TrackSend(track, slot) => self.arm_send(track, slot),
             Hover::Master => self.arm_return(),
             Hover::Lfo(lane) => self.arm_lfo(lane, x, y),
+            Hover::Ruler => self.firm_down(x, y),
             Hover::Lane(_) | Hover::Clip(..) | Hover::Curve(_) if self.shift => self.pan_at(x),
             Hover::Lane(_) | Hover::Clip(..) | Hover::Curve(_) => self.zoom_at(x, y),
             Hover::Roll => self.roll_zoom_at(x, y),

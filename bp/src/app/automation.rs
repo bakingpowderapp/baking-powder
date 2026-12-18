@@ -729,6 +729,6 @@ impl App {
         if direct && cells.intersect(viewport).contains(x, y) {
             return Some(Hover::Lfo(curve));
         }
-        self.lane(tile).rect.intersect(viewport).contains(x, y).then_some(Hover::Curve(curve))
+        (self.lane(tile).rect.intersect(viewport).contains(x, y) && self.before_end(x)).then_some(Hover::Curve(curve))
     }
 }

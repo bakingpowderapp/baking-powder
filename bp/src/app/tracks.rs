@@ -743,6 +743,9 @@ impl App {
             }
             let lane = self.lane(tile);
             if lane.rect.intersect(viewport).contains(x, y) {
+                if !self.before_end(x) {
+                    return None;
+                }
                 return Some(match lane.hit_clip(&self.project.tracks[index].clips, x) {
                     Some((clip, hit)) => Hover::Clip(index, clip, hit),
                     None => Hover::Lane(index),

@@ -908,13 +908,44 @@ impl App {
             return false;
         }
         let nearest = f64::from(self.lanes_w()) / 2.0 / self.timeline.beat_w;
-        drag.centre = (drag.centre + f64::from(dx * dx.abs()) / grid::PAN_DAMPING * seconds / self.timeline.beat_w).max(nearest);
+        let farthest = (f64::from(self.max_grid_scroll()) + f64::from(self.lanes_w()) / 2.0) / self.timeline.beat_w;
+        drag.centre = (drag.centre + f64::from(dx * dx.abs()) / grid::PAN_DAMPING * seconds / self.timeline.beat_w).min(farthest).max(nearest);
         self.drag = Some(Drag::Zoom(drag));
         self.set_view(self.timeline.beat_w, drag.centre)
     }
 
     pub(super) fn lanes_w(&self) -> i32 {
         self.width - column_w()
+    }
+
+    pub(super) fn max_grid_scroll(&self) -> i32 {
+        match self.project.firm_end.filter(|_| !self.ruler.firming()) {
+            Some(end) => ((beats(end) * self.timeline.beat_w).round() as i32 + ruler::MARK_REACH - self.ruler_strip().w).max(0),
+            None => i32::MAX,
+        }
+    }
+
+    pub(super) fn settle_grid_scroll(&mut self) -> bool {
+        let scroll = self.timeline.grid_scroll.clamp(0, self.max_grid_scroll());
+        let changed = scroll != self.timeline.grid_scroll;
+        self.timeline.grid_scroll = scroll;
+        changed
+    }
+
+    pub(super) fn firm_x(&self) -> Option<i32> {
+        self.project.firm_end.map(|end| ruler::song_edge(self.ruler_lane(), end))
+    }
+
+    pub(super) fn before_end(&self, x: i32) -> bool {
+        self.project.firm_end.is_none_or(|end| x < self.ruler_lane().x_of(end))
+    }
+
+    pub(super) fn song_right(&self) -> i32 {
+        self.firm_x().map_or(self.width, |edge| edge.clamp(column_w(), self.width.max(column_w())))
+    }
+
+    pub(super) fn song_side(&self, rect: Rect) -> Rect {
+        ruler::cut(rect, self.song_right())
     }
 
     pub(super) fn centre_beat(&self) -> f64 {
@@ -927,11 +958,10 @@ impl App {
     }
 
     pub(super) fn set_view(&mut self, beat_w: f64, centre: f64) -> bool {
-        let scroll = ((centre * beat_w - f64::from(self.lanes_w()) / 2.0).round() as i32).max(0);
-        let changed = beat_w != self.timeline.beat_w || scroll != self.timeline.grid_scroll;
+        let was = (self.timeline.beat_w, self.timeline.grid_scroll);
         self.timeline.beat_w = beat_w;
-        self.timeline.grid_scroll = scroll;
-        changed
+        self.timeline.grid_scroll = ((centre * beat_w - f64::from(self.lanes_w()) / 2.0).round() as i32).clamp(0, self.max_grid_scroll());
+        was != (self.timeline.beat_w, self.timeline.grid_scroll)
     }
 
     pub(super) fn bars_label(&self) -> String {

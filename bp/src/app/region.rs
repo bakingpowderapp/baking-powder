@@ -81,7 +81,8 @@ impl App {
         let lane = if self.shift { lane.free() } else { lane };
         let (from, to) = (lane.floored(drag.origin.0).max(0), lane.floored(x).max(0));
         let covers = self.covered_between(drag.origin.1.min(y), drag.origin.1.max(y));
-        self.selection.region = Some(Region { start: from.min(to), end: lane.cell_end(from.max(to)), covers });
+        let end = lane.cell_end(from.max(to));
+        self.selection.region = Some(Region { start: from.min(to), end: self.project.firm_end.map_or(end, |limit| end.min(limit)), covers });
         self.selection.clips.clear();
         self.selection.paste_point = None;
         true

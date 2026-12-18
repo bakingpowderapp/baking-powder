@@ -148,6 +148,7 @@ pub struct Project {
     pub decks: [[PaletteColumn; 7]; DECKS],
     pub tracks: Vec<Track>,
     pub bpm: f64,
+    pub firm_end: Option<i32>,
     pub master: Return,
     pub sends: [Return; SEND_COUNT],
     pub metronome: bool,
@@ -163,7 +164,30 @@ impl Default for Project {
 
 impl Project {
     pub fn end(&self) -> i32 {
+        self.firm_end.unwrap_or_else(|| self.clips_end())
+    }
+
+    fn clips_end(&self) -> i32 {
         self.tracks.iter().flat_map(|track| &track.clips).map(Clip::end).max().unwrap_or(0)
+    }
+
+    pub fn reach(&self) -> i32 {
+        let lanes = self.tracks.iter().map(|track| &track.automation).chain(self.returns().map(|ret| &ret.automation));
+        let nodes = lanes.flat_map(|lane| &lane.curves).flat_map(|curve| &curve.nodes).map(|node| node.tick);
+        nodes.fold(self.clips_end(), i32::max).max(0)
+    }
+
+    pub fn limit(&self) -> i32 {
+        self.firm_end.unwrap_or(LONGEST_TICKS)
+    }
+
+    pub fn has_firm_end(&self) -> bool {
+        self.firm_end.is_some()
+    }
+
+    pub fn settle_end(&mut self) {
+        let reach = self.reach();
+        self.firm_end = self.firm_end.filter(|end| *end > 0).map(|end| end.max(reach).min(LONGEST_TICKS));
     }
 
     pub fn key_bits(&self) -> u16 {
@@ -269,7 +293,7 @@ impl Project {
     }
 
     fn blank() -> Project {
-        Project { brief: String::new(), root: Root::C, scale: ScaleName::Major, decks: [[PaletteColumn::DEFAULT; 7]; DECKS], tracks: Vec::new(), bpm: DEFAULT_BPM, master: Return::DEFAULT, sends: [Return::DEFAULT; SEND_COUNT], metronome: false, lock: false, next_number: 1 }
+        Project { brief: String::new(), root: Root::C, scale: ScaleName::Major, decks: [[PaletteColumn::DEFAULT; 7]; DECKS], tracks: Vec::new(), bpm: DEFAULT_BPM, firm_end: None, master: Return::DEFAULT, sends: [Return::DEFAULT; SEND_COUNT], metronome: false, lock: false, next_number: 1 }
     }
 
     pub fn new() -> Project {

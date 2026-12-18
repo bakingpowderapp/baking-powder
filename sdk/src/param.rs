@@ -111,6 +111,14 @@ pub struct Field<P: 'static> {
     pub set: fn(&mut P, f64),
 }
 
+impl<P> Clone for Field<P> {
+    fn clone(&self) -> Field<P> {
+        *self
+    }
+}
+
+impl<P> Copy for Field<P> {}
+
 #[macro_export]
 macro_rules! field {
     ($get:expr, $set:expr) => {

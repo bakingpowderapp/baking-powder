@@ -1,6 +1,8 @@
 use super::*;
 
 params!(FlangerN {
+    switch sync = false, "sync";
+    pick division: Division = Division::Quarter, "division";
     lead rate_hz = 0.4, "rateHz", RATE_MIN_HZ..=RATE_MAX_HZ;
     lead depth = 0.5, "depth", 0.0..=1.0;
     number center_ms = 3.0, "centerMs", FlangerN::MIN_CENTER_MS..=FlangerN::MAX_CENTER_MS;

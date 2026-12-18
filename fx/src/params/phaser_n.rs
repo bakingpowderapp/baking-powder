@@ -2,6 +2,8 @@ use super::*;
 use super::bands::{BandLevels, Bands, stage};
 
 params!(PhaserNStage {
+    switch sync = false, "sync";
+    pick division: Division = Division::Quarter, "division";
     lead rate_hz = 0.5, "rateHz", PhaserNStage::MIN_RATE_HZ..=PhaserNStage::MAX_RATE_HZ;
     lead depth_octaves = 2.0, "depthOctaves", 0.0..=PhaserNStage::MAX_DEPTH_OCTAVES;
     lead center_hz = 800.0, "centerHz", PhaserNStage::MIN_CENTER_HZ..=PhaserNStage::MAX_CENTER_HZ;
@@ -30,7 +32,9 @@ impl PhaserNStage {
 
 fn describe(key: &str) -> Option<&'static str> {
     Some(match key {
-        "rateHz" => "how fast the notches sweep",
+        "sync" => "use the tempo division instead of rateHz",
+        "division" => "synced LFO division",
+        "rateHz" => "how fast the notches sweep while sync is off",
         "depthOctaves" => "the whole sweep's span in octaves, half below centerHz and half above",
         "centerHz" => "the middle of the sweep",
         "spread" => "right LFO phase ahead of the left; 1 is half a cycle, 180°, and 0 sweeps both alike",

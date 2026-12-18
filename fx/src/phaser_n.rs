@@ -1,7 +1,7 @@
 use crate::Clock;
 use crate::bands::{Engine, GLIDE_SECONDS, Multiband};
 use crate::bound::Guard;
-use crate::lfo_shape::{begun, seconds};
+use crate::lfo_shape::{begun, turns};
 use crate::params::PhaserNStage;
 use sdk::dsp::{self, Mix, OnePoleHp};
 use std::f64::consts::{PI, TAU};
@@ -25,9 +25,9 @@ struct Knobs {
 }
 
 impl Knobs {
-    fn of(p: &PhaserNStage) -> Knobs {
+    fn of(p: &PhaserNStage, clock: &Clock) -> Knobs {
         Knobs {
-            rate: p.rate_hz,
+            rate: clock.rate(p.sync, p.division, p.rate_hz),
             depth: p.depth_octaves,
             center_octave: p.center_hz.log2(),
             lead_turns: p.spread / 2.0,
@@ -182,11 +182,11 @@ impl PhaserNEngine {
             self.circuit.rewire(count);
             self.fade_left = self.fade_len;
         }
-        let target = Knobs::of(p);
+        let target = Knobs::of(p, clock);
         let mut knobs = self.knobs.unwrap_or(target);
         if self.restarting {
             self.restarting = false;
-            let (_, phase) = begun(0.0, seconds(clock) * p.rate_hz);
+            let (_, phase) = begun(0.0, turns(clock, p.sync, p.division, target.rate));
             if self.joining && self.knobs.is_some() && self.fade_left == 0 {
                 self.outgoing = self.circuit;
                 self.fade_left = self.fade_len;

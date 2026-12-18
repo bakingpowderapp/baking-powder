@@ -8,6 +8,7 @@ impl App {
     pub fn draw(&mut self, width: i32, height: i32) -> &[Fill] {
         self.face.name_list(self.track_names(), self.withheld_name());
         self.face.asleep(Act::Flatten, self.flat_refusal());
+        self.face.tempo(self.project.bpm);
         self.width = width;
         self.height = height;
         self.list.clear();

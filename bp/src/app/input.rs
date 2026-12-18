@@ -34,6 +34,7 @@ impl App {
     pub fn event(&mut self, event: Event) -> bool {
         self.face.name_list(self.track_names(), self.withheld_name());
         self.face.asleep(Act::Flatten, self.flat_refusal());
+        self.face.tempo(self.project.bpm);
         if self.small() && matches!(event, Event::Move { .. } | Event::Drag { .. } | Event::Down { .. } | Event::RightDown { .. } | Event::MiddleDown { .. } | Event::Up { .. } | Event::Scroll { .. }) {
             return false;
         }

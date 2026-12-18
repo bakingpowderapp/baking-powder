@@ -1,4 +1,4 @@
-use crate::lfo_shape::{Join, seconds};
+use crate::lfo_shape::{Join, turns};
 use crate::params;
 use crate::{Clock, Unit};
 use sdk::dsp::svf::Svf;
@@ -31,10 +31,10 @@ struct Knobs {
 }
 
 impl Knobs {
-    fn of(p: &params::ChorusN, sample_rate: f64) -> Knobs {
+    fn of(p: &params::ChorusN, clock: &Clock, sample_rate: f64) -> Knobs {
         let center_ms = p.center_ms.clamp(params::ChorusN::MIN_CENTER_MS, params::ChorusN::MAX_CENTER_MS);
         Knobs {
-            rate: p.rate_hz.clamp(params::RATE_MIN_HZ, params::RATE_MAX_HZ),
+            rate: clock.rate(p.sync, p.division, p.rate_hz.clamp(params::RATE_MIN_HZ, params::RATE_MAX_HZ)),
             depth: p.depth.clamp(0.0, 1.0),
             center: samples(center_ms, sample_rate),
             spread: p.spread.clamp(0.0, 1.0),
@@ -141,12 +141,12 @@ impl Unit for ChorusN {
         let n = l.len().min(r.len());
         sanitize(l, r);
         let sr = self.sample_rate;
-        let target = Knobs::of(p, sr);
+        let target = Knobs::of(p, clock, sr);
         let mut knobs = self.knobs.unwrap_or(target);
         let mut phase = match self.phase {
             Some(phase) if !self.joining => phase,
             was => {
-                let now = frac(seconds(clock) * target.rate);
+                let now = frac(turns(clock, p.sync, p.division, target.rate));
                 if let Some(was) = was {
                     self.join.begin(was, now, sr);
                 }

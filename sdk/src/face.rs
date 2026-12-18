@@ -1,3 +1,4 @@
+use crate::division::DEFAULT_BPM;
 use crate::draw::{DrawList, Rect, Tone};
 use crate::font;
 use crate::keyboard::Key;
@@ -348,6 +349,7 @@ pub struct Face {
     withheld: Option<usize>,
     asleep: Option<(Act, &'static str)>,
     keyed: bool,
+    bpm: f64,
 }
 
 impl Default for Face {
@@ -358,7 +360,7 @@ impl Default for Face {
 
 impl Face {
     pub fn new() -> Face {
-        Face { hover: Hit::Nothing, drag: None, panel: None, entry: None, act: None, wheel: (None, 0), picked: None, nudged: None, page: 0, tray: None, names: Vec::new(), withheld: None, asleep: None, keyed: false }
+        Face { hover: Hit::Nothing, drag: None, panel: None, entry: None, act: None, wheel: (None, 0), picked: None, nudged: None, page: 0, tray: None, names: Vec::new(), withheld: None, asleep: None, keyed: false, bpm: DEFAULT_BPM }
     }
 
     pub fn keyed(self) -> Face {
@@ -366,7 +368,11 @@ impl Face {
     }
 
     pub fn close(&mut self) {
-        *self = Face { names: std::mem::take(&mut self.names), withheld: self.withheld, asleep: self.asleep, keyed: self.keyed, ..Face::new() };
+        *self = Face { names: std::mem::take(&mut self.names), withheld: self.withheld, asleep: self.asleep, keyed: self.keyed, bpm: self.bpm, ..Face::new() };
+    }
+
+    pub fn tempo(&mut self, bpm: f64) {
+        self.bpm = bpm;
     }
 
     pub fn name_list(&mut self, names: Vec<String>, withheld: Option<usize>) {
@@ -407,6 +413,7 @@ impl Face {
     fn spelled<P>(&self, cell: &Cell<P>, patch: &P) -> String {
         match cell.kind {
             Pick => self.options(cell).get((cell.param.get)(patch).round() as usize).map_or_else(String::new, |option| String::from(*option)),
+            Rise if part(cell) == Some(Part::Hertz) => spell(cell.format, speed(cell, patch, self.bpm)),
             _ => spelled(cell, patch),
         }
     }
@@ -645,7 +652,7 @@ impl Face {
                 };
             }
         }
-        let Some(index) = cells.iter().position(|cell| self.shows(cell) && cell.kind != Title && cell_rect(cell, rows).contains(x, y)) else {
+        let Some(index) = cells.iter().position(|cell| self.shows(cell) && cell.kind != Title && area(cell, rows).contains(x, y)) else {
             return Hit::Nothing;
         };
         let cell = &cells[index];
@@ -693,6 +700,7 @@ impl Face {
         if (cell.refuses)(patch) || self.sleeping(cell).is_some() {
             return false;
         }
+        grab(cell, patch, bpm);
         if let Some(direction) = end.filter(|_| cell.kind == Pick) {
             self.step(cell, patch, direction);
             self.picked = Some(index);
@@ -734,6 +742,7 @@ impl Face {
         if (cell.refuses)(patch) {
             return false;
         }
+        grab(cell, patch, bpm);
         match cell.kind {
             Rise | Centre | Pan => turn(cell, patch, direction, coarse),
             Toggle | Switch => {
@@ -773,6 +782,7 @@ impl Face {
             return false;
         }
         self.wheel.1 -= steps * WHEEL_PX;
+        grab(cell, patch, self.bpm);
         self.step(cell, patch, steps);
         true
     }
@@ -831,6 +841,7 @@ impl Face {
                 _ => {
                     if let Some((option, _)) = self.offered(cell).get(pressed) {
                         (cell.param.set)(patch, *option as f64);
+                        grab(cell, patch, self.bpm);
                     }
                 }
             }
@@ -927,6 +938,9 @@ impl Face {
 
     fn draw_cell<P>(&self, list: &mut DrawList, rows: i32, cells: &[Cell<P>], index: usize, patch: &P) {
         let cell = &cells[index];
+        if cell.rate.is_some() {
+            return self.draw_square(list, rows, cells, index, patch);
+        }
         let rect = cell_rect(cell, rows);
         let zone = match self.hover {
             Hit::Cell(hovered) if cells.get(hovered).is_some_and(|over| slot_of(over) == slot_of(cell)) => Some(0),
@@ -984,6 +998,35 @@ impl Face {
         if picked {
             let inked = (matches!(cell.kind, Toggle) && value >= 0.5) || open;
             list.frame(interior(rect), FRAME, if inked { Tone::Ground } else { Tone::Ink100 });
+        }
+    }
+
+    fn draw_square<P>(&self, list: &mut DrawList, rows: i32, cells: &[Cell<P>], index: usize, patch: &P) {
+        let cell = &cells[index];
+        if part(cell) != Some(Part::Hertz) {
+            return;
+        }
+        let rect = cell_rect(cell, rows);
+        let within = |at: usize| cells.get(at).is_some_and(|other| other.rate.is_some() && self.shows(other) && square_of(other) == square_of(cell));
+        let over = match self.hover {
+            Hit::Cell(at) | Hit::End(at, _) if within(at) => part(&cells[at]),
+            _ => None,
+        };
+        let hovered = over.is_some() && !(cell.refuses)(patch);
+        let picked = self.picked.is_some_and(within);
+        let open = self.panel.is_some_and(|panel| within(panel.cell));
+        if (cell.inert)(patch) {
+            list.frame(rect, FRAME, Tone::Ink100);
+            if hovered {
+                list.fill(interior(rect), Tone::Ink25);
+            }
+        } else if let Some(rate) = cell.rate {
+            let hertz = spell(cell.format, speed(cell, patch, self.bpm));
+            let square = Square { hertz: &hertz, division: rate.division(patch).name(), synced: rate.synced(patch), hovered, steps: hovered && !open && over == Some(Part::Division) };
+            draw_rate_cell(list, rect, square, label_scale(rect));
+        }
+        if picked {
+            list.frame(interior(rect), FRAME, Tone::Ink100);
         }
     }
 

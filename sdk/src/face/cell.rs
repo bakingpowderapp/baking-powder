@@ -1,4 +1,5 @@
 use super::*;
+use crate::division::{self, Division};
 use crate::json::Json;
 use crate::param::{Knob, Scale, joined, knobs};
 use Format::*;
@@ -47,6 +48,42 @@ impl<P> Clone for Menu<P> {
 
 impl<P> Copy for Menu<P> {}
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Part {
+    Hertz,
+    Division,
+    Sync,
+}
+
+pub struct Rate<P: 'static> {
+    pub part: Part,
+    pub sync: Field<P>,
+    pub division: Field<P>,
+    pub fastest: f64,
+}
+
+impl<P> Clone for Rate<P> {
+    fn clone(&self) -> Rate<P> {
+        *self
+    }
+}
+
+impl<P> Copy for Rate<P> {}
+
+impl<P> Rate<P> {
+    pub fn synced(&self, patch: &P) -> bool {
+        (self.sync.get)(patch) >= 0.5
+    }
+
+    pub fn division(&self, patch: &P) -> Division {
+        crate::param::choice(&Division::ALL, (self.division.get)(patch))
+    }
+
+    pub fn tempo_hz(&self, patch: &P, bpm: f64) -> f64 {
+        self.division(patch).hz(bpm).min(self.fastest)
+    }
+}
+
 pub struct Cell<P: 'static> {
     pub row: i32,
     pub column: i32,
@@ -64,6 +101,7 @@ pub struct Cell<P: 'static> {
     pub refuses: fn(&P) -> bool,
     pub icon: Option<Icon>,
     pub tempo: Option<fn(&mut P, f64)>,
+    pub rate: Option<Rate<P>>,
     pub desc: &'static str,
     pub page: Option<usize>,
     pub pages: usize,
@@ -109,15 +147,15 @@ pub fn never<P>(_: &P) -> bool {
 }
 
 pub const fn value<P>(kind: Kind, row: i32, column: i32, label: &'static str, param: Param<P>, format: Format) -> Cell<P> {
-    Cell { row, column, span: 1, height: 1, kind, label, named: None, menu: None, param, scaled: None, format, options: &[], inert: never, refuses: never, icon: None, tempo: None, desc: "", page: None, pages: 1, held: false, tray: None }
+    Cell { row, column, span: 1, height: 1, kind, label, named: None, menu: None, param, scaled: None, format, options: &[], inert: never, refuses: never, icon: None, tempo: None, rate: None, desc: "", page: None, pages: 1, held: false, tray: None }
 }
 
 pub const fn toggle<P>(row: i32, column: i32, label: &'static str, band: &'static str, param: &'static str, field: Field<P>) -> Cell<P> {
-    Cell { row, column, span: 1, height: 1, kind: Kind::Toggle, label, named: None, menu: None, param: Param::new(band, param, field, Scale::Steps(&OFF_ON)), scaled: None, format: Format::Percent, options: &[], inert: never, refuses: never, icon: None, tempo: None, desc: "", page: None, pages: 1, held: false, tray: None }
+    Cell { row, column, span: 1, height: 1, kind: Kind::Toggle, label, named: None, menu: None, param: Param::new(band, param, field, Scale::Steps(&OFF_ON)), scaled: None, format: Format::Percent, options: &[], inert: never, refuses: never, icon: None, tempo: None, rate: None, desc: "", page: None, pages: 1, held: false, tray: None }
 }
 
 pub const fn switch<P>(row: i32, column: i32, words: &'static [&'static str], band: &'static str, param: &'static str, field: Field<P>) -> Cell<P> {
-    Cell { row, column, span: 1, height: 1, kind: Kind::Switch, label: "", named: None, menu: None, param: Param::new(band, param, field, Scale::Steps(worded(words))), scaled: None, format: Format::Percent, options: words, inert: never, refuses: never, icon: None, tempo: None, desc: "", page: None, pages: 1, held: false, tray: None }
+    Cell { row, column, span: 1, height: 1, kind: Kind::Switch, label: "", named: None, menu: None, param: Param::new(band, param, field, Scale::Steps(worded(words))), scaled: None, format: Format::Percent, options: words, inert: never, refuses: never, icon: None, tempo: None, rate: None, desc: "", page: None, pages: 1, held: false, tray: None }
 }
 
 const fn worded(words: &'static [&'static str]) -> &'static [&'static str] {
@@ -129,15 +167,15 @@ const fn chosen(options: &'static [&'static str]) -> Scale {
 }
 
 pub const fn pick<P>(row: i32, column: i32, span: i32, band: &'static str, param: &'static str, field: Field<P>, options: &'static [&'static str]) -> Cell<P> {
-    Cell { row, column, span, height: 1, kind: Kind::Pick, label: "", named: None, menu: None, param: Param::new(band, param, field, chosen(options)), scaled: None, format: Format::Integer, options, inert: never, refuses: never, icon: None, tempo: None, desc: "", page: None, pages: 1, held: false, tray: None }
+    Cell { row, column, span, height: 1, kind: Kind::Pick, label: "", named: None, menu: None, param: Param::new(band, param, field, chosen(options)), scaled: None, format: Format::Integer, options, inert: never, refuses: never, icon: None, tempo: None, rate: None, desc: "", page: None, pages: 1, held: false, tray: None }
 }
 
 pub const fn button<P>(row: i32, column: i32, label: &'static str, band: &'static str, param: &'static str, act: Act) -> Cell<P> {
-    Cell { row, column, span: 1, height: 1, kind: Kind::Button(act), label, named: None, menu: None, param: Param::new(band, param, field!(zero, ignore), UNIT), scaled: None, format: Format::Percent, options: &[], inert: never, refuses: never, icon: None, tempo: None, desc: "", page: None, pages: 1, held: false, tray: None }
+    Cell { row, column, span: 1, height: 1, kind: Kind::Button(act), label, named: None, menu: None, param: Param::new(band, param, field!(zero, ignore), UNIT), scaled: None, format: Format::Percent, options: &[], inert: never, refuses: never, icon: None, tempo: None, rate: None, desc: "", page: None, pages: 1, held: false, tray: None }
 }
 
 pub const fn page<P>(row: i32, column: i32, label: &'static str, band: &'static str, param: &'static str, index: usize) -> Cell<P> {
-    Cell { row, column, span: 1, height: 1, kind: Kind::Page(index), label, named: None, menu: None, param: Param::new(band, param, field!(zero, ignore), UNIT), scaled: None, format: Format::Percent, options: &[], inert: never, refuses: never, icon: None, tempo: None, desc: "", page: None, pages: 1, held: false, tray: None }
+    Cell { row, column, span: 1, height: 1, kind: Kind::Page(index), label, named: None, menu: None, param: Param::new(band, param, field!(zero, ignore), UNIT), scaled: None, format: Format::Percent, options: &[], inert: never, refuses: never, icon: None, tempo: None, rate: None, desc: "", page: None, pages: 1, held: false, tray: None }
 }
 
 pub const fn open<P>(row: i32, column: i32, label: &'static str, band: &'static str, param: &'static str, first: usize, count: usize) -> Cell<P> {
@@ -200,15 +238,32 @@ pub const fn tall<P>(cell: Cell<P>, rows: i32) -> Cell<P> {
     Cell { height: rows, ..cell }
 }
 
-pub const fn three_by_two<P>(mut cells: [Cell<P>; 6]) -> [Cell<P>; 6] {
+pub const fn rate_square<P>(hertz: Cell<P>, sync: Field<P>, division: Field<P>, fastest: f64) -> [Cell<P>; 3] {
+    let band = hertz.param.band;
+    let beat = desc(pick(hertz.row, hertz.column, hertz.span, band, "DIVISION", division, &division::LABELS), "Synced LFO division");
+    let lock = desc(held(toggle(hertz.row, hertz.column, "SYNC", band, "SYNC", sync)), "Use tempo division instead of RATE");
+    [
+        Cell { rate: Some(Rate { part: Part::Hertz, sync, division, fastest }), ..hertz },
+        Cell { rate: Some(Rate { part: Part::Division, sync, division, fastest }), height: hertz.height, inert: hertz.inert, refuses: hertz.refuses, page: hertz.page, pages: hertz.pages, tray: hertz.tray, ..beat },
+        Cell { rate: Some(Rate { part: Part::Sync, sync, division, fastest }), span: hertz.span, height: hertz.height, inert: hertz.inert, refuses: hertz.refuses, page: hertz.page, pages: hertz.pages, tray: hertz.tray, ..lock },
+    ]
+}
+
+const fn leads<P>(cell: &Cell<P>) -> bool {
+    !matches!(cell.rate, Some(Rate { part: Part::Division | Part::Sync, .. }))
+}
+
+const fn squares<P, const N: usize>(mut cells: [Cell<P>; N], across: i32, span: i32) -> [Cell<P>; N] {
     let height = (ROWS - READOUT_ROWS) / 2;
-    let most = COLUMNS / 3;
-    let span = most - (COLUMNS - most) % 2;
-    let left = (COLUMNS - 3 * span) / 2;
+    let left = (COLUMNS - across * span) / 2;
+    let mut square = -1;
     let mut i = 0;
-    while i < 6 {
-        cells[i].row = (i as i32 / 3) * height;
-        cells[i].column = left + (i as i32 % 3) * span;
+    while i < N {
+        if leads(&cells[i]) {
+            square += 1;
+        }
+        cells[i].row = (square / across) * height;
+        cells[i].column = left + (square % across) * span;
         cells[i].span = span;
         cells[i].height = height;
         i += 1;
@@ -216,19 +271,13 @@ pub const fn three_by_two<P>(mut cells: [Cell<P>; 6]) -> [Cell<P>; 6] {
     cells
 }
 
-pub const fn four_by_two<P>(mut cells: [Cell<P>; 8]) -> [Cell<P>; 8] {
-    let height = (ROWS - READOUT_ROWS) / 2;
-    let span = COLUMNS / 4;
-    let left = (COLUMNS - 4 * span) / 2;
-    let mut i = 0;
-    while i < 8 {
-        cells[i].row = (i as i32 / 4) * height;
-        cells[i].column = left + (i as i32 % 4) * span;
-        cells[i].span = span;
-        cells[i].height = height;
-        i += 1;
-    }
-    cells
+pub const fn three_by_two<P, const N: usize>(cells: [Cell<P>; N]) -> [Cell<P>; N] {
+    let most = COLUMNS / 3;
+    squares(cells, 3, most - (COLUMNS - most) % 2)
+}
+
+pub const fn four_by_two<P, const N: usize>(cells: [Cell<P>; N]) -> [Cell<P>; N] {
+    squares(cells, 4, COLUMNS / 4)
 }
 
 pub(super) fn covers<P>(cell: &Cell<P>, row: i32, column: i32) -> bool {
@@ -349,7 +398,46 @@ fn hides<P>(cells: &[Cell<P>], cell: &Cell<P>, patch: &P) -> bool {
         let mut openers = cells.iter().filter(|other| matches!(other.kind, Open(first, count) if (first..first + count).contains(&tray))).peekable();
         openers.peek().is_some() && openers.all(|opener| (opener.inert)(patch))
     };
-    (cell.inert)(patch) || (cell.row < 0 && cell.tray.is_some_and(closed))
+    (cell.inert)(patch) || idle(cell, patch) || (cell.row < 0 && cell.tray.is_some_and(closed))
+}
+
+pub(super) fn part<P>(cell: &Cell<P>) -> Option<Part> {
+    cell.rate.map(|rate| rate.part)
+}
+
+pub(super) fn square_of<P>(cell: &Cell<P>) -> (i32, i32, i32, i32) {
+    (cell.row, cell.column, cell.span, cell.height)
+}
+
+pub(super) fn idle<P>(cell: &Cell<P>, patch: &P) -> bool {
+    match cell.rate {
+        Some(rate) if rate.part == Part::Hertz => rate.synced(patch),
+        Some(rate) if rate.part == Part::Division => !rate.synced(patch),
+        _ => false,
+    }
+}
+
+pub(super) fn speed<P>(cell: &Cell<P>, patch: &P, bpm: f64) -> f64 {
+    match cell.rate {
+        Some(rate) if rate.part == Part::Hertz && rate.synced(patch) => rate.tempo_hz(patch, bpm),
+        _ => (cell.param.get)(patch),
+    }
+}
+
+fn engage<P>(cell: &Cell<P>, patch: &mut P) {
+    match cell.rate {
+        Some(rate) if rate.part == Part::Hertz => (rate.sync.set)(patch, 0.0),
+        Some(rate) if rate.part == Part::Division => (rate.sync.set)(patch, 1.0),
+        _ => {}
+    }
+}
+
+pub(super) fn grab<P>(cell: &Cell<P>, patch: &mut P, bpm: f64) {
+    if idle(cell, patch) && part(cell) == Some(Part::Hertz) {
+        let shown = speed(cell, patch, bpm);
+        (cell.param.set)(patch, clamped(cell, patch, shown));
+    }
+    engage(cell, patch);
 }
 
 fn tries<P>(cell: &Cell<P>, factory: &P, patch: &P) -> Vec<f64> {
@@ -402,7 +490,7 @@ pub fn description(described: &[(String, String)], path: &str) -> String {
 }
 
 pub fn value_cell_at<P>(cells: &[Cell<P>], rows: i32, x: i32, y: i32, view: View) -> Option<&Cell<P>> {
-    cells.iter().find(|cell| seen(cell, view) && matches!(cell.kind, Rise | Centre | Pan) && cell_rect(cell, rows).contains(x, y))
+    cells.iter().find(|cell| seen(cell, view) && matches!(cell.kind, Rise | Centre | Pan) && area(cell, rows).contains(x, y))
 }
 
 pub(super) fn live_at<P>(cells: &[Cell<P>], patch: &P, view: View, index: usize) -> Option<usize> {
@@ -423,7 +511,7 @@ pub fn on_page<P>(cell: &Cell<P>, page: usize) -> bool {
 }
 
 pub fn seen<P>(cell: &Cell<P>, view: View) -> bool {
-    on_page(cell, view.page) && (cell.row >= 0 || (cell.tray.is_some() && cell.tray == view.tray))
+    on_page(cell, view.page) && (cell.row >= 0 || (cell.tray.is_some() && cell.tray == view.tray)) && part(cell) != Some(Part::Sync)
 }
 
 pub fn opener<P>(cells: &[Cell<P>], tray: usize) -> Option<usize> {
@@ -443,7 +531,7 @@ pub fn index_of<P>(cells: &[Cell<P>], band: &str, param: &str) -> Option<usize> 
 }
 
 pub fn index_at<P>(cells: &[Cell<P>], patch: &P, rows: i32, x: i32, y: i32, view: View) -> Option<usize> {
-    let index = cells.iter().position(|cell| seen(cell, view) && pickable(cell) && cell_rect(cell, rows).contains(x, y))?;
+    let index = cells.iter().position(|cell| seen(cell, view) && pickable(cell) && area(cell, rows).contains(x, y))?;
     live_at(cells, patch, view, index)
 }
 
@@ -467,10 +555,12 @@ pub fn assign<P>(cell: &Cell<P>, patch: &mut P, value: f64) {
         Button(_) | Page(_) | Open(..) | Title => return,
     };
     (cell.param.set)(patch, value);
+    engage(cell, patch);
 }
 
 pub fn restore<P: Patch>(cell: &Cell<P>, patch: &mut P) {
     (cell.param.set)(patch, (cell.param.get)(&patch.factory()));
+    engage(cell, patch);
 }
 
 pub fn setting_at<P>(cells: &[Cell<P>], patch: &P, index: usize) -> Option<(&'static str, &'static str, f64)> {
@@ -494,7 +584,7 @@ pub fn armable_cell<P>(cells: &[Cell<P>], index: usize) -> Option<(&'static str,
 }
 
 pub fn armable_at<P>(cells: &[Cell<P>], patch: &P, rows: i32, x: i32, y: i32, view: View) -> Option<(&'static str, &'static str)> {
-    let cell = cells.iter().filter(|cell| seen(cell, view) && armable(cell) && cell_rect(cell, rows).contains(x, y)).find(|cell| !(cell.refuses)(patch))?;
+    let cell = cells.iter().filter(|cell| seen(cell, view) && armable(cell) && area(cell, rows).contains(x, y)).find(|cell| !(cell.refuses)(patch))?;
     Some((cell.param.band, cell.param.name))
 }
 
@@ -508,7 +598,7 @@ pub fn spelling<P>(cells: &[Cell<P>], band: &str, param: &str, travel: f64) -> O
 }
 
 pub fn automated_rect<P>(cells: &[Cell<P>], rows: i32, band: &str, param: &str, view: View) -> Option<Rect> {
-    cells.iter().find(|cell| armable(cell) && seen(cell, view) && cell.param.band == band && cell.param.name == param).map(|cell| cell_rect(cell, rows))
+    cells.iter().find(|cell| armable(cell) && seen(cell, view) && cell.param.band == band && cell.param.name == param).map(|cell| area(cell, rows))
 }
 
 pub fn spelled<P>(cell: &Cell<P>, patch: &P) -> String {

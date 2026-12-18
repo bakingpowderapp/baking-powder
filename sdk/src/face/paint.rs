@@ -20,8 +20,19 @@ pub fn cell_rect<P>(cell: &Cell<P>, rows: i32) -> Rect {
     Rect::new(cell.column * PITCH, (rows + cell.row) * PITCH, cell.span * PITCH + FRAME, cell.height * PITCH + FRAME)
 }
 
-pub(super) fn slot_of<P>(cell: &Cell<P>) -> (i32, i32, i32, i32) {
-    (cell.row, cell.column, cell.span, cell.height)
+pub fn area<P>(cell: &Cell<P>, rows: i32) -> Rect {
+    let rect = cell_rect(cell, rows);
+    let upper = FRAME + interior(rect).h / 2;
+    match part(cell) {
+        None => rect,
+        Some(Part::Hertz) => Rect::new(rect.x, rect.y, rect.w, upper),
+        Some(Part::Division) => Rect::new(rect.x, rect.y + upper, rect.w, rect.h - upper),
+        Some(Part::Sync) => Rect::new(rect.x, rect.y, 0, 0),
+    }
+}
+
+pub(super) fn slot_of<P>(cell: &Cell<P>) -> (i32, i32, i32, i32, Option<Part>) {
+    (cell.row, cell.column, cell.span, cell.height, part(cell))
 }
 
 pub(super) fn label_scale(rect: Rect) -> i32 {
@@ -317,6 +328,38 @@ pub(super) fn draw_pick_cell(list: &mut DrawList, rect: Rect, heading: Option<&s
     let inset = CHEVRON_INSET * scale;
     draw_chevron(list, inner.x + inset, inner.y + inset, -1, Tone::Ink100, scale);
     draw_chevron(list, inner.x + inner.w - inset - CHEVRON_W * scale, inner.y + inset, 1, Tone::Ink100, scale);
+}
+
+pub(super) struct Square<'a> {
+    pub hertz: &'a str,
+    pub division: &'a str,
+    pub synced: bool,
+    pub hovered: bool,
+    pub steps: bool,
+}
+
+fn ink(live: bool) -> Tone {
+    if live { Tone::Ink100 } else { Tone::Ink50 }
+}
+
+pub(super) fn draw_rate_cell(list: &mut DrawList, rect: Rect, square: Square, scale: i32) {
+    let inner = interior(rect);
+    list.frame(rect, FRAME, Tone::Ink100);
+    if square.hovered {
+        list.fill(inner, Tone::Ink25);
+    }
+    let half = inner.h / 2;
+    let upper = Rect::new(inner.x, inner.y, inner.w, half);
+    let lower = Rect::new(inner.x, inner.y + half, inner.w, inner.h - half);
+    list.text_centered(upper, &fit_scaled(square.hertz, inner.w, scale), ink(!square.synced), scale);
+    list.text_centered(lower, &fit_scaled(square.division, inner.w, scale), ink(square.synced), scale);
+    draw_arrow(list, inner, None, ink(square.synced), scale);
+    if square.steps {
+        let inset = CHEVRON_INSET * scale;
+        let y = lower.y + (lower.h - CHEVRON_H * scale) / 2;
+        draw_chevron(list, inner.x + inset, y, -1, Tone::Ink100, scale);
+        draw_chevron(list, inner.x + inner.w - inset - CHEVRON_W * scale, y, 1, Tone::Ink100, scale);
+    }
 }
 
 pub fn lit(list: &mut DrawList, rect: Rect, on: bool, hovered: bool) -> (Rect, Tone) {

@@ -1,5 +1,5 @@
 use crate::bound::Guard;
-use crate::lfo_shape::{Join, begun, seconds};
+use crate::lfo_shape::{Join, begun, turns};
 use crate::params;
 use crate::silence::Silence;
 use crate::{Clock, Unit};
@@ -26,9 +26,9 @@ struct Knobs {
 }
 
 impl Knobs {
-    fn of(p: &params::FlangerN, sample_rate: f64) -> Knobs {
+    fn of(p: &params::FlangerN, clock: &Clock, sample_rate: f64) -> Knobs {
         Knobs {
-            rate: p.rate_hz,
+            rate: clock.rate(p.sync, p.division, p.rate_hz),
             depth: p.depth,
             center: p.center_ms * 0.001 * sample_rate,
             spread: p.spread,
@@ -182,12 +182,12 @@ impl Unit for FlangerN {
         let (l, r) = (&mut l[..n], &mut r[..n]);
         let quiet = Silence::trailing(l, r);
         let sr = self.sample_rate;
-        let target = Knobs::of(p, sr);
+        let target = Knobs::of(p, clock, sr);
         let mut knobs = self.knobs.unwrap_or(target);
         let mut phase = match self.phase {
             Some(phase) if !self.joining => phase,
             was => {
-                let now = begun(0.0, seconds(clock) * target.rate).1;
+                let now = begun(0.0, turns(clock, p.sync, p.division, target.rate)).1;
                 if let Some(was) = was {
                     self.join.begin(was, now, sr);
                 }

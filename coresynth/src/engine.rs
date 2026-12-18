@@ -15,6 +15,7 @@ mod dip;
 mod drift;
 mod filters;
 mod heat;
+mod lane;
 mod motion;
 mod ramp;
 mod reach;
@@ -219,6 +220,7 @@ struct Block {
     filter_shape: FilterShape,
     filter_comb_read: CombRead,
     cutoff_slew: Option<f64>,
+    slew_joins: bool,
     drift: DriftPlan,
     scatter: ScatterPlan,
     heat: HeatPlan,
@@ -298,6 +300,7 @@ pub struct Core {
     mix_r: Vec<f64>,
     tempo: Tempo,
     steered: Option<(MotionBlock, usize)>,
+    phased: [bool; Motion::LFOS],
     dip: Dip,
     landed: bool,
 }
@@ -472,6 +475,7 @@ impl Core {
             mix_r: vec![0.0; CAPACITY],
             tempo: Tempo::new(sample_rate),
             steered: None,
+            phased: [false; Motion::LFOS],
             dip: Dip::new(sample_rate),
             landed: false,
         };
@@ -498,6 +502,10 @@ impl Core {
     }
 
     fn respread(&mut self, glide: bool) {
+        self.respread_each([glide; OSCS]);
+    }
+
+    fn respread_each(&mut self, glide: [bool; OSCS]) {
         let Core { params, spread, spread_for, ramps, .. } = self;
         ramps.recount(params, glide);
         for (k, ((spread, built), osc)) in spread.iter_mut().zip(spread_for.iter_mut()).zip(params.oscs()).enumerate() {
@@ -579,6 +587,9 @@ impl Core {
         let v = &mut voices[vi];
         if c.source_audible {
             v.filters.still = 0;
+        }
+        if c.slew_joins {
+            v.cutoff_slew = v.cutoff_swept;
         }
         let aim = v.scatter.aim(&c.scatter);
         let mut scattering = v.scatter.away(&aim);
@@ -915,7 +926,7 @@ impl Core {
                         }
                     }
                     None => {
-                        v.cutoff_slew = swept;
+                        v.cutoff_swept = swept;
                         direct()
                     }
                 };

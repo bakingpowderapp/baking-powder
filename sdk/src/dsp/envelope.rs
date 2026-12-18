@@ -235,6 +235,10 @@ impl Adsr {
         self.sustain.snap();
     }
 
+    pub fn land_sustain(&mut self, sustain: f64) {
+        self.sustain = Ramp::new(sustain.clamp(0.0, 1.0));
+    }
+
     pub fn trigger(&mut self) {
         let delay = frames(self.times[DELAY], self.sample_rate);
         if delay > 0 {

@@ -1,6 +1,6 @@
 use super::filters::{self, Law};
 use super::{Core, NoiseSmooth, OSCS, level_target, mod_levels};
-use crate::params::{Modulator, Osc, Params, Target, WAVES};
+use crate::params::{Modulator, Osc, PARAMS, Params, Target, WAVES};
 use sdk::dsp::svf::DRIVE_ENGAGE;
 use sdk::dsp::{Fade, OnePoleHp};
 
@@ -79,12 +79,31 @@ impl Heard {
 
 impl Core {
     pub fn set_params(&mut self, params: Params) {
+        let latest = self.dip.waiting.unwrap_or(self.params);
+        self.amounts.handle(&latest.filter, &params.filter);
         if self.dip.waiting.is_some() || self.heard && self.switches(&params) {
             self.dip.fall(params);
         } else {
             self.params = params;
             self.respread(self.heard);
         }
+    }
+
+    pub fn set_params_by_lane(&mut self, params: Params) {
+        let was = self.params;
+        match &mut self.dip.waiting {
+            Some(waiting) => {
+                for param in PARAMS {
+                    let value = (param.get)(&params);
+                    if value != (param.get)(waiting) {
+                        (param.set)(&mut self.params, value);
+                    }
+                }
+                *waiting = params;
+            }
+            None => self.params = params,
+        }
+        self.snap_lane_moves(&was);
     }
 
     fn switches(&self, to: &Params) -> bool {

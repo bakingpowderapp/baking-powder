@@ -43,7 +43,7 @@ impl DriftPlan {
         let glides = cutoff > 0.0 || cutoff_next > 0.0;
         let width = depth(analog.width_wander, &SLOW_CELLS_PER_SECOND);
         let steps = wander > 0.0 || jitter > 0.0 || cutoff_depth(analog) > 0.0 || glides || width > 0.0;
-        DriftPlan { on: steps || analog.detune > 0.0, glides, widens: width > 0.0, steps, detune: analog.detune, wander, jitter, cutoff, cutoff_next, width, rate: analog.wander_rate.clamp(Analog::MIN_RATE, Analog::MAX_RATE) }
+        DriftPlan { on: steps || analog.detune > 0.0, glides, widens: width > 0.0, steps, detune: analog.detune, wander, jitter, cutoff, cutoff_next, width, rate: wander_rate(analog) }
     }
 
     pub(super) fn frames_left(&self, tempo: &Tempo, clock: i64) -> usize {
@@ -59,6 +59,15 @@ fn cutoff_depth(heard: &Analog) -> f64 {
     depth(heard.cutoff_wander, &SLOW_CELLS_PER_SECOND) / CENTS_PER_OCTAVE
 }
 
+fn wander_rate(heard: &Analog) -> f64 {
+    heard.wander_rate.clamp(Analog::MIN_RATE, Analog::MAX_RATE)
+}
+
+pub(super) fn rate_moved(was: &Analog, now: &Analog) -> Option<f64> {
+    let rate = wander_rate(&now.heard());
+    (wander_rate(&was.heard()) != rate).then_some(rate)
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Depth {
     from: f64,
@@ -72,6 +81,14 @@ impl Depth {
         let depth = cutoff_depth(&analog.heard());
         let steps = (f64::from(GLIDE_SECONDS) * sample_rate / STEP as f64).round().max(1.0) as u32;
         Depth { from: depth, ramp: Ramp::new(depth), step: i64::MIN, steps }
+    }
+
+    pub(super) fn land(&mut self, was: &Analog, now: &Analog) {
+        let depth = cutoff_depth(&now.heard());
+        if cutoff_depth(&was.heard()) != depth {
+            self.ramp = Ramp::new(depth);
+            self.from = depth;
+        }
     }
 
     pub(super) fn follow(&mut self, analog: &Analog, tempo: &Tempo, clock: i64, glide: bool) {
@@ -152,6 +169,12 @@ impl Drift {
         self.slot = slot;
         self.from = tempo.song(clock) - clock;
         (self.step, self.rate, self.lead) = (i64::MIN, None, 0.0);
+    }
+
+    pub(super) fn land_rate(&mut self, rate: f64) {
+        if self.rate.is_some() {
+            self.rate = Some(rate);
+        }
     }
 
     fn pace(&mut self, rate: f64, start: i64, seconds: f64) -> f64 {

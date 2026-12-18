@@ -254,6 +254,7 @@ impl Core {
             }
             if !was_active {
                 voice.cutoff_slew = 0.0;
+                voice.cutoff_swept = 0.0;
                 voice.mod_eased = voice.modulation;
             }
             voice.age = 0;
@@ -498,6 +499,7 @@ impl Core {
             if fresh {
                 voice.vel = vel_norm;
                 voice.cutoff_slew = 0.0;
+                voice.cutoff_swept = 0.0;
             }
             voice.vel_target = vel_norm;
             voice.cents = cents;

@@ -463,7 +463,7 @@ fn lane_row(rows: &Rows, aim: &Aim, travel: f64) {
         (Some(Insert::Core { layer, .. }), Aim::Level(_)) => layer.level = travel,
         (Some(Insert::Core { layer, core, .. }), Aim::Knob { band, name, .. }) => {
             if layer.patch.set_travel(band, name, travel) {
-                core.set_params(layer.patch);
+                core.set_params_by_lane(layer.patch);
             }
         }
         (Some(Insert::Effect { slot, .. }), Aim::Wet(_)) => slot.wet = travel,

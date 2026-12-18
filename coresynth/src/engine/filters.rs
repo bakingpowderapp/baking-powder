@@ -277,9 +277,15 @@ fn filtered<const N: usize>(f: &mut Filters, input: [f64; N], dial: Dial, amp: f
                 let mut step = |x: f64| {
                     let fed = if back == 0.0 { x } else { x + back * within_full_voice(backs[channel]) };
                     let first = if shaped <= 0.0 {
+                        if paths[channel] == Path::Shaped {
+                            plain[channel] = svf1[channel].svf;
+                        }
                         paths[channel] = Path::Plain;
                         plain[channel].tick(fed, g, k).at(tap)
                     } else if shaped >= 1.0 {
+                        if paths[channel] == Path::Plain {
+                            svf1[channel].svf = plain[channel];
+                        }
                         paths[channel] = Path::Shaped;
                         svf1[channel].tick2x(fed, g2x, k, drive, tap)
                     } else {

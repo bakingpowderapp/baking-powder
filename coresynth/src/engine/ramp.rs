@@ -114,6 +114,31 @@ impl Lerp for Mixed {
     }
 }
 
+impl Ramp<Mixed> {
+    fn land(&mut self, was: Mixed, now: Mixed) {
+        if was == now {
+            return;
+        }
+        let pin = |from: &mut f64, to: &mut f64, was: f64, now: f64| {
+            if was != now {
+                (*from, *to) = (now, now);
+            }
+        };
+        pin(&mut self.from.level, &mut self.to.level, was.level, now.level);
+        pin(&mut self.from.mod_level, &mut self.to.mod_level, was.mod_level, now.mod_level);
+        for slot in 0..WAVES {
+            pin(&mut self.from.levels[slot], &mut self.to.levels[slot], was.levels[slot], now.levels[slot]);
+        }
+        if was.levels != now.levels {
+            self.to.comp = mix_compensation(self.to.levels);
+            self.from.comp = if self.from.levels == self.to.levels { self.to.comp } else { mix_compensation(self.from.levels) };
+        }
+        if self.from == self.to {
+            self.done = self.span;
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Gains {
     l: [f64; MAX_UNISON],
@@ -201,6 +226,26 @@ impl Ramps {
         }
     }
 
+    pub(super) fn land(&mut self, was: &Params, now: &Params) {
+        for ((ramp, from), to) in self.mixes.iter_mut().zip(mixes_of(was)).zip(mixes_of(now)) {
+            ramp.land(from, to);
+        }
+        for (k, (from, to)) in was.oscs().iter().zip(now.oscs()).enumerate() {
+            if from.fm != to.fm {
+                self.fm[k].snap(to.fm);
+            }
+            if purity(from) != purity(&to) {
+                self.purity[k].snap(purity(&to));
+            }
+        }
+        if was.stack_spread != now.stack_spread {
+            self.stack.snap(now.stack_spread);
+        }
+        if was.modulation.pan != now.modulation.pan {
+            self.pan.snap(now.modulation.pan);
+        }
+    }
+
     pub(super) fn pass(&mut self, n: usize) {
         for ramp in &mut self.mixes {
             ramp.pass(n);
@@ -217,8 +262,8 @@ impl Ramps {
         }
     }
 
-    pub(super) fn recount(&mut self, params: &Params, heard: bool) {
-        for (ramp, osc) in self.counts.iter_mut().zip(params.oscs()) {
+    pub(super) fn recount(&mut self, params: &Params, heard: [bool; OSCS]) {
+        for ((ramp, osc), heard) in self.counts.iter_mut().zip(params.oscs()).zip(heard) {
             let count = osc.unison.clamp(1, MAX_UNISON);
             if heard {
                 ramp.follow(count);
@@ -232,8 +277,8 @@ impl Ramps {
         self.counts[osc].to
     }
 
-    pub(super) fn spread(&mut self, spread: &[Spread; OSCS], heard: bool) {
-        for (ramp, spread) in self.gains.iter_mut().zip(spread) {
+    pub(super) fn spread(&mut self, spread: &[Spread; OSCS], heard: [bool; OSCS]) {
+        for ((ramp, spread), heard) in self.gains.iter_mut().zip(spread).zip(heard) {
             ramp.set(Gains::of(spread), heard);
         }
     }

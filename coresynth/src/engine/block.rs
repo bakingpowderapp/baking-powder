@@ -57,7 +57,7 @@ impl Core {
         let filter_on = filter.on;
         let filter_fm_on = filter_on && (filter.fm != 0.0 || self.amounts.fm_sounding());
         self.amounts.run(&filter, &modulation, filter_on, gliding, n);
-        let cutoff_slew = self.amounts.slew.run(slew_alpha(filter.mod_slew_ms, self.sample_rate), filter_on, gliding, n);
+        let slewing = self.amounts.slew.run(slew_alpha(filter.mod_slew_ms, self.sample_rate), filter_on, gliding, n);
         let mo = if p.modulator == Modulator::Osc3 { 2 } else { 1 };
         let demand: [bool; OSCS] = std::array::from_fn(|k| k != mo && (fm_on[k] || oscs[k].sync));
         let modulator = (demand.contains(&true) || filter_fm_on).then_some(mo);
@@ -164,7 +164,8 @@ impl Core {
             filter_slope: filter.slope,
             filter_shape: filter.shape,
             filter_comb_read: filter.comb_read,
-            cutoff_slew,
+            cutoff_slew: slewing.alpha,
+            slew_joins: slewing.joins,
             drift,
             scatter: ScatterPlan::of(&p.analog),
             heat: self.curves.heat.plan(&p.analog, &sources, n),

@@ -314,11 +314,36 @@ impl MotionBlock {
         self.at(v, i, std::array::from_fn(|j| v.motion.envs[j].value()), None)
     }
 
-    fn settle(&self, v: &mut Voice) {
+    pub(super) fn adopt(&mut self, was: &Motion, now: &Motion, sample_rate: f64) {
+        for ((block, from), to) in self.lfos.iter_mut().zip(was.lfos()).zip(now.lfos()) {
+            if from.amount != to.amount {
+                block.amount = to.amount;
+            }
+            if from.phase != to.phase {
+                block.phase = to.phase;
+            }
+            if from.key_track != to.key_track {
+                block.key_track = to.key_track;
+            }
+            if !to.sync && from.rate_hz != to.rate_hz {
+                block.step = to.rate_hz / sample_rate;
+            }
+        }
+        for ((block, from), to) in self.envs.iter_mut().zip(was.envs()).zip(now.envs()) {
+            if from.amount != to.amount {
+                block.amount = to.amount;
+            }
+            if from.env.velocity != to.env.velocity {
+                block.velocity = to.env.velocity;
+            }
+        }
+    }
+
+    fn settle(&self, v: &mut Voice, laned: [bool; Motion::LFOS]) {
         for (k, lfo) in self.lfos.iter().enumerate() {
             if lfo.trigger != Trigger::Once {
                 v.motion.spent[k] = false;
-            } else if !v.motion.spent[k] && v.motion.turns[k] >= lfo.phase + 1.0 {
+            } else if !laned[k] && !v.motion.spent[k] && v.motion.turns[k] >= lfo.phase + 1.0 {
                 v.motion.turns[k] = lfo.phase + LAST_TURN;
                 v.motion.spent[k] = true;
             }
@@ -435,12 +460,13 @@ impl MotionBlock {
 impl Core {
     pub(super) fn steer(&mut self, n: usize, landing: bool) -> MotionBlock {
         let mut motion = MotionBlock::of(&self.params.motion, self.sample_clock, self.tempo, self.sample_rate);
+        let laned = std::mem::take(&mut self.phased);
         if let Some((was, frames)) = self.steered {
             motion.follow(&was, frames);
             if motion.departs(&was, frames) {
                 for voice in self.voices.iter_mut().filter(|voice| voice.active && voice.motion.ease.played) {
                     let before = was.glance(voice, frames);
-                    motion.settle(voice);
+                    motion.settle(voice, laned);
                     let after = motion.glance(voice, 0);
                     voice.motion.ease.add(&before.apart(&after), motion.span);
                 }

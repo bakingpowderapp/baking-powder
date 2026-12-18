@@ -279,6 +279,10 @@ pub const fn refuses<P>(cell: Cell<P>, refuses: fn(&P) -> bool) -> Cell<P> {
     Cell { refuses, ..cell }
 }
 
+pub const fn off<P>(cell: Cell<P>, off: Off<P>) -> Cell<P> {
+    Cell { off: Some(off), ..cell }
+}
+
 pub const fn scaled<P>(cell: Cell<P>, scaled: fn(&P) -> Scale) -> Cell<P> {
     Cell { scaled: Some(scaled), ..cell }
 }

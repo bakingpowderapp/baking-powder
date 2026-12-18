@@ -1102,6 +1102,13 @@ impl Face {
         let label = if tall { cell.called(patch) } else { cell.label_of(patch) };
         let heading = tall.then_some(label);
         let scale = label_scale(rect);
+        if cell.switched_off(patch) {
+            scaled_word_cell(list, rect, heading, &self.spelled(cell, patch), false, false, scale);
+            if picked {
+                list.frame(interior(rect), FRAME, Tone::Ink100);
+            }
+            return;
+        }
         match cell.kind {
             Toggle => scaled_word_cell(list, rect, None, label, value >= 0.5, hovered, scale),
             Switch => scaled_word_cell(list, rect, heading, word(cell, value), false, hovered, scale),

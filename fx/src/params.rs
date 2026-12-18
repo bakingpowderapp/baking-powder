@@ -296,6 +296,7 @@ impl Slot {
             Params::Reverb(_) => Some("SPACE"),
             Params::Delay(_) => Some("TIME"),
             Params::DelayN(_) => Some("DELAY N"),
+            Params::ReverbN(_) => Some("REVERB N"),
             _ => None,
         }
     }
@@ -305,6 +306,7 @@ impl Slot {
             Params::Reverb(p) => p.reverse,
             Params::Delay(p) => p.reverse,
             Params::DelayN(p) => p.reverse,
+            Params::ReverbN(p) => p.reverse,
             _ => 0.0,
         }
     }
@@ -314,6 +316,7 @@ impl Slot {
             Params::Reverb(p) => Params::Reverb(Reverb { forward, reverse, ..p }),
             Params::Delay(p) => Params::Delay(Delay { forward, reverse, dry: 0.0, follow_dry: 0.0, ..p }),
             Params::DelayN(p) => Params::DelayN(DelayN { forward, reverse, ..p }),
+            Params::ReverbN(p) => Params::ReverbN(ReverbN { forward, reverse, ..p }),
             other => other,
         };
         Slot { params, ..*self }

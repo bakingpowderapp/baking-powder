@@ -14,6 +14,8 @@ params!(ReverbN {
     pick high_cut_slope: Slope = Slope::Twelve, "highCutSlopeDb";
     lead diffusion = 0.5, "diffusion", 0.0..=ReverbN::MAX_DIFFUSION;
     lead mod_depth_ms = 4.0 / 48.0, "modDepthMs", 0.0..=ReverbN::MAX_MOD_DEPTH_MS;
+    number forward = 1.0, "forwardLevel", 0.0..=1.0;
+    number reverse = 0.0, "reverseLevel", 0.0..=1.0;
 });
 
 impl ReverbN {
@@ -42,5 +44,7 @@ table! {
         HIGH_CUT = "REVERB N", "HIGH CUT", field!(high_cut_hz), log(ReverbN::MIN_HIGH_CUT_HZ, ReverbN::MAX_HIGH_CUT_HZ);
         DIFFUSE = "REVERB N", "DIFFUSE", field!(diffusion), linear(0.0, ReverbN::MAX_DIFFUSION);
         MOD = "REVERB N", "MOD", field!(mod_depth_ms), skewed(0.0, ReverbN::MAX_MOD_DEPTH_MS, 4.0);
+        FORWARD = "REVERB N", "FORWARD", field!(forward), UNIT;
+        REVERSE = "REVERB N", "REVERSE", field!(reverse), UNIT;
     }
 }

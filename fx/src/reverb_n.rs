@@ -521,6 +521,7 @@ pub struct ReverbN {
     join: Join,
     joining: bool,
     mix: Mix,
+    forward: Mix,
     tickle: f32,
     until_hop: usize,
     reach: usize,
@@ -537,6 +538,7 @@ impl ReverbN {
         (self.levels, self.live) = alone(self.tank);
         (self.knobs, self.held, self.phase, self.join, self.joining) = (None, None, None, Join::default(), false);
         self.mix = Mix::new(self.sample_rate);
+        self.forward = Mix::new(self.sample_rate);
         self.tickle = TICKLE;
         self.broken = false;
     }
@@ -628,7 +630,8 @@ impl ReverbN {
             }
             self.broken |= !tail_l.is_finite() || !tail_r.is_finite();
             let mix = self.mix.tick(wet);
-            [*xl, *xr] = [(1.0 - mix) * dry_l + mix * tail_l, (1.0 - mix) * dry_r + mix * tail_r];
+            let forward = self.forward.tick(p.forward as f32);
+            [*xl, *xr] = [(1.0 - mix) * dry_l + mix * (forward * tail_l), (1.0 - mix) * dry_r + mix * (forward * tail_r)];
         }
         self.reach = (z.pre_delay + self.round() * z.size).ceil() as usize;
         self.knobs = Some(z);
@@ -661,6 +664,7 @@ impl Unit for ReverbN {
             join: Join::default(),
             joining: false,
             mix: Mix::new(sample_rate),
+            forward: Mix::new(sample_rate),
             tickle: TICKLE,
             until_hop: 0,
             reach: 0,

@@ -1,6 +1,5 @@
 use sdk::dsp;
 use sdk::dsp::svf::{self, BiquadCoeffs};
-use crate::band_pass::BandPass;
 use crate::compressor::{gain_reduction, slope_of};
 use crate::params::{Channel, EQ_BANDS, EqBand, Shape};
 use crate::silence::Silence;
@@ -17,7 +16,6 @@ const SCAN_LOW_HZ: f64 = 10.0;
 const SCAN_TOP: f64 = 0.4999;
 const SCAN_PER_OCTAVE: f64 = 24.0;
 const MARK_REACH: f64 = LN_2 / 6.0;
-const PASS_TOP: f64 = 0.45;
 const TICKLE: f32 = 1e-25;
 const SHELF_Q: f64 = FRAC_1_SQRT_2;
 const HOP: usize = 16;
@@ -289,19 +287,6 @@ impl Part {
     }
 }
 
-struct Passing {
-    coeffs: BiquadCoeffs,
-    gain: f64,
-    hz: f64,
-}
-
-fn passing(pass: &params::BandPass, sample_rate: f64) -> [Option<Passing>; params::PASS_BANDS] {
-    pass.bands.map(|band| {
-        let hz = band.hz.min(PASS_TOP * sample_rate);
-        (pass.on && band.level > 0.0).then(|| Passing { coeffs: svf::band_pass(hz, band.q, sample_rate), gain: band.level * band.q, hz })
-    })
-}
-
 fn loudest(excess: impl Fn(f64) -> f64, marks: impl Iterator<Item = f64>, sample_rate: f64) -> f64 {
     let (low, high) = (SCAN_LOW_HZ.ln(), (SCAN_TOP * sample_rate).ln());
     let step = LN_2 / SCAN_PER_OCTAVE;
@@ -321,22 +306,15 @@ fn loudest(excess: impl Fn(f64) -> f64, marks: impl Iterator<Item = f64>, sample
 pub fn headroom(eq: &params::Eq, sample_rate: f64) -> f64 {
     let top = ceiling();
     let soloed = eq.solo.and_then(|at| eq.bands.get(at)).filter(|band| band.on);
-    let passes = passing(&eq.pass, sample_rate);
-    let pass_rise = passes.iter().flatten().map(|passing| passing.gain).sum::<f64>().max(1.0);
     let rises: f64 = eq.bands.iter().filter(|band| band.on).chain(soloed).map(|band| rise(band, sample_rate)).product();
-    if rises * pass_rise <= top {
+    if rises <= top {
         return 1.0;
     }
     let parts = eq.bands.map(|band| band.on.then(|| Part::shaping(&band, eq.scale, sample_rate)));
     let heard = soloed.map(|band| Part::heard(band, sample_rate));
     let excess = |hz: f64| {
         let turn = Turn::at(hz, sample_rate);
-        let summed = passes.iter().flatten().fold((0.0, 0.0), |(re, im), passing| {
-            let (band_re, band_im) = turn.response(&passing.coeffs);
-            (re + passing.gain * band_re, im + passing.gain * band_im)
-        });
-        let pass_lift = (summed.0 * summed.0 + summed.1 * summed.1).max(1.0);
-        let mut lanes = [pass_lift; 2];
+        let mut lanes = [1.0; 2];
         for part in parts.iter().flatten() {
             let lift = part.lift(&turn);
             match part.channel {
@@ -346,9 +324,9 @@ pub fn headroom(eq: &params::Eq, sample_rate: f64) -> f64 {
             }
         }
         let shaped = lanes[0].max(lanes[1]);
-        heard.as_ref().map_or(shaped, |part| shaped.max(pass_lift * part.lift(&turn)))
+        heard.as_ref().map_or(shaped, |part| shaped.max(part.lift(&turn)))
     };
-    let marks = parts.iter().chain([&heard]).flatten().map(|part| part.hz).chain(passes.iter().flatten().map(|passing| passing.hz));
+    let marks = parts.iter().chain([&heard]).flatten().map(|part| part.hz);
     let peak = loudest(excess, marks, sample_rate).sqrt();
     (top / peak).min(1.0)
 }
@@ -669,10 +647,6 @@ impl Band {
         self.glide.settle();
         self.blend = self.blend_target();
     }
-
-    fn sounds(&self) -> bool {
-        self.blend > 0.0 || self.blend_delta > 0.0
-    }
 }
 
 struct Listen {
@@ -750,10 +724,6 @@ impl Listen {
         self.glide.settle();
         self.blend = self.blend_target();
     }
-
-    fn sounds(&self) -> bool {
-        self.applied.is_some() && (self.blend > 0.0 || self.blend_delta > 0.0)
-    }
 }
 
 fn shape(bands: &mut [Band; EQ_BANDS], listen: &mut Listen, l: f32, r: f32, tickle: f32) -> (f32, f32) {
@@ -779,8 +749,6 @@ pub struct Eq {
     padded: Option<params::Eq>,
     headroom: f32,
     pad: Ramp,
-    pass: BandPass,
-    passing: usize,
     scale: f64,
     gain: f32,
     mix: dsp::Mix,
@@ -800,8 +768,6 @@ impl Unit for Eq {
             padded: None,
             headroom: 1.0,
             pad: Ramp::UNITY,
-            pass: BandPass::new(sample_rate),
-            passing: 0,
             scale: 1.0,
             gain: 1.0,
             mix: dsp::Mix::new(sample_rate),
@@ -820,14 +786,6 @@ impl Unit for Eq {
     fn process(&mut self, l: &mut [f32], r: &mut [f32], params: &params::Eq, wet: f32, _: &Clock) {
         let n = l.len().min(r.len());
         let span = ((RAMP_SECONDS * self.sample_rate) as usize).max(1);
-        let aim = if params.pass.on { span } else { 0 };
-        if !self.primed {
-            self.passing = aim;
-        }
-        let pass = (params.pass.on || self.passing > 0).then(|| self.pass.begin(&params.pass));
-        if pass.is_none() {
-            self.pass.rest();
-        }
         if n == 0 {
             return;
         }
@@ -861,57 +819,15 @@ impl Unit for Eq {
         self.tickle = -self.tickle;
         let tickle = self.tickle;
         let mut gain = self.gain;
-        let mut done = 0;
-        if let Some(trim) = pass {
-            while done < n && self.passing != aim {
-                self.passing = if params.pass.on { self.passing + 1 } else { self.passing - 1 };
-                if self.passing == aim {
-                    break;
-                }
-                let share = self.passing as f64 / span as f64;
-                let (dry_l, dry_r) = (f64::from(l[done]), f64::from(r[done]));
-                let pad = f64::from(self.pad.next());
-                let (in_l, in_r) = (pad * dry_l, pad * dry_r);
-                let passed = self.pass.tick(in_l, in_r, &params.pass, trim);
-                let (x_l, x_r) = shape(&mut self.bands, &mut self.listen, (in_l + share * (passed.gain * passed.l - in_l)) as f32, (in_r + share * (passed.gain * passed.r - in_r)) as f32, tickle);
-                gain += gain_delta;
-                let mix = f64::from(self.mix.tick(mix_target));
-                let wet = mix * f64::from(gain);
-                l[done] = ((1.0 - mix) * dry_l + wet * f64::from(x_l)) as f32;
-                r[done] = ((1.0 - mix) * dry_r + wet * f64::from(x_r)) as f32;
-                done += 1;
-            }
-        }
-        match pass.filter(|_| params.pass.on) {
-            None => {
-                for i in done..n {
-                    let (dry_l, dry_r) = (l[i], r[i]);
-                    let pad = self.pad.next();
-                    let (x_l, x_r) = shape(&mut self.bands, &mut self.listen, pad * dry_l, pad * dry_r, tickle);
-                    gain += gain_delta;
-                    let mix = self.mix.tick(mix_target);
-                    let dry = 1.0 - mix;
-                    l[i] = dry_l * dry + x_l * gain * mix;
-                    r[i] = dry_r * dry + x_r * gain * mix;
-                }
-            }
-            Some(trim) => {
-                let shaped = self.bands.iter().any(Band::sounds) || self.listen.sounds();
-                for i in done..n {
-                    let (dry_l, dry_r) = (f64::from(l[i]), f64::from(r[i]));
-                    let pad = f64::from(self.pad.next());
-                    let mut passed = self.pass.tick(pad * dry_l, pad * dry_r, &params.pass, trim);
-                    if shaped {
-                        let (x_l, x_r) = shape(&mut self.bands, &mut self.listen, passed.l as f32, passed.r as f32, tickle);
-                        (passed.l, passed.r) = (f64::from(x_l), f64::from(x_r));
-                    }
-                    gain += gain_delta;
-                    let mix = f64::from(self.mix.tick(mix_target));
-                    let wet = mix * passed.gain * f64::from(gain);
-                    l[i] = ((1.0 - mix) * dry_l + wet * passed.l) as f32;
-                    r[i] = ((1.0 - mix) * dry_r + wet * passed.r) as f32;
-                }
-            }
+        for i in 0..n {
+            let (dry_l, dry_r) = (l[i], r[i]);
+            let pad = self.pad.next();
+            let (x_l, x_r) = shape(&mut self.bands, &mut self.listen, pad * dry_l, pad * dry_r, tickle);
+            gain += gain_delta;
+            let mix = self.mix.tick(mix_target);
+            let dry = 1.0 - mix;
+            l[i] = dry_l * dry + x_l * gain * mix;
+            r[i] = dry_r * dry + x_r * gain * mix;
         }
         self.gain = gain_target;
         for band in &mut self.bands {

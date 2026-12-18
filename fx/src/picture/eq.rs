@@ -1,5 +1,4 @@
 use sdk::draw::{DrawList, Rect, Tone};
-use sdk::dsp::svf::{self, BiquadCoeffs};
 use sdk::face::{LABEL_SCALE, WHEEL_PX};
 use sdk::font;
 use crate::eq::{self, Sections};
@@ -7,10 +6,8 @@ use crate::face::soloed;
 use crate::params::{CURVE_HI_HZ, CURVE_LO_HZ, Channel, Eq, EqBand};
 use sdk::spectrum::{self, Spectrum};
 use super::{DASH, DASH_PERIOD, Drag, GRAB, LABEL_PAD, Picture};
-use std::f64::consts::TAU;
 
 pub(super) const CURVE_FS: f64 = 48_000.0;
-const PASS_FLOOR: f64 = 1e-9;
 const CURVE_MIN_DB: f64 = -36.0;
 const CURVE_MAX_DB: f64 = 18.0;
 pub(super) const HANDLE: i32 = 11;
@@ -25,27 +22,6 @@ struct Response {
 
 fn responses(eq: &Eq) -> Vec<Response> {
     eq.bands.iter().filter(|band| band.on).map(|band| Response { sections: eq::design(band, band.gain_db * eq.scale, CURVE_FS), channel: band.channel }).collect()
-}
-
-fn passes(eq: &Eq) -> Vec<(BiquadCoeffs, f64)> {
-    eq.pass.bands.iter().filter(|band| eq.pass.on && band.level > 0.0).map(|band| (svf::band_pass(band.hz, band.q, CURVE_FS), band.level * band.q)).collect()
-}
-
-fn turn(c: &BiquadCoeffs, hz: f64) -> (f64, f64) {
-    let w = TAU * hz / CURVE_FS;
-    let (cos1, sin1, cos2, sin2) = (w.cos(), w.sin(), (2.0 * w).cos(), (2.0 * w).sin());
-    let (top_re, top_im) = (c.b0 + c.b1 * cos1 + c.b2 * cos2, -c.b1 * sin1 - c.b2 * sin2);
-    let (low_re, low_im) = (1.0 + c.a1 * cos1 + c.a2 * cos2, -c.a1 * sin1 - c.a2 * sin2);
-    let size = low_re * low_re + low_im * low_im;
-    ((top_re * low_re + top_im * low_im) / size, (top_im * low_re - top_re * low_im) / size)
-}
-
-fn pass_db(passes: &[(BiquadCoeffs, f64)], trim_db: f64, hz: f64) -> f64 {
-    let (re, im) = passes.iter().fold((0.0, 0.0), |(re, im), (coeffs, gain)| {
-        let (band_re, band_im) = turn(coeffs, hz);
-        (re + gain * band_re, im + gain * band_im)
-    });
-    trim_db + 20.0 * re.hypot(im).max(PASS_FLOOR).log10()
 }
 
 fn lane_db(responses: &[Response], hz: f64, lane: Channel) -> f64 {
@@ -117,18 +93,16 @@ pub(crate) fn draw_curve(list: &mut DrawList, inner: Rect, eq: &Eq, selected: Op
         list.text(inner.x + x_of_hz(hz, inner.w) - LABEL_PAD - font::width(label, LABEL_SCALE), inner.y + inner.h - font::GLYPH_H - LABEL_PAD, label, Tone::Ink50, LABEL_SCALE);
     }
     let responses = responses(eq);
-    let passes = passes(eq);
     let headroom_db = 20.0 * eq::headroom(eq, CURVE_FS).log10();
     let split = responses.iter().any(|r| r.channel != Channel::Stereo);
     let zero = inner.y + y_of_db(0.0, inner.h);
     for column in 0..inner.w {
         let hz = hz_of_x(column, inner.w);
-        let passed = headroom_db + if eq.pass.on { pass_db(&passes, eq.pass.trim_db, hz) } else { 0.0 };
         if split && column % DASH_PERIOD < DASH {
-            let y = inner.y + y_of_db(passed + lane_db(&responses, hz, Channel::Side), inner.h);
+            let y = inner.y + y_of_db(headroom_db + lane_db(&responses, hz, Channel::Side), inner.h);
             list.fill(Rect::new(inner.x + column, y, 1, 1), Tone::Ink50);
         }
-        let y = inner.y + y_of_db(passed + lane_db(&responses, hz, Channel::Mid), inner.h);
+        let y = inner.y + y_of_db(headroom_db + lane_db(&responses, hz, Channel::Mid), inner.h);
         let (top, bottom) = (y.min(zero), y.max(zero));
         list.fill(Rect::new(inner.x + column, top, 1, bottom - top), Tone::Ink75);
         list.fill(Rect::new(inner.x + column, y, 1, 1), Tone::Ink100);

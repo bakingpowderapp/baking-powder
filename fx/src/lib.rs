@@ -1,4 +1,3 @@
-mod band_pass;
 mod bands;
 mod bound;
 mod chorus;

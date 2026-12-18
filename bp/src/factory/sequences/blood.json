@@ -102,18 +102,6 @@
       "forwardLevel": 0.2469
     },
     {
-      "kind": "eq",
-      "bandPass": {
-        "on": true,
-        "bands": [
-          {"frequencyHz": 173.2, "q": 4.1, "level": 0.7},
-          {"frequencyHz": 315, "q": 6.1, "level": 0.246},
-          {"frequencyHz": 714, "q": 7, "level": 0.654}
-        ],
-        "trimDb": 24
-      }
-    },
-    {
       "kind": "freak",
       "bandCount": 1,
       "driveDb": 24,

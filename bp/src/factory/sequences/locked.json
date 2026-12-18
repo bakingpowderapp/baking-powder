@@ -71,18 +71,6 @@
     },
     {"kind": "utility", "gainDb": 6.02, "limiterOn": false, "ceilingDb": -1},
     {
-      "kind": "eq",
-      "bandPass": {
-        "on": true,
-        "bands": [
-          {"frequencyHz": 108.4, "q": 0.5, "level": 0.495},
-          {"frequencyHz": 659.3, "q": 0.5, "level": 0.59},
-          {"frequencyHz": 3370.4, "q": 0.5, "level": 0.635}
-        ],
-        "trimDb": 12
-      }
-    },
-    {
       "kind": "freak",
       "bandCount": 1,
       "driveDb": 6,

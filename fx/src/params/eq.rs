@@ -150,59 +150,6 @@ fn bands_manual() -> Json {
     Json::Array(vec![Json::from("8 bands; {} keeps defaults"), fields.into_json()])
 }
 
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub struct PassBand {
-    pub hz: f64,
-    pub q: f64,
-    pub level: f64,
-}
-
-impl PassBand {
-    pub const DEFAULTS: [PassBand; PASS_BANDS] = [PassBand::new(330.0, 1.0), PassBand::new(660.0, 0.0), PassBand::new(1320.0, 0.0)];
-    pub const MIN_Q: f64 = 0.5;
-    pub const MAX_Q: f64 = 50.0;
-
-    const fn new(hz: f64, level: f64) -> PassBand {
-        PassBand { hz, q: 8.0, level }
-    }
-
-    fn to_json(self, default: &PassBand) -> Json {
-        nested(|fields| {
-            fields.number("frequencyHz", self.hz, default.hz);
-            fields.number("q", self.q, default.q);
-            fields.number("level", self.level, default.level);
-        })
-    }
-
-    fn from_json(json: Option<&Json>, default: PassBand) -> PassBand {
-        PassBand {
-            hz: number(json, "frequencyHz", default.hz).clamp(CURVE_LO_HZ, CURVE_HI_HZ),
-            q: number(json, "q", default.q).clamp(PassBand::MIN_Q, PassBand::MAX_Q),
-            level: number(json, "level", default.level).clamp(0.0, 1.0),
-        }
-    }
-}
-
-fn pass_manual() -> Json {
-    let mut fields = Fields::new();
-    fields.push("frequencyHz", Json::from("number 20 to 20000: band frequency; default 330, 660 and 1320"));
-    fields.push("q", Json::from("number 0.5 to 50, default 8: band Q"));
-    fields.push("level", Json::from("number 0 to 1: band level; default 1, 0 and 0"));
-    Json::Array(vec![Json::from("3 band-pass bands"), fields.into_json()])
-}
-
-params!(BandPass {
-    switch on = false, "on";
-    custom bands: [PassBand; PASS_BANDS] = PassBand::DEFAULTS, "bands", pass_manual(), |p, d, f| if p.bands != d.bands { f.push("bands", Json::Array(p.bands.iter().zip(&d.bands).map(|(band, default)| band.to_json(default)).collect())) }, |json, d| {
-        let mut bands = d.bands;
-        for (slot, item) in bands.iter_mut().zip(items(json, "bands")) {
-            *slot = PassBand::from_json(Some(item), *slot);
-        }
-        bands
-    };
-    number trim_db = 0.0, "trimDb", -24.0..=24.0;
-});
-
 params!(Eq {
     custom bands: [EqBand; EQ_BANDS] = DEFAULT_BANDS, "bands", bands_manual(), |p, d, f| if p.bands != d.bands { f.push("bands", Json::Array(p.bands.iter().zip(&d.bands).map(|(band, default)| band.to_json(default)).collect())) }, |json, d| {
         let mut bands = d.bands;
@@ -213,12 +160,10 @@ params!(Eq {
     };
     number scale = 1.0, "gainScale", 0.5..=2.0;
     number trim_db = 0.0, "trimDb", -18.0..=18.0;
-    nested pass: BandPass = BandPass::DEFAULT, "bandPass";
     state solo: Option<usize> = None;
 });
 
 bank!(pub EqBandKnobs: Eq { frequency, gain, q, threshold, ratio, knee, attack, release, link, balance });
-bank!(pub PassBandKnobs: Eq { frequency, q, level });
 
 macro_rules! eq_band {
     ($n:expr, $band:literal) => {
@@ -246,23 +191,12 @@ pub const BAND6: EqBandKnobs = eq_band!(5, "BAND 6");
 pub const BAND7: EqBandKnobs = eq_band!(6, "BAND 7");
 pub const BAND8: EqBandKnobs = eq_band!(7, "BAND 8");
 
-macro_rules! pass_band {
-    ($n:expr, $band:literal) => {
-        PassBandKnobs { frequency: Param::new($band, "FREQUENCY", field!(pass.bands[$n].hz), log(CURVE_LO_HZ, CURVE_HI_HZ)), q: Param::new($band, "Q", field!(pass.bands[$n].q), log(PassBand::MIN_Q, PassBand::MAX_Q)), level: Param::new($band, "LEVEL", field!(pass.bands[$n].level), UNIT) }
-    };
-}
-
-pub const PASS1: PassBandKnobs = pass_band!(0, "PASS 1");
-pub const PASS2: PassBandKnobs = pass_band!(1, "PASS 2");
-pub const PASS3: PassBandKnobs = pass_band!(2, "PASS 3");
-
 table! {
     LISTED: Eq {
         SCALE = "GLOBAL", "SCALE", field!(scale), log(0.5, 2.0);
         TRIM = "GLOBAL", "TRIM", field!(trim_db), linear(-18.0, 18.0);
-        PASS_TRIM = "PASS", "TRIM", field!(pass.trim_db), linear(-24.0, 24.0);
     }
 }
 
-const FLAT: [Param<Eq>; EQ_BANDS * EqBandKnobs::COUNT + PASS_BANDS * PassBandKnobs::COUNT + 3] = flat(&[&BAND1.all(), &BAND2.all(), &BAND3.all(), &BAND4.all(), &BAND5.all(), &BAND6.all(), &BAND7.all(), &BAND8.all(), &PASS1.all(), &PASS2.all(), &PASS3.all(), LISTED]);
+const FLAT: [Param<Eq>; EQ_BANDS * EqBandKnobs::COUNT + 2] = flat(&[&BAND1.all(), &BAND2.all(), &BAND3.all(), &BAND4.all(), &BAND5.all(), &BAND6.all(), &BAND7.all(), &BAND8.all(), LISTED]);
 pub const PARAMS: &[Param<Eq>] = &FLAT;

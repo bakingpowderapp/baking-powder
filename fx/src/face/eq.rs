@@ -99,7 +99,6 @@ macro_rules! eq_band {
 
 pub(super) const BAND_CELLS: usize = 15;
 const BAND_VIEWS: usize = 2;
-const PASS_VIEW: usize = 2;
 
 const fn banded(mut cells: [Cell<Eq>; BAND_CELLS]) -> [Cell<Eq>; BAND_CELLS] {
     let mut i = 0;
@@ -134,39 +133,9 @@ const EQ_GLOBAL: [Cell<Eq>; 2] = [
     paged(desc(value(Centre, 0, 12, "TRM", params::eq::TRIM, Decibels), "EQ output gain"), 0),
 ];
 
-const EQ_VIEWS: [Cell<Eq>; 3] = [
+const EQ_VIEWS: [Cell<Eq>; 2] = [
     desc(page(0, 15, "EQ", "VIEW", "SHAPES", 0), "Shapes, channels, scale and trim"),
     desc(page(1, 15, "DYN", "VIEW", "DYNAMICS", 1), "Dynamic band controls"),
-    desc(page(2, 15, "BP", "VIEW", "BAND-PASS", PASS_VIEW), "Three band-pass bands ahead of the EQ bands"),
 ];
 
-fn pass_off(p: &Eq) -> bool {
-    !p.pass.on
-}
-
-macro_rules! pass_band {
-    ($n:expr, $number:literal, $params:expr) => {
-        [
-            desc(inert(wide(value(Rise, $n + 4, 2, concat!("FREQUENCY ", $number), $params.frequency, Hertz), 4), pass_off), "Band-pass frequency"),
-            desc(inert(wide(value(Rise, $n + 4, 6, concat!("Q ", $number), $params.q, TwoPlaces), 4), pass_off), "Band-pass Q"),
-            desc(inert(wide(value(Rise, $n + 4, 10, concat!("LEVEL ", $number), $params.level, Percent), 4), pass_off), "Band-pass level; 0 is off"),
-        ]
-    };
-}
-
-const EQ_PASS: [Cell<Eq>; 4] = [
-    title(1, 2, "BAND-PASS"),
-    desc(wide(toggle(2, 2, "ON", "PASS", "ON", flag!(pass.on)), 4), "Pass only three bands on to the EQ bands"),
-    desc(inert(wide(value(Centre, 2, 6, "TRIM", params::eq::PASS_TRIM, Decibels), 4), pass_off), "Band-pass output gain"),
-    title(3, 2, "BANDS"),
-];
-
-const EQ_PASS1: [Cell<Eq>; 3] = pass_band!(0, "1", params::eq::PASS1);
-
-const EQ_PASS2: [Cell<Eq>; 3] = pass_band!(1, "2", params::eq::PASS2);
-
-const EQ_PASS3: [Cell<Eq>; 3] = pass_band!(2, "3", params::eq::PASS3);
-
-const EQ_PASSES: [Cell<Eq>; PASS_BANDS * 3 + 4] = viewed(flat(&[&EQ_PASS, &EQ_PASS1, &EQ_PASS2, &EQ_PASS3]), PASS_VIEW);
-
-pub(crate) static CELLS: [Cell<Eq>; EQ_BANDS * BAND_CELLS + PASS_BANDS * 3 + 9] = flat(&[&EQ1, &EQ2, &EQ3, &EQ4, &EQ5, &EQ6, &EQ7, &EQ8, &EQ_GLOBAL, &EQ_VIEWS, &EQ_PASSES]);
+pub(crate) static CELLS: [Cell<Eq>; EQ_BANDS * BAND_CELLS + 4] = flat(&[&EQ1, &EQ2, &EQ3, &EQ4, &EQ5, &EQ6, &EQ7, &EQ8, &EQ_GLOBAL, &EQ_VIEWS]);

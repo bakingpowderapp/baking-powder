@@ -67,18 +67,6 @@
       "mono": {"glideMs": 199.3, "glideCurve": "octave"}
     },
     {
-      "kind": "eq",
-      "bandPass": {
-        "on": true,
-        "bands": [
-          {"frequencyHz": 207.6, "q": 0.739, "level": 0.015},
-          {"frequencyHz": 272.4, "q": 0.739, "level": 0.39},
-          {"frequencyHz": 1191.6, "q": 0.739, "level": 0.36}
-        ],
-        "trimDb": 12.05
-      }
-    },
-    {
       "kind": "delay",
       "wet": 0.16,
       "mode": "clean",

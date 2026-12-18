@@ -565,6 +565,10 @@ pub fn pickable<P>(cell: &Cell<P>) -> bool {
     !matches!(cell.kind, Button(_) | Page(_) | Open(..) | Title)
 }
 
+pub(super) fn nudgeable<P>(cell: &Cell<P>, patch: &P) -> bool {
+    pickable(cell) && !(cell.refuses)(patch)
+}
+
 pub(super) fn can_pick<P>(cells: &[Cell<P>], patch: &P, view: View, index: usize) -> bool {
     cells.get(index).is_some_and(|cell| pickable(cell) && !(cell.refuses)(patch)) && live_at(cells, patch, view, index) == Some(index)
 }

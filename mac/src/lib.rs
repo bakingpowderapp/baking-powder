@@ -433,6 +433,7 @@ const MIDDLE_BUTTON: i64 = 2;
 const WHEEL_LINE_PT: f64 = 32.0;
 
 extern "C" fn scroll_wheel(this: id, _: Sel, event: id) {
+    sync_modifiers(this, event);
     let (x, y) = location(this, event);
     let delta_x: f64 = msg!(event, c"scrollingDeltaX");
     let delta_y: f64 = msg!(event, c"scrollingDeltaY");

@@ -71,7 +71,7 @@ pub trait Faced {
 
     fn moved(&mut self, face: &mut Face, x: i32, y: i32) -> bool;
 
-    fn wheel(&mut self, face: &mut Face, x: i32, y: i32, dy: i32) -> bool;
+    fn wheel(&mut self, face: &mut Face, x: i32, y: i32, dy: i32, coarse: bool, bpm: f64) -> bool;
 
     fn up(&mut self, face: &mut Face, x: i32, y: i32) -> bool;
 
@@ -124,7 +124,7 @@ impl Faced for Blank {
         false
     }
 
-    fn wheel(&mut self, _: &mut Face, _: i32, _: i32, _: i32) -> bool {
+    fn wheel(&mut self, _: &mut Face, _: i32, _: i32, _: i32, _: bool, _: f64) -> bool {
         false
     }
 
@@ -217,8 +217,8 @@ impl<P: Cells> Faced for P {
         face.moved(x, y, P::READOUT_ROWS, P::CELLS, self)
     }
 
-    fn wheel(&mut self, face: &mut Face, x: i32, y: i32, dy: i32) -> bool {
-        face.wheel(x, y, dy, P::READOUT_ROWS, P::CELLS, self)
+    fn wheel(&mut self, face: &mut Face, x: i32, y: i32, dy: i32, coarse: bool, bpm: f64) -> bool {
+        face.wheel(x, y, dy, P::READOUT_ROWS, P::CELLS, self, coarse, bpm)
     }
 
     fn up(&mut self, face: &mut Face, x: i32, y: i32) -> bool {
@@ -736,12 +736,13 @@ impl Face {
     }
 
     pub fn nudge<P>(&mut self, cells: &[Cell<P>], patch: &mut P, direction: i32, coarse: bool, bpm: f64) -> bool {
-        let Some(cell) = self.picked.and_then(|index| cells.get(index)) else {
+        self.picked.is_some_and(|index| self.nudge_at(cells, patch, index, direction, coarse, bpm))
+    }
+
+    fn nudge_at<P>(&mut self, cells: &[Cell<P>], patch: &mut P, index: usize, direction: i32, coarse: bool, bpm: f64) -> bool {
+        let Some(cell) = cells.get(index).filter(|cell| nudgeable(cell, patch)) else {
             return false;
         };
-        if (cell.refuses)(patch) {
-            return false;
-        }
         grab(cell, patch, bpm);
         match cell.kind {
             Rise | Centre | Pan => turn(cell, patch, direction, coarse),
@@ -757,22 +758,21 @@ impl Face {
             Pick => self.step(cell, patch, direction),
             Button(_) | Page(_) | Open(..) | Title => {}
         }
-        self.nudged = self.picked;
+        self.nudged = Some(index);
         true
     }
 
-    pub fn wheel<P>(&mut self, x: i32, y: i32, dy: i32, rows: i32, cells: &[Cell<P>], patch: &mut P) -> bool {
+    pub fn wheel<P>(&mut self, x: i32, y: i32, dy: i32, rows: i32, cells: &[Cell<P>], patch: &mut P, coarse: bool, bpm: f64) -> bool {
+        if self.panel.is_some() || self.drag.is_some() {
+            return false;
+        }
         let index = match self.hit(x, y, rows, cells) {
             Hit::Cell(index) | Hit::End(index, _) => index,
             Hit::Choice(..) | Hit::Panel | Hit::Nothing => return false,
         };
-        let Some(index) = self.live(cells, patch, index) else {
+        let Some(index) = self.live(cells, patch, index).filter(|&index| nudgeable(&cells[index], patch)) else {
             return false;
         };
-        let cell = &cells[index];
-        if cell.kind != Pick || (cell.refuses)(patch) || self.panel.is_some() {
-            return false;
-        }
         if self.wheel.0 != Some(index) {
             self.wheel = (Some(index), 0);
         }
@@ -782,9 +782,8 @@ impl Face {
             return false;
         }
         self.wheel.1 -= steps * WHEEL_PX;
-        grab(cell, patch, self.bpm);
-        self.step(cell, patch, steps);
-        true
+        self.entry = None;
+        (0..steps.abs()).fold(false, |turned, _| self.nudge_at(cells, patch, index, steps.signum(), coarse, bpm) | turned)
     }
 
     pub fn moved<P>(&mut self, x: i32, y: i32, rows: i32, cells: &[Cell<P>], patch: &mut P) -> bool {

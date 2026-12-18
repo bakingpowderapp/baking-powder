@@ -180,12 +180,10 @@ impl App {
         if self.core_shown() && self.audition_hover_at(x, y).is_some() {
             return false;
         }
-        if self.core_shown() && (self.face_rect().contains(x, y) || self.over_big(x, y)) {
-            let (fx, fy) = self.face_point(x, y);
-            let changed = self.face_wheel(fx, fy, dy);
+        if let Some(changed) = self.control_wheel(x, y, dx, dy) {
             if changed {
-                self.commit_gesture(WHEEL_REST);
-                self.remember();
+                self.gesture = self.gesture.filter(|&(_, rest)| rest <= WHEEL_REST);
+                self.finish_step(Some(WHEEL_REST));
             }
             return changed;
         }
@@ -204,6 +202,24 @@ impl App {
             self.timeline.grid_scroll = scroll;
         }
         changed
+    }
+
+    fn control_wheel(&mut self, x: i32, y: i32, dx: i32, dy: i32) -> Option<bool> {
+        if self.core_shown() && (self.face_rect().contains(x, y) || self.over_big(x, y)) {
+            let (fx, fy) = self.face_point(x, y);
+            return Some(self.face_wheel(fx, fy, dx, dy));
+        }
+        let turn = self.wheel_turn(dx, dy)?;
+        match self.hover_at(x, y) {
+            Hover::Wave => Some(self.file_wheel(x, y, turn)),
+            Hover::Lfo(lane) if !self.lfo_face.panel_open() => Some(self.lfo_wheel(lane, x, y, turn)),
+            _ => None,
+        }
+    }
+
+    pub(super) fn wheel_turn(&self, dx: i32, dy: i32) -> Option<i32> {
+        let turn = if self.shift && dx.abs() > dy.abs() { dx } else { dy };
+        (!self.dragging()).then_some(turn)
     }
 
     pub(super) fn moved(&mut self, x: i32, y: i32) -> bool {

@@ -383,6 +383,22 @@ impl App {
         changed
     }
 
+    pub(super) fn lfo_wheel(&mut self, lane: usize, x: i32, y: i32, dy: i32) -> bool {
+        let Some((host, armed)) = self.automations().get(lane).filter(|(_, armed)| armed.lfo.is_none()).cloned() else {
+            return false;
+        };
+        let Some((lx, ly)) = self.lfo_point(lane, x, y) else {
+            return false;
+        };
+        let (shift, bpm) = (self.shift, self.project.bpm);
+        self.lfo_strip = Some(lane);
+        let changed = self.with_lfo(host, &armed, |cells, _, lfo| cells.wheel(lx, ly, dy, face::NO_READOUT, lfo_band(lfo), lfo, shift, bpm));
+        if changed && !self.project.lock {
+            self.settle_lane(host, &armed, true);
+        }
+        changed
+    }
+
     pub(super) fn lfo_up(&mut self, x: i32, y: i32) -> bool {
         let Some(lane) = self.lfo_strip.filter(|_| self.lfo_face.dragging() || self.lfo_face.panel_open()) else {
             return false;

@@ -11,6 +11,7 @@ const TITLE_INSET: i32 = 3;
 const TITLE_RISE: i32 = 4;
 const LABEL_GLYPHS: i32 = 8;
 const NO_BAND: (i32, i32) = (0, 0);
+const STRIP_CLEAR_ROWS: i32 = 2;
 
 pub fn draw_dot(list: &mut DrawList, x: i32, y: i32) {
     list.fill(Rect::new(x - 1, y - 1, DOT + 2, DOT + 2), Tone::Ground);
@@ -22,23 +23,30 @@ pub fn cell_rect<P>(cell: &Cell<P>, rows: i32) -> Rect {
 }
 
 pub fn area<P>(cell: &Cell<P>, rows: i32) -> Rect {
-    let rect = cell_rect(cell, rows);
-    let upper = FRAME + interior(rect).h / 2;
-    match half(cell) {
+    part_rect(cell_rect(cell, rows), place(cell))
+}
+
+fn part_rect(rect: Rect, place: Option<Place>) -> Rect {
+    match place {
         None => rect,
-        Some(Half::Upper) => Rect::new(rect.x, rect.y, rect.w, upper),
-        Some(Half::Lower) => Rect::new(rect.x, rect.y + upper, rect.w, rect.h - upper),
+        Some(Place::Main) => Rect::new(rect.x, rect.y, rect.w, rect.h - CELL + FRAME),
+        Some(Place::Strip) => Rect::new(rect.x, rect.y + rect.h - CELL, rect.w, CELL),
     }
 }
 
-pub(super) fn slot_of<P>(cell: &Cell<P>) -> (i32, i32, i32, i32, Option<Half>) {
-    (cell.row, cell.column, cell.span, cell.height, half(cell))
+pub(super) fn slot_of<P>(cell: &Cell<P>) -> (i32, i32, i32, i32, Option<Place>) {
+    (cell.row, cell.column, cell.span, cell.height, place(cell))
 }
 
 pub(super) fn label_scale(rect: Rect) -> i32 {
     let rows = (rect.h - FRAME) / PITCH;
     let across = interior(rect).w / (LABEL_GLYPHS * font::ADVANCE);
     (rows * LABEL_SCALE).min(across).max(LABEL_SCALE)
+}
+
+fn strip_scale(strip: Rect, most: i32) -> i32 {
+    let clear_glyph_h = font::GLYPH_H + 2 * STRIP_CLEAR_ROWS;
+    (interior(strip).h / clear_glyph_h).min(most).max(LABEL_SCALE)
 }
 
 pub fn readout_rect(rows: i32) -> Rect {
@@ -335,24 +343,51 @@ pub(super) fn draw_pick_cell(list: &mut DrawList, rect: Rect, heading: Option<&s
 pub(super) struct Side {
     pub text: String,
     pub ink: Tone,
+    pub level: Option<(i32, i32, i32)>,
     pub menu: bool,
     pub steps: bool,
+    pub lit: bool,
 }
 
-pub(super) struct Pair {
-    pub upper: Option<Side>,
-    pub lower: Option<Side>,
-    pub level: Option<(i32, i32, i32)>,
+pub(super) struct Room {
+    pub side: Option<Side>,
     pub hovered: bool,
+    pub picked: bool,
 }
 
-pub(super) fn draw_pair_cell(list: &mut DrawList, rect: Rect, pair: Pair, scale: i32) {
+pub(super) fn draw_pair_cell(list: &mut DrawList, rect: Rect, main: Room, strip: Room) {
+    let (upper, lower) = (part_rect(rect, Some(Place::Main)), part_rect(rect, Some(Place::Strip)));
+    let scale = label_scale(upper);
+    draw_room(list, upper, main, scale);
+    draw_room(list, lower, strip, strip_scale(lower, scale));
+}
+
+fn draw_room(list: &mut DrawList, rect: Rect, room: Room, scale: i32) {
     let inner = interior(rect);
     list.frame(rect, FRAME, Tone::Ink100);
-    if pair.hovered {
+    if room.hovered {
         list.fill(inner, Tone::Ink25);
     }
-    let band = match pair.level {
+    let lit = room.side.as_ref().is_some_and(|side| side.lit);
+    if let Some(side) = room.side {
+        draw_side(list, inner, side, scale);
+    }
+    if room.picked {
+        list.frame(inner, FRAME, if lit { Tone::Ground } else { Tone::Ink100 });
+    }
+}
+
+fn marker_fits(inner: Rect, scale: i32) -> bool {
+    let text_h = font::GLYPH_H * scale;
+    (inner.h - text_h) / 2 + text_h < inner.h - ARROW_RISE * scale
+}
+
+fn draw_side(list: &mut DrawList, inner: Rect, side: Side, scale: i32) {
+    if side.lit {
+        list.fill(inner, Tone::Ink100);
+    }
+    let ink = if side.lit { Tone::Ground } else { side.ink };
+    let band = match side.level {
         Some((lo, hi, cap)) => {
             list.fill(Rect::new(inner.x, inner.y + lo, inner.w, hi - lo + 1), Tone::Ink75);
             list.fill(Rect::new(inner.x, inner.y + cap, inner.w, 1), Tone::Ink100);
@@ -360,29 +395,18 @@ pub(super) fn draw_pair_cell(list: &mut DrawList, rect: Rect, pair: Pair, scale:
         }
         None => NO_BAND,
     };
-    let half = inner.h / 2;
-    let upper = Rect::new(inner.x, inner.y, inner.w, half);
-    let lower = Rect::new(inner.x, inner.y + half, inner.w, inner.h - half);
-    for (room, side) in [(upper, pair.upper), (lower, pair.lower)] {
-        if let Some(side) = side {
-            draw_side(list, room, side, band, scale);
-        }
-    }
-}
-
-fn draw_side(list: &mut DrawList, room: Rect, side: Side, band: (i32, i32), scale: i32) {
-    let text = fit_scaled(&side.text, room.w, scale);
-    let x = room.x + (room.w - font::width(&text, scale)) / 2;
-    let y = room.y + (room.h - font::GLYPH_H * scale) / 2;
-    list.text_band(x, y, &text, band.0, band.1, Tone::Ground, side.ink, scale);
-    if side.menu {
-        draw_arrow(list, room, Some((band.0 - room.y, band.1 - 1 - room.y, 0)), side.ink, scale);
+    let text = fit_scaled(&side.text, inner.w, scale);
+    let x = inner.x + (inner.w - font::width(&text, scale)) / 2;
+    let y = inner.y + (inner.h - font::GLYPH_H * scale) / 2;
+    list.text_band(x, y, &text, band.0, band.1, Tone::Ground, ink, scale);
+    if side.menu && marker_fits(inner, scale) {
+        draw_arrow(list, inner, side.level, ink, scale);
     }
     if side.steps {
         let inset = CHEVRON_INSET * scale;
-        let y = room.y + (room.h - CHEVRON_H * scale) / 2;
-        draw_chevron(list, room.x + inset, y, -1, band, Tone::Ink100, scale);
-        draw_chevron(list, room.x + room.w - inset - CHEVRON_W * scale, y, 1, band, Tone::Ink100, scale);
+        let y = inner.y + (inner.h - CHEVRON_H * scale) / 2;
+        draw_chevron(list, inner.x + inset, y, -1, band, Tone::Ink100, scale);
+        draw_chevron(list, inner.x + inner.w - inset - CHEVRON_W * scale, y, 1, band, Tone::Ink100, scale);
     }
 }
 

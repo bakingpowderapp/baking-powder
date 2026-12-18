@@ -407,7 +407,7 @@ impl Face {
     }
 
     fn cell_panel<P>(&self, rows: i32, cell: &Cell<P>, panel: Panel) -> Rect {
-        panel_rect(cell_rect(cell, rows), &self.panel_options(cell, panel), cell.icon_w(), Rect::new(0, 0, W, H))
+        panel_rect(area(cell, rows), &self.panel_options(cell, panel), cell.icon_w(), Rect::new(0, 0, W, H))
     }
 
     fn spelled<P>(&self, cell: &Cell<P>, patch: &P) -> String {
@@ -656,8 +656,8 @@ impl Face {
             return Hit::Nothing;
         };
         let cell = &cells[index];
-        if cell.kind == Pick && cell.span >= 2 {
-            let inner = interior(cell_rect(cell, rows));
+        if steps_at_ends(cell) {
+            let inner = interior(area(cell, rows));
             let third = inner.w / 3;
             if x < inner.x + third {
                 return Hit::End(index, -1);
@@ -938,7 +938,7 @@ impl Face {
 
     fn draw_cell<P>(&self, list: &mut DrawList, rows: i32, cells: &[Cell<P>], index: usize, patch: &P) {
         let cell = &cells[index];
-        if cell.half.is_some() {
+        if cell.place.is_some() {
             return self.draw_pair(list, rows, cells, index, patch);
         }
         let rect = cell_rect(cell, rows);
@@ -1003,36 +1003,34 @@ impl Face {
 
     fn draw_pair<P>(&self, list: &mut DrawList, rows: i32, cells: &[Cell<P>], index: usize, patch: &P) {
         let main = &cells[index];
-        if half(main) != Some(Half::Upper) {
+        if place(main) != Some(Place::Main) {
             return;
         }
-        let rect = cell_rect(main, rows);
-        let within = |at: usize| cells.get(at).is_some_and(|other| other.half.is_some() && self.shows(other) && square_of(other) == square_of(main));
+        let within = |at: usize| cells.get(at).is_some_and(|other| other.place.is_some() && self.shows(other) && square_of(other) == square_of(main));
+        let live = |at: usize| Some(at).filter(|&at| within(at)).and_then(|at| self.live(cells, patch, at));
         let over = match self.hover {
-            Hit::Cell(at) | Hit::End(at, _) if within(at) => self.live(cells, patch, at),
+            Hit::Cell(at) | Hit::End(at, _) => live(at).filter(|&at| !(cells[at].refuses)(patch)),
             _ => None,
         };
-        let hovered = over.is_some_and(|at| !(cells[at].refuses)(patch));
-        let open = self.panel.is_some_and(|panel| within(panel.cell));
-        let lower = (0..cells.len()).find(|&at| within(at) && half(&cells[at]) == Some(Half::Lower)).map(|at| self.live(cells, patch, at).unwrap_or(at));
-        let side = |at: usize| {
+        let open = self.panel.and_then(|panel| live(panel.cell));
+        let picked = self.picked.and_then(live);
+        let strip = (0..cells.len()).find(|&at| within(at) && place(&cells[at]) == Some(Place::Strip)).map(|at| self.live(cells, patch, at).unwrap_or(at));
+        let room = |at: usize| {
             let cell = &cells[at];
-            let text = match cell.half {
+            let text = match cell.place {
                 Some((_, Shows::Name)) => String::from(cell.called(patch)),
                 _ => self.spelled(cell, patch),
             };
             let ink = if idle(cell, patch) { Tone::Ink50 } else { Tone::Ink100 };
-            let steps = hovered && !open && over == Some(at) && cell.kind == Pick && cell.span >= 2;
-            (!(cell.inert)(patch)).then_some(Side { text, ink, menu: cell.kind == Pick || cell.menu.is_some(), steps })
+            let level = match cell.place {
+                Some((_, Shows::Name)) if matches!(cell.kind, Rise | Centre) => fill_rows(cell.kind == Centre, cell.scale_of(patch).travel((cell.param.get)(patch)), interior(area(cell, rows)).h),
+                _ => None,
+            };
+            let side = Side { text, ink, level, menu: cell.kind == Pick || cell.menu.is_some(), steps: over == Some(at) && open.is_none() && steps_at_ends(cell), lit: open == Some(at) && cell.kind == Pick };
+            Room { side: (!(cell.inert)(patch)).then_some(side), hovered: over == Some(at), picked: picked == Some(at) }
         };
-        let level = match main.half {
-            Some((_, Shows::Name)) if matches!(main.kind, Rise | Centre) && !(main.inert)(patch) => fill_rows(main.kind == Centre, main.scale_of(patch).travel((main.param.get)(patch)), interior(rect).h),
-            _ => None,
-        };
-        draw_pair_cell(list, rect, Pair { upper: side(index), lower: lower.and_then(&side), level, hovered }, label_scale(rect));
-        if self.picked.is_some_and(within) {
-            list.frame(interior(rect), FRAME, Tone::Ink100);
-        }
+        let empty = Room { side: None, hovered: false, picked: false };
+        draw_pair_cell(list, cell_rect(main, rows), room(index), strip.map_or(empty, room));
     }
 
     fn draw_panel<P>(&self, list: &mut DrawList, rows: i32, cells: &[Cell<P>], panel: Panel, patch: &P) {

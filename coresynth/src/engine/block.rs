@@ -173,6 +173,7 @@ impl Core {
             rings,
             bent,
             pure,
+            pure_width: oscs.map(|osc| osc.pulse_width.clamp(0.05, 0.95)),
             pulse_width: std::array::from_fn(|k| if pure[k] { oscs[k].pulse_width.clamp(0.05, 0.95) } else { 0.5 }),
             audible,
             source_audible,

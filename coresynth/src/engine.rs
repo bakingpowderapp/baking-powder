@@ -235,6 +235,7 @@ struct Block {
     rings: [bool; OSCS],
     bent: [bool; OSCS],
     pure: [bool; OSCS],
+    pure_width: [f64; OSCS],
     pulse_width: [f64; OSCS],
     audible: [bool; OSCS],
     source_audible: bool,
@@ -574,8 +575,12 @@ impl Core {
         let (mut stack_l, mut stack_r) = v.scatter.sides(v.stack_pan);
         let mut panning = ramps.stack_moving();
         let mut cutoff_offset = v.drift.cutoff(&c.drift) + v.scatter.cutoff();
-        let widths: [f64; OSCS] = std::array::from_fn(|osc| c.pulse_width[osc] + v.drift.width(&c.drift, osc));
-        let width = |osc: usize, swing: f64| if c.pure[osc] { (widths[osc] + swing).clamp(0.05, 0.95) } else { c.pulse_width[osc] };
+        let widths: [f64; OSCS] = std::array::from_fn(|osc| c.pure_width[osc] + v.drift.width(&c.drift, osc));
+        let width = |osc: usize, swing: f64, purity: Option<f64>| match purity {
+            Some(purity) => 0.5 + ((widths[osc] + swing).clamp(0.05, 0.95) - 0.5) * purity,
+            None if c.pure[osc] => (widths[osc] + swing).clamp(0.05, 0.95),
+            None => c.pulse_width[osc],
+        };
         let mod_hz: [f64; OSCS] = std::array::from_fn(|osc| if c.mod_tune[osc] != 0.0 { midi_to_hz(stepped(f64::from(v.midi), c.step_share[osc], v.transpose)) / sample_rate } else { 0.0 });
         let mut modulation = v.modulation;
         let mut lagging = c.mod_lag_alpha.is_some() && v.modulation != v.modulation_target;
@@ -595,8 +600,8 @@ impl Core {
         let mut shifts = voice_shifts(v, &c.mod_tune, c.mod_quantize.is_some());
         let mut m = Sums::default();
         let (mut scales, mut audible) = levelled(&sound, osc_scale, level_mod, &m);
-        let mut pulse_width: [f64; OSCS] = std::array::from_fn(|osc| width(osc, v.scatter.width(osc) + reached.width));
-        let widening = v.pulse_width != Some(pulse_width) || v.pulse_next != pulse_width || c.motion.moves_widths || c.drift.widens || (easing && c.mod_reach.width != 0.0);
+        let mut pulse_width: [f64; OSCS] = std::array::from_fn(|osc| width(osc, v.scatter.width(osc) + reached.width, ramps.purity(osc, 0)));
+        let widening = v.pulse_width != Some(pulse_width) || v.pulse_next != pulse_width || c.motion.moves_widths || c.drift.widens || (easing && c.mod_reach.width != 0.0) || ramps.purifying();
         pulse_width = v.pulse_width.unwrap_or(pulse_width);
         let mut rise = [0.0; OSCS];
         let unison_mod = c.unison[c.modulator.unwrap_or(1)];
@@ -688,7 +693,7 @@ impl Core {
                 (stack_l, stack_r) = v.scatter.sides(pan);
             }
             if scattered || widening {
-                let wanted: [f64; OSCS] = std::array::from_fn(|osc| width(osc, v.scatter.width(osc) + swung[osc] + reached.width));
+                let wanted: [f64; OSCS] = std::array::from_fn(|osc| width(osc, v.scatter.width(osc) + swung[osc] + reached.width, ramps.purity(osc, i)));
                 if v.pulse_width != Some(wanted) || v.pulse_next != wanted {
                     (pulse_width, rise) = move_widths(v, c, &sound, &audible, wanted);
                 }

@@ -145,12 +145,17 @@ pub(super) struct Ramps {
     color: Ramp<NoiseColor>,
     stack: Ramp<f64>,
     pan: Ramp<f64>,
+    purity: [Ramp<f64>; OSCS],
     counts: [Ramp<usize>; OSCS],
     gains: [Ramp<Gains>; OSCS],
 }
 
 fn noise_gate(on: bool) -> f64 {
     if on { 1.0 } else { 0.0 }
+}
+
+fn purity(osc: &Osc) -> f64 {
+    if osc.pure() { 1.0 } else { 0.0 }
 }
 
 fn mixes_of(params: &Params) -> [Mixed; OSCS] {
@@ -170,6 +175,7 @@ impl Ramps {
             color: Ramp::new(params.noise.color, span),
             stack: Ramp::new(params.stack_spread, span),
             pan: Ramp::new(params.modulation.pan, span),
+            purity: params.oscs().map(|osc| Ramp::new(purity(&osc), span)),
             counts: params.oscs().map(|osc| Ramp::new(osc.unison.clamp(1, MAX_UNISON), span)),
             gains: [Ramp::new(Gains::default(), span); OSCS],
         }
@@ -179,9 +185,10 @@ impl Ramps {
         for (ramp, mixed) in self.mixes.iter_mut().zip(mixes_of(params)) {
             ramp.set(mixed, heard);
         }
-        for ((sign_ramp, fm_ramp), osc) in self.signs.iter_mut().zip(&mut self.fm).zip(params.oscs()) {
+        for (((sign_ramp, fm_ramp), purity_ramp), osc) in self.signs.iter_mut().zip(&mut self.fm).zip(&mut self.purity).zip(params.oscs()) {
             sign_ramp.set(sign(&osc), heard);
             fm_ramp.set(osc.fm, heard);
+            purity_ramp.set(purity(&osc), heard);
         }
         self.stack.set(params.stack_spread, heard);
         self.pan.set(params.modulation.pan, heard);
@@ -198,7 +205,7 @@ impl Ramps {
         for ramp in &mut self.mixes {
             ramp.pass(n);
         }
-        for ramp in self.signs.iter_mut().chain(&mut self.fm).chain([&mut self.noise, &mut self.stack, &mut self.pan]) {
+        for ramp in self.signs.iter_mut().chain(&mut self.fm).chain(&mut self.purity).chain([&mut self.noise, &mut self.stack, &mut self.pan]) {
             ramp.pass(n);
         }
         self.color.pass(n);
@@ -272,6 +279,14 @@ impl Ramps {
 
     pub(super) fn stack_spread(&self, i: usize) -> Option<f64> {
         self.stack.at(i)
+    }
+
+    pub(super) fn purifying(&self) -> bool {
+        self.purity.iter().any(Ramp::moving)
+    }
+
+    pub(super) fn purity(&self, osc: usize, i: usize) -> Option<f64> {
+        self.purity[osc].at(i)
     }
 
     pub(super) fn mod_pan(&self, i: usize) -> Option<f64> {

@@ -93,13 +93,13 @@ impl Core {
         }
     }
 
-    fn voice_index_for(&mut self, midi: u8, taken: &[usize]) -> usize {
+    fn voice_index_for(&mut self, midi: u8, taken: &[usize]) -> Option<usize> {
         let cap = self.params.voices.clamp(1, VOICES);
         let open = self.voices[..cap].iter().enumerate().filter(|(index, _)| !taken.contains(index));
         let same = if self.params.fresh { None } else { open.clone().find(|(_, voice)| voice.sounding() && voice.midi == midi) };
         let free = open.clone().find(|(_, voice)| !voice.active);
         if let Some((found, _)) = same.or(free) {
-            return found;
+            return Some(found);
         }
         let faintest = self.faintest(cap, taken);
         self.steal(faintest, cap)
@@ -119,27 +119,13 @@ impl Core {
         faintest.map_or(0, |(index, _)| index)
     }
 
-    fn steal(&mut self, stolen: usize, cap: usize) -> usize {
-        let spare = self.spare(cap);
+    fn steal(&mut self, stolen: usize, cap: usize) -> Option<usize> {
+        let spare = cap + self.voices[cap..].iter().position(|voice| !voice.active)?;
         self.voices.swap(stolen, spare);
         self.voices[spare].force_fast = true;
         self.set_envelope_times(spare);
         let_go(&mut self.voices[spare]);
-        stolen
-    }
-
-    fn spare(&mut self, cap: usize) -> usize {
-        let spares = &self.voices[cap..];
-        if let Some(free) = spares.iter().position(|voice| !voice.active) {
-            return cap + free;
-        }
-        let motion = self.motion_now();
-        let quietest = spares.iter().enumerate().min_by(|(_, a), (_, b)| self.loudness(a, &motion).total_cmp(&self.loudness(b, &motion))).map_or(cap, |(index, _)| cap + index);
-        let voice = &mut self.voices[quietest];
-        voice.active = false;
-        voice.idle_at = Some(self.sample_clock);
-        voice.env.rest();
-        quietest
+        Some(stolen)
     }
 
     fn motion_now(&self) -> MotionBlock {
@@ -218,7 +204,9 @@ impl Core {
         let (stack_cents_of, stack_spread_of) = (self.params.stack_cents, self.params.stack_spread);
         let mut taken = [usize::MAX; Params::MAX_STACK];
         for at in 0..copies {
-            let vi = self.voice_index_for(midi, &taken[..at]);
+            let Some(vi) = self.voice_index_for(midi, &taken[..at]) else {
+                break;
+            };
             taken[at] = vi;
             let voice = &mut self.voices[vi];
             voice.stack_at = at;

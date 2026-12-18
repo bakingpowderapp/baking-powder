@@ -35,7 +35,7 @@ use reach::Reach;
 use scatter::ScatterPlan;
 
 pub const VOICES: usize = 32;
-const SPARES: usize = 8;
+const SPARES: usize = VOICES;
 pub const CAPACITY: usize = 2048;
 const OSCS: usize = Params::OSCS;
 const VOICE_TRIM: f64 = 0.25;

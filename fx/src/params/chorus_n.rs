@@ -14,7 +14,7 @@ params!(ChorusN {
     lead spacing = 0.0, "spacing", 0.0..=1.0;
     lead low_cut_hz = 20.0, "lowCutHz", ChorusN::MIN_LOW_CUT_HZ..=ChorusN::MAX_LOW_CUT_HZ;
     pick low_cut_slope: Slope = Slope::Twelve, "lowCutSlopeDb";
-    lead high_cut_hz = 6600.0, "highCutHz", ChorusN::MIN_HIGH_CUT_HZ..=ChorusN::MAX_HIGH_CUT_HZ;
+    lead high_cut_hz = 20_000.0, "highCutHz", ChorusN::MIN_HIGH_CUT_HZ..=ChorusN::MAX_HIGH_CUT_HZ;
     pick high_cut_slope: Slope = Slope::Twelve, "highCutSlopeDb";
 });
 

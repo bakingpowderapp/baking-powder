@@ -13,8 +13,6 @@ const ALLPASS_INTEGER_EPS: f32 = 1e-4;
 const LOOP_DC_HZ: f64 = 20.0;
 const TICKLE: f32 = 1e-25;
 const RISING_FROM_CENTRE: f64 = 0.25;
-const LOW_CUT_FLOOR_HZ: f64 = 1.0;
-const SPLIT_FADE: f64 = 0.25;
 
 #[derive(Clone, Copy)]
 struct Knobs {
@@ -24,7 +22,6 @@ struct Knobs {
     spread: f64,
     feedback: f32,
     low_cut: Corner,
-    low_cut_on: f32,
     high_cut: Corner,
 }
 
@@ -35,10 +32,9 @@ impl Knobs {
             depth: p.depth,
             center: p.center_ms * 0.001 * sample_rate,
             spread: p.spread,
-            feedback: loop_gain(p.feedback),
-            low_cut: Corner::new(p.low_cut_hz, p.low_cut_slope),
-            low_cut_on: f32::from(u8::from(p.cuts_lows())),
-            high_cut: Corner::new(p.high_cut_hz, p.high_cut_slope),
+            feedback: loop_gain(p.feedback, sample_rate),
+            low_cut: Corner::low(p.low_cut_hz, p.low_cut_slope),
+            high_cut: Corner::high(p.high_cut_hz, p.high_cut_slope),
         }
     }
 
@@ -50,18 +46,11 @@ impl Knobs {
         self.spread += a * (target.spread - self.spread);
         self.feedback = settle(self.feedback, target.feedback, b);
         self.low_cut.glide(&target.low_cut, a);
-        self.low_cut_on = settle(self.low_cut_on, target.low_cut_on, b);
         self.high_cut.glide(&target.high_cut, a);
     }
 
     fn cuts(&self, sample_rate: f64) -> Cuts {
-        let on = f64::from(self.low_cut_on);
-        let lift = ((on - SPLIT_FADE) / (1.0 - SPLIT_FADE)).max(0.0);
-        Cuts {
-            low: self.low_cut.lifted(LOW_CUT_FLOOR_HZ, lift).warped(sample_rate),
-            split: (on / SPLIT_FADE).min(1.0),
-            high: self.high_cut.warped(sample_rate),
-        }
+        Cuts { low: self.low_cut.warped(sample_rate), high: self.high_cut.warped(sample_rate) }
     }
 
     fn delay(&self, lfo: f64, longest: f64) -> f64 {
@@ -73,12 +62,13 @@ impl Knobs {
 #[derive(Clone, Copy)]
 struct Cuts {
     low: Warped,
-    split: f64,
     high: Warped,
 }
 
-fn loop_gain(feedback: f64) -> f32 {
-    dsp::shaped_feedback(feedback).abs().max(feedback.abs() as f32).copysign(feedback as f32)
+fn loop_gain(feedback: f64, sample_rate: f64) -> f32 {
+    let dc_block_peak = 2.0 / (1.0 + dsp::lp_coeff(LOOP_DC_HZ, sample_rate));
+    let gain = dsp::shaped_feedback(feedback).abs().max(feedback.abs() as f32);
+    gain.min(1.0 / dc_block_peak).copysign(feedback as f32)
 }
 
 fn smoothed(phase: f64) -> f64 {
@@ -142,18 +132,14 @@ impl Channel {
         let at = self.read(delay);
         let delayed = allpass_read(&self.ring, at, &mut self.allpass);
         let fed = x + knobs.feedback * self.dc.tick(delayed, dc_pole);
-        let tickle = f64::from(tickle);
-        let darkened = self.high_cut.tick(f64::from(fed) + tickle, &cuts.high) + tickle;
-        let looped = self.loop_split.tick(darkened, &cuts.low).highs;
-        let cut = (darkened + cuts.split * (looped - darkened)) as f32;
-        let stored = if fed.is_finite() { cut } else { fed };
+        let darkened = self.high_cut.tick(f64::from(fed), &cuts.high);
+        let looped = self.loop_split.tick(darkened, &cuts.low).highs as f32 + tickle;
+        let stored = if fed.is_finite() { looped } else { fed };
         self.broken |= !stored.is_finite();
         self.ring.push(stored);
-        let bands = self.split.tick(f64::from(x) + tickle, &cuts.low);
-        let lows = (cuts.split * bands.lows) as f32;
-        let highs = (f64::from(x) + cuts.split * (bands.highs - f64::from(x))) as f32;
-        let dry = lows + highs;
-        [lows + 0.5 * (highs + delayed), dry]
+        let bands = self.split.tick(f64::from(x), &cuts.low);
+        let (lows, highs) = (bands.lows as f32, bands.highs as f32);
+        [lows + 0.5 * (highs + delayed), lows + highs]
     }
 }
 

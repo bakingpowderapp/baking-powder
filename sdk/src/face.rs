@@ -457,6 +457,7 @@ impl Face {
 
     fn spelled<P>(&self, cell: &Cell<P>, patch: &P) -> String {
         match cell.kind {
+            _ if cell.switched_off(patch) => String::from(OFF_ON[0]),
             Pick => self.options(cell).get(option_of_value(cell, (cell.param.get)(patch))).map_or_else(String::new, |option| String::from(*option)),
             Rise if part(cell) == Some(Part::Hertz) => spell(cell.format, speed(cell, patch, self.bpm)),
             _ => spelled(cell, patch),
@@ -465,8 +466,8 @@ impl Face {
 
     fn printed<P>(&self, cell: &Cell<P>, patch: &P) -> String {
         match cell.printed.get(option_of_value(cell, (cell.param.get)(patch))) {
-            Some(word) => String::from(*word),
-            None => self.spelled(cell, patch),
+            Some(word) if !cell.switched_off(patch) => String::from(*word),
+            _ => self.spelled(cell, patch),
         }
     }
 
@@ -481,7 +482,7 @@ impl Face {
     }
 
     fn moves<P>(&self, cell: &Cell<P>, patch: &P, direction: i32, bpm: f64) -> bool {
-        if (cell.refuses)(patch) {
+        if cell.refused(patch) {
             return false;
         }
         match cell.kind {
@@ -610,7 +611,7 @@ impl Face {
         let Some((index, cell)) = self.picked.and_then(|index| cells.get(index).map(|cell| (index, cell))) else {
             return false;
         };
-        if !pickable(cell) || (cell.refuses)(patch) {
+        if !pickable(cell) || cell.refused(patch) {
             return false;
         }
         self.nudged = None;
@@ -790,7 +791,7 @@ impl Face {
             return false;
         };
         let cell = &cells[index];
-        if (cell.refuses)(patch) || self.sleeping(cell).is_some() {
+        if cell.refused(patch) || self.sleeping(cell).is_some() {
             return false;
         }
         if let Some(direction) = end.filter(|_| cell.kind == Pick) {
@@ -1049,7 +1050,7 @@ impl Face {
             _ => None,
         };
         let asleep = self.sleeping(cell).is_some();
-        let hovered = zone.is_some() && !(cell.refuses)(patch) && !asleep;
+        let hovered = zone.is_some() && !cell.refused(patch) && !asleep;
         let moves = self.moves_of(cell, patch);
         let acts = |zone: i32| !steps_at_ends(cell) || moves.acts(zone);
         let picked = self.picked == Some(index);
@@ -1115,7 +1116,7 @@ impl Face {
             Hit::End(at, direction) => (live(at), direction),
             _ => (None, 0),
         };
-        let over = over.filter(|&at| !(cells[at].refuses)(patch));
+        let over = over.filter(|&at| !cells[at].refused(patch));
         let open = self.panel.and_then(|panel| live(panel.cell));
         let picked = self.picked.and_then(live);
         let strip = (0..cells.len()).find(|&at| within(at) && place(&cells[at]) == Some(Place::Strip)).map(|at| self.live(cells, patch, at).unwrap_or(at));
@@ -1134,7 +1135,7 @@ impl Face {
             let shown = over == Some(at) && steps_at_ends(cell);
             let acts = !steps_at_ends(cell) || moves.acts(zone);
             let side = Side { text, dim: inert || idle(cell, patch), level, menu: cell.kind == Pick || cell.menu.is_some(), steps_at_ends: steps_at_ends(cell), steps: shown.then_some(moves), lit: open == Some(at) && cell.kind == Pick };
-            Room { side: (!inert || !(cell.refuses)(patch)).then_some(side), hovered: (over == Some(at) && acts).then_some(zone), picked: picked == Some(at) }
+            Room { side: (!inert || !cell.refused(patch)).then_some(side), hovered: (over == Some(at) && acts).then_some(zone), picked: picked == Some(at) }
         };
         let empty = Room { side: None, hovered: None, picked: false };
         draw_pair_cell(list, cell_rect(main, rows), room(index), strip.map_or(empty, room));

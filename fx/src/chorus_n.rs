@@ -104,8 +104,8 @@ impl Knobs {
             center: samples(center_ms, sample_rate),
             spread: p.spread.clamp(0.0, 1.0),
             spacing: p.spacing.clamp(0.0, 1.0),
-            low_cut: Corner::new(p.low_cut_hz.clamp(params::ChorusN::MIN_LOW_CUT_HZ, params::ChorusN::MAX_LOW_CUT_HZ), p.low_cut_slope),
-            high_cut: Corner::new(p.high_cut_hz.clamp(params::ChorusN::MIN_HIGH_CUT_HZ, params::ChorusN::MAX_HIGH_CUT_HZ), p.high_cut_slope),
+            low_cut: Corner::low(p.low_cut_hz.clamp(params::ChorusN::MIN_LOW_CUT_HZ, params::ChorusN::MAX_LOW_CUT_HZ), p.low_cut_slope),
+            high_cut: Corner::high(p.high_cut_hz.clamp(params::ChorusN::MIN_HIGH_CUT_HZ, params::ChorusN::MAX_HIGH_CUT_HZ), p.high_cut_slope),
         }
     }
 

@@ -461,7 +461,7 @@ impl App {
         };
         let entry = self.lane_lfo(host, &parent);
         let armed = face::value_cell_at(&LFO_BAND, face::NO_READOUT, lx, ly, self.lfo_face.view())
-            .filter(|cell| !(cell.refuses)(&entry))
+            .filter(|cell| !cell.refused(&entry))
             .and_then(|cell| LfoField::ALL.iter().find(|field| field.label() == cell.param.name))
             .map(|field| Armed { lfo: Some(*field), ..parent });
         match armed {

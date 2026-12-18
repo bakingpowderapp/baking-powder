@@ -9,9 +9,9 @@ params!(FlangerN {
     number spread = 0.5, "spread", 0.0..=1.0;
     lead feedback = 0.45, "feedback", -1.0..=1.0;
     number low_cut_hz = 20.0, "lowCutHz", FlangerN::MIN_LOW_CUT_HZ..=FlangerN::MAX_LOW_CUT_HZ;
-    pick low_cut_slope: Slope = Slope::Six, "lowCutSlopeDb";
-    number high_cut_hz = 10_000.0, "highCutHz", FlangerN::MIN_HIGH_CUT_HZ..=FlangerN::MAX_HIGH_CUT_HZ;
-    pick high_cut_slope: Slope = Slope::Six, "highCutSlopeDb";
+    pick low_cut_slope: Slope = Slope::Twelve, "lowCutSlopeDb";
+    number high_cut_hz = 20_000.0, "highCutHz", FlangerN::MIN_HIGH_CUT_HZ..=FlangerN::MAX_HIGH_CUT_HZ;
+    pick high_cut_slope: Slope = Slope::Twelve, "highCutSlopeDb";
 });
 
 impl FlangerN {
@@ -21,14 +21,6 @@ impl FlangerN {
     pub const MAX_LOW_CUT_HZ: f64 = 1000.0;
     pub const MIN_HIGH_CUT_HZ: f64 = 1000.0;
     pub const MAX_HIGH_CUT_HZ: f64 = 20_000.0;
-
-    pub fn cuts_lows(&self) -> bool {
-        self.low_cut_hz > FlangerN::MIN_LOW_CUT_HZ
-    }
-
-    pub fn keeps_lows(&self) -> bool {
-        !self.cuts_lows()
-    }
 }
 
 table! {

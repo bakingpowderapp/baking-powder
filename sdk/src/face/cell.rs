@@ -1,5 +1,6 @@
 use super::*;
 use crate::division::{self, Division};
+use crate::dsp::cut::{high_off, low_off};
 use crate::dsp::filter::Slope;
 use crate::json::Json;
 use crate::param::{Knob, Scale, joined, knobs};
@@ -71,6 +72,19 @@ impl<P> Clone for Rate<P> {
 
 impl<P> Copy for Rate<P> {}
 
+pub struct Off<P: 'static> {
+    pub by: fn(&P) -> f64,
+    pub at: fn(f64) -> bool,
+}
+
+impl<P> Clone for Off<P> {
+    fn clone(&self) -> Off<P> {
+        *self
+    }
+}
+
+impl<P> Copy for Off<P> {}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Place {
     Main,
@@ -113,6 +127,7 @@ pub struct Cell<P: 'static> {
     pub printed: &'static [&'static str],
     pub inert: fn(&P) -> bool,
     pub refuses: fn(&P) -> bool,
+    pub off: Option<Off<P>>,
     pub icon: Option<Icon>,
     pub tempo: Option<fn(&mut P, f64)>,
     pub rate: Option<Rate<P>>,
@@ -155,6 +170,14 @@ impl<P> Cell<P> {
     pub(super) fn scale_of(&self, patch: &P) -> Scale {
         self.scaled.map_or(self.param.scale, |scaled| scaled(patch))
     }
+
+    pub(super) fn switched_off(&self, patch: &P) -> bool {
+        self.off.is_some_and(|off| (off.at)((off.by)(patch)))
+    }
+
+    pub fn refused(&self, patch: &P) -> bool {
+        (self.refuses)(patch) || self.switched_off(patch)
+    }
 }
 
 pub fn never<P>(_: &P) -> bool {
@@ -166,15 +189,15 @@ pub fn always<P>(_: &P) -> bool {
 }
 
 pub const fn value<P>(kind: Kind, row: i32, column: i32, label: &'static str, param: Param<P>, format: Format) -> Cell<P> {
-    Cell { row, column, span: 1, height: 1, kind, label, named: None, menu: None, param, scaled: None, format, options: &[], printed: &[], inert: never, refuses: never, icon: None, tempo: None, rate: None, place: None, desc: "", page: None, pages: 1, held: false, tray: None }
+    Cell { row, column, span: 1, height: 1, kind, label, named: None, menu: None, param, scaled: None, format, options: &[], printed: &[], inert: never, refuses: never, off: None, icon: None, tempo: None, rate: None, place: None, desc: "", page: None, pages: 1, held: false, tray: None }
 }
 
 pub const fn toggle<P>(row: i32, column: i32, label: &'static str, band: &'static str, param: &'static str, field: Field<P>) -> Cell<P> {
-    Cell { row, column, span: 1, height: 1, kind: Kind::Toggle, label, named: None, menu: None, param: Param::new(band, param, field, Scale::Steps(&OFF_ON)), scaled: None, format: Format::Percent, options: &[], printed: &[], inert: never, refuses: never, icon: None, tempo: None, rate: None, place: None, desc: "", page: None, pages: 1, held: false, tray: None }
+    Cell { row, column, span: 1, height: 1, kind: Kind::Toggle, label, named: None, menu: None, param: Param::new(band, param, field, Scale::Steps(&OFF_ON)), scaled: None, format: Format::Percent, options: &[], printed: &[], inert: never, refuses: never, off: None, icon: None, tempo: None, rate: None, place: None, desc: "", page: None, pages: 1, held: false, tray: None }
 }
 
 pub const fn switch<P>(row: i32, column: i32, words: &'static [&'static str], band: &'static str, param: &'static str, field: Field<P>) -> Cell<P> {
-    Cell { row, column, span: 1, height: 1, kind: Kind::Switch, label: "", named: None, menu: None, param: Param::new(band, param, field, Scale::Steps(worded(words))), scaled: None, format: Format::Percent, options: words, printed: &[], inert: never, refuses: never, icon: None, tempo: None, rate: None, place: None, desc: "", page: None, pages: 1, held: false, tray: None }
+    Cell { row, column, span: 1, height: 1, kind: Kind::Switch, label: "", named: None, menu: None, param: Param::new(band, param, field, Scale::Steps(worded(words))), scaled: None, format: Format::Percent, options: words, printed: &[], inert: never, refuses: never, off: None, icon: None, tempo: None, rate: None, place: None, desc: "", page: None, pages: 1, held: false, tray: None }
 }
 
 const fn worded(words: &'static [&'static str]) -> &'static [&'static str] {
@@ -186,7 +209,7 @@ const fn chosen(options: &'static [&'static str]) -> Scale {
 }
 
 pub const fn pick<P>(row: i32, column: i32, span: i32, band: &'static str, param: &'static str, field: Field<P>, options: &'static [&'static str]) -> Cell<P> {
-    Cell { row, column, span, height: 1, kind: Kind::Pick, label: "", named: None, menu: None, param: Param::new(band, param, field, chosen(options)), scaled: None, format: Format::Integer, options, printed: &[], inert: never, refuses: never, icon: None, tempo: None, rate: None, place: None, desc: "", page: None, pages: 1, held: false, tray: None }
+    Cell { row, column, span, height: 1, kind: Kind::Pick, label: "", named: None, menu: None, param: Param::new(band, param, field, chosen(options)), scaled: None, format: Format::Integer, options, printed: &[], inert: never, refuses: never, off: None, icon: None, tempo: None, rate: None, place: None, desc: "", page: None, pages: 1, held: false, tray: None }
 }
 
 pub const fn counted<P>(row: i32, column: i32, span: i32, param: Param<P>, options: &'static [&'static str]) -> Cell<P> {
@@ -194,11 +217,11 @@ pub const fn counted<P>(row: i32, column: i32, span: i32, param: Param<P>, optio
 }
 
 pub const fn button<P>(row: i32, column: i32, label: &'static str, band: &'static str, param: &'static str, act: Act) -> Cell<P> {
-    Cell { row, column, span: 1, height: 1, kind: Kind::Button(act), label, named: None, menu: None, param: Param::new(band, param, field!(zero, ignore), UNIT), scaled: None, format: Format::Percent, options: &[], printed: &[], inert: never, refuses: never, icon: None, tempo: None, rate: None, place: None, desc: "", page: None, pages: 1, held: false, tray: None }
+    Cell { row, column, span: 1, height: 1, kind: Kind::Button(act), label, named: None, menu: None, param: Param::new(band, param, field!(zero, ignore), UNIT), scaled: None, format: Format::Percent, options: &[], printed: &[], inert: never, refuses: never, off: None, icon: None, tempo: None, rate: None, place: None, desc: "", page: None, pages: 1, held: false, tray: None }
 }
 
 pub const fn page<P>(row: i32, column: i32, label: &'static str, band: &'static str, param: &'static str, index: usize) -> Cell<P> {
-    Cell { row, column, span: 1, height: 1, kind: Kind::Page(index), label, named: None, menu: None, param: Param::new(band, param, field!(zero, ignore), UNIT), scaled: None, format: Format::Percent, options: &[], printed: &[], inert: never, refuses: never, icon: None, tempo: None, rate: None, place: None, desc: "", page: None, pages: 1, held: false, tray: None }
+    Cell { row, column, span: 1, height: 1, kind: Kind::Page(index), label, named: None, menu: None, param: Param::new(band, param, field!(zero, ignore), UNIT), scaled: None, format: Format::Percent, options: &[], printed: &[], inert: never, refuses: never, off: None, icon: None, tempo: None, rate: None, place: None, desc: "", page: None, pages: 1, held: false, tray: None }
 }
 
 pub const fn open<P>(row: i32, column: i32, label: &'static str, band: &'static str, param: &'static str, first: usize, count: usize) -> Cell<P> {
@@ -293,16 +316,16 @@ pub const fn rate_square<P>(hertz: Cell<P>, sync: Field<P>, division: Field<P>, 
 const STEEPNESS: [&str; Slope::ALL.len()] = ["6 DB", "12 DB", "24 DB"];
 
 pub const fn low_cut<P>(hertz: Cell<P>, slope: Field<P>) -> [Cell<P>; 2] {
-    cut(hertz, slope, "LOW CUT SLOPE", "How steeply LOW CUT falls: 6, 12 or 24 dB per octave, flat with no bump at any")
+    cut(hertz, slope, "LOW CUT SLOPE", "How steeply LOW CUT falls: 6, 12 or 24 dB per octave, flat with no bump at any; reads OFF while LOW CUT is off", low_off)
 }
 
 pub const fn high_cut<P>(hertz: Cell<P>, slope: Field<P>) -> [Cell<P>; 2] {
-    cut(hertz, slope, "HIGH CUT SLOPE", "How steeply HIGH CUT falls: 6, 12 or 24 dB per octave, flat with no bump at any")
+    cut(hertz, slope, "HIGH CUT SLOPE", "How steeply HIGH CUT falls: 6, 12 or 24 dB per octave, flat with no bump at any; reads OFF while HIGH CUT is off", high_off)
 }
 
-const fn cut<P>(hertz: Cell<P>, slope: Field<P>, name: &'static str, about: &'static str) -> [Cell<P>; 2] {
+const fn cut<P>(hertz: Cell<P>, slope: Field<P>, name: &'static str, about: &'static str, off: fn(f64) -> bool) -> [Cell<P>; 2] {
     let steepness = desc(pick(0, 0, 1, hertz.param.band, name, slope, &STEEPNESS), about);
-    pair(hertz, Shows::Name, Cell { inert: hertz.inert, refuses: hertz.refuses, ..steepness }, Shows::Value)
+    pair(hertz, Shows::Name, Cell { inert: hertz.inert, refuses: hertz.refuses, off: Some(Off { by: hertz.param.get, at: off }), ..steepness }, Shows::Value)
 }
 
 const fn leads<P>(cell: &Cell<P>) -> bool {
@@ -465,7 +488,7 @@ fn hides<P>(cells: &[Cell<P>], cell: &Cell<P>, patch: &P) -> bool {
         let mut openers = cells.iter().filter(|other| matches!(other.kind, Open(first, count) if (first..first + count).contains(&tray))).peekable();
         openers.peek().is_some() && openers.all(|opener| (opener.inert)(patch))
     };
-    (cell.inert)(patch) || idle(cell, patch) || (cell.row < 0 && cell.tray.is_some_and(closed))
+    (cell.inert)(patch) || cell.switched_off(patch) || idle(cell, patch) || (cell.row < 0 && cell.tray.is_some_and(closed))
 }
 
 pub(super) fn part<P>(cell: &Cell<P>) -> Option<Part> {
@@ -572,7 +595,7 @@ pub(super) fn live_at<P>(cells: &[Cell<P>], patch: &P, view: View, index: usize)
     let own = cells.get(index)?;
     let slot = slot_of(own);
     let at = |cell: &Cell<P>| seen(cell, view) && slot_of(cell) == slot;
-    cells.iter().position(|cell| at(cell) && !(cell.refuses)(patch)).or_else(|| at(own).then_some(index))
+    cells.iter().position(|cell| at(cell) && !cell.refused(patch)).or_else(|| at(own).then_some(index))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -598,11 +621,11 @@ pub fn pickable<P>(cell: &Cell<P>) -> bool {
 }
 
 pub(super) fn nudgeable<P>(cell: &Cell<P>, patch: &P) -> bool {
-    pickable(cell) && !(cell.refuses)(patch)
+    pickable(cell) && !cell.refused(patch)
 }
 
 pub(super) fn can_pick<P>(cells: &[Cell<P>], patch: &P, view: View, index: usize) -> bool {
-    cells.get(index).is_some_and(|cell| pickable(cell) && !(cell.refuses)(patch)) && live_at(cells, patch, view, index) == Some(index)
+    cells.get(index).is_some_and(|cell| pickable(cell) && !cell.refused(patch)) && live_at(cells, patch, view, index) == Some(index)
 }
 
 pub fn index_of<P>(cells: &[Cell<P>], band: &str, param: &str) -> Option<usize> {
@@ -660,7 +683,7 @@ pub fn armable_cell<P>(cells: &[Cell<P>], index: usize) -> Option<(&'static str,
 }
 
 pub fn armable_at<P>(cells: &[Cell<P>], patch: &P, rows: i32, x: i32, y: i32, view: View) -> Option<(&'static str, &'static str)> {
-    let cell = cells.iter().filter(|cell| seen(cell, view) && armable(cell) && area(cell, rows).contains(x, y)).find(|cell| !(cell.refuses)(patch))?;
+    let cell = cells.iter().filter(|cell| seen(cell, view) && armable(cell) && area(cell, rows).contains(x, y)).find(|cell| !cell.refused(patch))?;
     Some((cell.param.band, cell.param.name))
 }
 

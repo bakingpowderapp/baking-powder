@@ -24,7 +24,7 @@ pub(crate) const CELLS: [Cell<ChorusN>; 14] = four_by_two(flat(&[
         desc(printed(counted(0, 0, 1, params::chorus_n::VOICES, &VOICE_COUNTS), &PRINTED_COUNTS), "How many swept copies play, each a fair share of a cycle ahead of the last; their sum is scaled by one over the root of their count"),
         Shows::Value,
     ),
-    &low_cut(desc(value(Rise, 0, 0, "LOW CUT", params::chorus_n::LOW_CUT, Hertz), "Cuts lows from the voices' swept sum, at the steepness beneath it"), choose!(Slope::ALL, low_cut_slope)),
-    &high_cut(desc(value(Rise, 0, 0, "HIGH CUT", params::chorus_n::HIGH_CUT, Hertz), "Cuts highs from the voices' swept sum, as an analogue delay line darkens it, at the steepness beneath it"), choose!(Slope::ALL, high_cut_slope)),
+    &low_cut(desc(value(Rise, 0, 0, "LOW CUT", params::chorus_n::LOW_CUT, HertzOffAt20), "Cuts lows from the voices' swept sum, at the steepness beneath it; off at the bottom"), choose!(Slope::ALL, low_cut_slope)),
+    &high_cut(desc(value(Rise, 0, 0, "HIGH CUT", params::chorus_n::HIGH_CUT, HertzOffAt20k), "Cuts highs from the voices' swept sum, as an analogue delay line darkens it, at the steepness beneath it; off at the top"), choose!(Slope::ALL, high_cut_slope)),
     &[blank()],
 ]));

@@ -2,8 +2,8 @@ use crate::Kind;
 
 pub(crate) fn steepness(key: &str) -> Option<&'static str> {
     Some(match key {
-        "lowCutSlopeDb" => "how steeply lowCutHz cuts, in dB per octave, flat with no bump at any",
-        "highCutSlopeDb" => "how steeply highCutHz cuts, in dB per octave, flat with no bump at any",
+        "lowCutSlopeDb" => "how steeply lowCutHz cuts, in dB per octave, flat with no bump at any; unheard while lowCutHz is 20, where the cut is off",
+        "highCutSlopeDb" => "how steeply highCutHz cuts, in dB per octave, flat with no bump at any; unheard while highCutHz is 20000, where the cut is off",
         _ => return None,
     })
 }
@@ -41,12 +41,14 @@ pub(crate) fn description(kind: Kind, key: &str) -> Option<&'static str> {
         (Kind::ChorusN | Kind::FlangerN, "sync") => "use the tempo division instead of rateHz",
         (Kind::ChorusN | Kind::FlangerN, "division") => "synced LFO division",
         (Kind::ChorusN, "depth") => "each voice's sweep as a share of its own centre delay; 1 swings it from about 0 to twice that centre",
+        (Kind::ChorusN, "lowCutHz") => "high-pass on the voices' swept sum at lowCutSlopeDb; 20 is off, the filter then out of the path",
+        (Kind::ChorusN, "highCutHz") => "low-pass on the voices' swept sum at highCutSlopeDb, as an analogue delay line darkens it; 20000 is off, the filter then out of the path",
         (Kind::ChorusN, "spacing") => "how far apart the voices' centre delays sit, fanned evenly either side of centerMs; 1 reaches from half centerMs to twice it; heard only with voices above 1",
         (Kind::ChorusN | Kind::FlangerN, "lowCutSlopeDb" | "highCutSlopeDb") => return steepness(key),
         (Kind::FlangerN, "depth") => "sweep as a share of centerMs; 1 swings the delay from about 0 to twice centerMs",
         (Kind::FlangerN, "spread") => "right LFO phase ahead of the left; 1 is half a cycle, 180°, and 0 sweeps both alike",
-        (Kind::FlangerN, "lowCutHz") => "high-pass on the delay line's input at lowCutSlopeDb, keeping lows out of the delayed sound and every pass of the feedback while the dry plays them at full level; 20 is off",
-        (Kind::FlangerN, "highCutHz") => "low-pass on the delay line's input at highCutSlopeDb, darkening the delayed sound and every pass of the feedback",
+        (Kind::FlangerN, "lowCutHz") => "high-pass on the delay line's input at lowCutSlopeDb, keeping lows out of the delayed sound and every pass of the feedback while the dry plays them at full level; 20 is off, the filter then out of the path",
+        (Kind::FlangerN, "highCutHz") => "low-pass on the delay line's input at highCutSlopeDb, darkening the delayed sound and every pass of the feedback; 20000 is off, the filter then out of the path",
         (Kind::Gate, "flip") => "invert gate: open below thresholdDb",
         (Kind::Gate, "returnDb") => "closing threshold offset below thresholdDb",
         (Kind::Gate, "releaseMs") => "closing time after holdMs",

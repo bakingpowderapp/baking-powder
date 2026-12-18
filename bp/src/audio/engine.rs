@@ -20,6 +20,8 @@ pub(super) type Rows = [Mutex<Option<Insert>>; RACK_ROWS];
 
 const SMOOTHING: f32 = 0.25;
 
+const LEVEL_GLIDE_SECONDS: f64 = 0.005;
+
 fn empty_rows() -> Rows {
     std::array::from_fn(|_| Mutex::new(None))
 }
@@ -62,6 +64,31 @@ impl Fader {
 
     pub(super) fn advance(&mut self, frames: usize) {
         self.done = (self.done + frames).min(self.over);
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Glide {
+    sweep: Fader,
+    block: usize,
+}
+
+impl Glide {
+    pub(super) fn at(level: f32) -> Glide {
+        Glide { sweep: Fader { from: level, to: level, over: 0, done: 0 }, block: 0 }
+    }
+
+    pub(super) fn aim(&mut self, level: f32, frames: usize, sample_rate: f64) {
+        self.sweep.advance(self.block);
+        self.block = frames;
+        if level != self.sweep.to {
+            let span = ((LEVEL_GLIDE_SECONDS * sample_rate).round() as usize).max(1);
+            self.sweep.sweep(self.sweep.at(0), level, span);
+        }
+    }
+
+    fn steady(&self) -> Option<f32> {
+        (self.sweep.done >= self.sweep.over).then_some(self.sweep.to)
     }
 }
 
@@ -462,10 +489,17 @@ pub(super) fn shaped(regions: &[Region], smear: f64, frame: f64) -> f32 {
     (kept / smear) as f32
 }
 
-fn pour_core(layer: &Layer, l: &[f32], r: &[f32], into_l: &mut [f32], into_r: &mut [f32]) {
+fn pour_core(level: &Glide, l: &[f32], r: &[f32], into_l: &mut [f32], into_r: &mut [f32]) {
     let n = into_l.len().min(into_r.len());
-    let level = layer.level as f32;
+    if let Some(level) = level.steady() {
+        for i in 0..n {
+            into_l[i] += l[i] * level;
+            into_r[i] += r[i] * level;
+        }
+        return;
+    }
     for i in 0..n {
+        let level = level.sweep.at(i);
         into_l[i] += l[i] * level;
         into_r[i] += r[i] * level;
     }
@@ -731,7 +765,7 @@ impl Table {
             let Some(insert) = row.as_ref() else {
                 break;
             };
-            let Insert::Core { layer, l, r, pass, .. } = insert else {
+            let Insert::Core { level, l, r, pass, .. } = insert else {
                 continue;
             };
             let sounding = *pass == d.generation && core_solo.is_none_or(|solo| solo.holds(position));
@@ -742,7 +776,7 @@ impl Table {
                     aside_l.fill(0.0);
                     aside_r.fill(0.0);
                     if sounding {
-                        pour_core(layer, l, r, aside_l, aside_r);
+                        pour_core(level, l, r, aside_l, aside_r);
                     }
                     line.apply(aside_l, aside_r);
                     for i in 0..n {
@@ -750,7 +784,7 @@ impl Table {
                         pre_r[i] += aside_r[i];
                     }
                 }
-                None if sounding => pour_core(layer, l, r, pre_l, pre_r),
+                None if sounding => pour_core(level, l, r, pre_l, pre_r),
                 None => {}
             }
         }

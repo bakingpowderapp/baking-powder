@@ -416,10 +416,11 @@ impl Table {
             if let Some(cell) = self.tracks.get(id / RACK_ROWS) {
                 let started = d.timed.then(Instant::now);
                 if let Some(mut row) = grab(&cell.rows[id % RACK_ROWS])
-                    && let Some(Insert::Core { layer, core, stream, l, r, pass }) = row.as_mut()
+                    && let Some(Insert::Core { layer, core, stream, l, r, pass, level }) = row.as_mut()
                 {
                     d.on_track(|| cell.shift(), |d| {
                         stream.play(core.as_mut(), lane_of(layer, id), layer.leaving(), &mut l[..d.frames], &mut r[..d.frames], d);
+                        level.aim(layer.level as f32, d.frames, d.clock.sample_rate);
                         *pass = d.generation;
                     });
                 }

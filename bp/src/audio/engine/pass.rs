@@ -132,9 +132,10 @@ fn apply(pass: &Pass, insert: &mut Insert, position: usize, l: &mut [f32], r: &m
     let upstream = lag.upstream;
     match insert {
         Insert::Midi { runner, .. } => gauge.store(step_gauge(runner.playing()), Ordering::Relaxed),
-        Insert::Core { layer, core, stream, l: core_l, r: core_r, pass: rendered } => {
+        Insert::Core { layer, core, stream, l: core_l, r: core_r, pass: rendered, level } => {
             if !stamped {
                 stream.play(core.as_mut(), lane_of(layer, pass.host.track().unwrap_or(TRACKS) * RACK_ROWS + position), layer.leaving(), &mut core_l[..n], &mut core_r[..n], d);
+                level.aim(layer.level as f32, n, d.clock.sample_rate);
                 *rendered = d.generation;
             }
             gauge.store(step_gauge(None), Ordering::Relaxed);
@@ -360,12 +361,12 @@ pub(super) fn run_twin(rows: &Rows, leaving: &Mutex<Leavers>, pass: &Pass, l: &m
         let fold = planned.and_then(|planned| planned.folds.iter_mut().find(|fold| fold.core == position));
         match insert {
             Insert::Effect { .. } => whole &= twin_apply(pass, insert, l, r, lag, None),
-            Insert::Core { layer, l: core_l, r: core_r, pass: rendered, .. } => {
+            Insert::Core { level, l: core_l, r: core_r, pass: rendered, .. } => {
                 if let Some(fold) = fold {
                     fold.twin_sum.apply(l, r);
                 }
                 if *rendered == pass.d.generation {
-                    pour_core(layer, core_l, core_r, l, r);
+                    pour_core(level, core_l, core_r, l, r);
                 }
             }
             Insert::Bus { levels, .. } if split.is_none() => {
@@ -403,13 +404,13 @@ pub(super) fn run_twin(rows: &Rows, leaving: &Mutex<Leavers>, pass: &Pass, l: &m
 }
 
 fn pour(pass: &Pass, insert: &Insert, position: usize, l: &mut [f32], r: &mut [f32]) {
-    let Insert::Core { layer, l: core_l, r: core_r, pass: rendered, .. } = insert else {
+    let Insert::Core { level, l: core_l, r: core_r, pass: rendered, .. } = insert else {
         return;
     };
     if *rendered != pass.d.generation || pass.solo.is_some_and(|solo| !solo.holds(position)) {
         return;
     }
-    pour_core(layer, core_l, core_r, l, r);
+    pour_core(level, core_l, core_r, l, r);
 }
 
 pub(in crate::audio) fn run_rows(rows: &Rows, leaving: &Mutex<Leavers>, host: Host, l: &mut [f32], r: &mut [f32], meters: &Meters, d: &Dispatch, lags: &Lags, segments: &Segments, measured: Option<(i64, i64)>) {

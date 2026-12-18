@@ -10,6 +10,7 @@ const BANDS: usize = SPLIT_BANDS;
 const PLAIN_FADE_SECONDS: f64 = 0.010;
 const READ_SECONDS: f64 = 0.005;
 const DIP_SECONDS: f64 = 0.010;
+const HOLD_SECONDS: f64 = 0.25;
 const LEVEL_FLOOR_DB: f32 = -96.0;
 const MIX_FLOOR: f32 = 1e-5;
 
@@ -40,6 +41,7 @@ fn heard(params: &params::Parallel) -> bool {
 }
 
 pub struct Band {
+    pub index: usize,
     pub rows: Range<usize>,
     pub on: bool,
 }
@@ -49,7 +51,7 @@ fn bands(layout: &params::Parallel) -> [Band; BANDS] {
     std::array::from_fn(|index| {
         let rows = start..start + chains[index];
         start = rows.end;
-        Band { rows, on: layout.bands[index].on }
+        Band { index, rows, on: layout.bands[index].on }
     })
 }
 
@@ -155,9 +157,20 @@ pub struct Parallel {
     plain_fade: Option<usize>,
     strips: [[f32; 2]; BANDS],
     silence: Silence,
+    held: usize,
+    released: bool,
 }
 
 impl Parallel {
+    pub fn hold(&mut self, held: bool) {
+        self.released |= self.held > 0 && !held && self.low();
+        self.held = if held { (HOLD_SECONDS * self.sample_rate) as usize } else { 0 };
+    }
+
+    pub fn low(&self) -> bool {
+        !self.dip.sounding()
+    }
+
     pub fn route(&mut self, l: &mut [f32], r: &mut [f32], params: &params::Parallel, wet: f32, chain: &mut Chain) {
         sanitize(l, r);
         let quiet = Silence::trailing(l, r);
@@ -196,7 +209,9 @@ impl Parallel {
         let n = l.len();
         let sr = self.sample_rate;
         let (running, switched) = self.heard_routing(live);
-        let dipping = dips(&running, live);
+        let held = self.held > 0;
+        self.held = self.held.saturating_sub(n);
+        let dipping = dips(&running, live) || held;
         let params = if dipping { &running } else { live };
         let layout = if rows(&running) == rows(live) { params } else { live };
         let count = params.count();
@@ -242,7 +257,7 @@ impl Parallel {
             *latency = chain(&bands[b], bl, br);
         }
         let aimed = Reads::of(params, latencies, sr);
-        if switched.is_some() {
+        if switched.is_some() || std::mem::take(&mut self.released) {
             self.wait = aimed.reach;
         }
         let reads = self.reads.get_or_insert(Shift::new(aimed, READ_SECONDS, sr));
@@ -282,7 +297,7 @@ impl Parallel {
         let mut plain_fade = *self.plain_fade.get_or_insert(if engaged { plain_len } else { 0 });
         let mut reading = reads;
         let mut wait = self.wait;
-        let dip_still = self.dip.done(!dipping) && wait == 0;
+        let dip_still = self.dip.done(!dipping) && wait == 0 && !held;
         let opened = !dip_still && heard(&running) && heard(live) && running.latency(sr) == live.latency(sr);
         if dipping && self.dip.done(true) {
             self.open.settle(opened);
@@ -355,6 +370,8 @@ impl Unit for Parallel {
             plain_fade: None,
             strips: [[0.0; 2]; BANDS],
             silence: Silence::default(),
+            held: 0,
+            released: false,
         }
     }
 

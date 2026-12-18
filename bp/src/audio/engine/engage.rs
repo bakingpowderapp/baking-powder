@@ -1,4 +1,5 @@
 use super::{Delay, Insert, Line, RACK_ROWS, RowLag, moved_index};
+use crate::audio::Banded;
 use sdk::dsp::{Fade, Shift, blend};
 
 pub(super) const FADE_SECONDS: f64 = 0.02;
@@ -12,6 +13,8 @@ pub(crate) struct Leaver {
     pub(crate) lag: RowLag,
     pub(crate) going: Going,
     pub(crate) landing: Option<usize>,
+    pub(crate) band: Option<Banded>,
+    pub(crate) seen: u64,
 }
 
 pub(crate) enum Going {
@@ -21,11 +24,15 @@ pub(crate) enum Going {
 
 impl Leaver {
     pub(crate) fn unit(before: usize, lag: RowLag, insert: Insert, landing: Option<usize>) -> Leaver {
-        Leaver { before, lag, going: Going::Unit(insert), landing }
+        Leaver { before, lag, going: Going::Unit(insert), landing, band: None, seen: 0 }
     }
 
     pub(crate) fn sound(before: usize, core: usize, swell: Swell) -> Leaver {
-        Leaver { before, lag: RowLag::default(), going: Going::Sound { core, swell }, landing: None }
+        Leaver { before, lag: RowLag::default(), going: Going::Sound { core, swell }, landing: None, band: None, seen: 0 }
+    }
+
+    pub(crate) fn within(self, band: Option<Banded>) -> Leaver {
+        Leaver { band, ..self }
     }
 
     pub(crate) fn gone(&self) -> bool {

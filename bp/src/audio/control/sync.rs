@@ -1,5 +1,5 @@
 use super::*;
-use crate::project::{RowTiming, idle_rows};
+use crate::project::{RowTiming, band_rows, chained, group, idle_rows};
 
 pub(in crate::audio) fn beats_of(cache: &mut Vec<(Arc<Wave>, Arc<Beats>)>, wave: &Arc<Wave>) -> Arc<Beats> {
     if let Some((_, beats)) = cache.iter().find(|(known, _)| Arc::ptr_eq(known, wave)) {
@@ -54,6 +54,101 @@ fn partners(old: &[Row], new: &[Row]) -> Vec<Option<usize>> {
             Some(at)
         })
         .collect()
+}
+
+type Member = Option<(RowId, usize)>;
+
+fn members(rack: &[Row]) -> Vec<Member> {
+    (0..rack.len()).map(|at| chained(rack, at).map(|(head, band)| (rack[head].id(), band))).collect()
+}
+
+fn same_member(a: Member, b: Member) -> bool {
+    match (a, b) {
+        (Some((a, k)), Some((b, j))) => a.same(b) && k == j,
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+fn heads(rack: &[Row]) -> impl Iterator<Item = (usize, RowId)> + '_ {
+    rack.iter().enumerate().filter(|(_, row)| row.parallel().is_some() && !row.id().is_none()).map(|(at, row)| (at, row.id()))
+}
+
+struct Regroup {
+    was: Vec<Member>,
+    now: Vec<Member>,
+    kept: Vec<RowId>,
+    held: Vec<RowId>,
+    reordered: Vec<(RowId, usize)>,
+}
+
+impl Regroup {
+    fn of(old: &[Row], new: &[Row], partners: &[Option<usize>]) -> Regroup {
+        let (was, now) = (members(old), members(new));
+        let mut kept = Vec::new();
+        let mut held = Vec::new();
+        let mut reordered = Vec::new();
+        for (from, id) in heads(old) {
+            let Some(to) = heads(new).find(|(_, other)| other.same(id)).map(|(at, _)| at) else {
+                continue;
+            };
+            kept.push(id);
+            let (Some(before), Some(after)) = (old[from].parallel(), new[to].parallel()) else {
+                continue;
+            };
+            let total = |chains: [usize; fx::params::SPLIT_BANDS]| chains.iter().sum::<usize>();
+            let dips = before.count() != after.count() || (before.chains() != after.chains() && total(before.chains()) == total(after.chains()));
+            let stayed: Vec<Option<usize>> = (from + 1..group(old, from).end).map(|at| partners.get(at).copied().flatten()).collect();
+            let landed: Vec<Option<usize>> = (to + 1..group(new, to).end).map(Some).collect();
+            let involves = |member: Member| member.is_some_and(|(head, _)| head.same(id));
+            let crossed = partners.iter().enumerate().any(|(at, partner)| partner.is_some_and(|moved| (involves(was[at]) || involves(now[moved])) && !same_member(was[at], now[moved])));
+            if crossed || (dips && stayed != landed) {
+                held.push(id);
+            }
+            let arrived: Vec<usize> = partners.iter().flatten().copied().collect();
+            for (band, (before, after)) in band_rows(old, from).into_iter().zip(band_rows(new, to)).enumerate() {
+                let stayed: Vec<usize> = before.filter_map(|at| partners.get(at).copied().flatten()).collect();
+                let landed: Vec<usize> = after.filter(|at| arrived.contains(at)).collect();
+                if stayed != landed {
+                    reordered.push((id, band));
+                }
+            }
+        }
+        Regroup { was, now, kept, held, reordered }
+    }
+
+    fn stays(&self, id: RowId) -> bool {
+        self.kept.iter().any(|kept| kept.same(id))
+    }
+
+    fn kept(&self, id: RowId) -> bool {
+        self.stays(id) && !self.held.iter().any(|held| held.same(id))
+    }
+
+    fn leaving(&self, from: usize) -> Seat {
+        match self.was.get(from).copied().flatten() {
+            None => Seat::Rack,
+            Some((head, band)) if self.kept(head) => Seat::Band(Banded { head, band }),
+            Some(_) => Seat::Held,
+        }
+    }
+
+    fn moving(&self, from: usize, to: usize) -> Seat {
+        match (self.was.get(from).copied().flatten(), self.now.get(to).copied().flatten()) {
+            (None, _) => Seat::Rack,
+            (Some((head, band)), Some((into, landed))) if head.same(into) && band == landed && self.kept(head) && self.reordered.iter().any(|(id, at)| id.same(head) && *at == band) => Seat::Band(Banded { head, band }),
+            (Some((id, _)), None) if self.stays(id) => Seat::Out,
+            (Some(_), _) => Seat::Held,
+        }
+    }
+
+    fn turning(&self, from: usize, to: usize) -> Option<Seat> {
+        match (self.was.get(from).copied().flatten(), self.now.get(to).copied().flatten()) {
+            (None, Some(_)) => Some(Seat::Rack),
+            (Some((id, _)), None) if self.stays(id) => Some(Seat::Out),
+            (None, None) | (Some(_), _) => None,
+        }
+    }
 }
 
 fn continues(row: &Row, above: &Row) -> bool {
@@ -163,14 +258,19 @@ impl Link {
     pub(super) fn sync_rack(&self, host: Host, mirror: &mut Vec<Row>, rack: &[Row], twinned: bool) -> (bool, Vec<Option<usize>>, u64) {
         let ran = sounding(mirror);
         let partners = partners(mirror, rack);
+        let regroup = mirror.iter().chain(rack).any(|row| row.parallel().is_some()).then(|| Regroup::of(mirror, rack, &partners));
+        let leaving = |from: usize| regroup.as_ref().map_or(Seat::Rack, |regroup| regroup.leaving(from));
+        let shifting = |from: usize, to: usize| regroup.as_ref().map_or(Seat::Rack, |regroup| regroup.moving(from, to));
         let mut kept: Vec<Option<usize>> = (0..mirror.len()).map(Some).collect();
         let mut carried = vec![false; mirror.len()];
+        let mut shifted = vec![false; mirror.len()];
         let mut reshaped = false;
         for at in (0..partners.len()).rev().filter(|&at| partners[at].is_none()) {
-            self.send(Message::RemoveRow { host, index: at });
+            self.send(Message::RemoveRow { host, index: at, seat: leaving(at) });
             mirror.remove(at);
             kept.remove(at);
             carried.remove(at);
+            shifted.remove(at);
             reshaped = true;
         }
         let mut seats: Vec<usize> = partners.into_iter().flatten().collect();
@@ -188,13 +288,16 @@ impl Link {
             settled.insert(to, true);
             if from != to {
                 let row = mirror[from];
-                self.send(Message::MoveRow { host, from, to, insert: (row.is_core() || (row.is_effect() && row.parallel().is_none())).then(|| self.insert(row, twinned)) });
+                let place = kept[from].map_or(Seat::Rack, |was| shifting(was, seat));
+                self.send(Message::MoveRow { host, from, to, insert: (row.is_core() || (row.is_effect() && row.parallel().is_none())).then(|| self.insert(row, twinned)), seat: place });
                 let row = mirror.remove(from);
                 mirror.insert(to, row);
                 let held = kept.remove(from);
                 kept.insert(to, held);
                 carried.remove(from);
                 carried.insert(to, row.is_core());
+                shifted.remove(from);
+                shifted.insert(to, true);
                 reshaped = true;
             }
         }
@@ -204,8 +307,18 @@ impl Link {
                 mirror.insert(at, *row);
                 kept.insert(at, None);
                 carried.insert(at, false);
+                shifted.insert(at, false);
                 seats.insert(at, at);
                 reshaped = true;
+            }
+        }
+        if let Some(regroup) = regroup.as_ref() {
+            for at in (0..mirror.len()).filter(|&at| !shifted[at]) {
+                let Some(seat) = kept[at].and_then(|was| regroup.turning(was, at)) else {
+                    continue;
+                };
+                let insert = (matches!(seat, Seat::Rack) && rack[at].chainable()).then(|| self.insert(rack[at], twinned));
+                self.send(Message::Turn { host, index: at, insert, seat });
             }
         }
         let sounds = sounding(rack);
@@ -218,6 +331,9 @@ impl Link {
                 *mine = *theirs;
                 self.send(Message::Row { host, index, row: *theirs });
             }
+        }
+        for id in regroup.iter().flat_map(|regroup| &regroup.held) {
+            self.send(Message::Dip { host, id: *id });
         }
         let carried = carried.iter().enumerate().filter(|(_, moved)| **moved).fold(0, |mask, (at, _)| mask | (1 << at));
         (reshaped, kept, carried)

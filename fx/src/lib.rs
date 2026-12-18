@@ -346,6 +346,19 @@ impl Effect {
             (unit, _) => unit.process(l, r, slot, clock),
         }
     }
+
+    pub fn hold(&mut self, held: bool) {
+        if let Effect::Parallel(unit) = self {
+            unit.hold(held);
+        }
+    }
+
+    pub fn low(&self) -> bool {
+        match self {
+            Effect::Parallel(unit) => unit.low(),
+            _ => true,
+        }
+    }
 }
 
 pub(crate) fn diluted(reduction_db: f32, dry: f64, wet: f64) -> f32 {

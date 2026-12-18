@@ -27,6 +27,8 @@ type Play<'a> = dyn FnMut(usize, &mut Insert, &mut [f32], &mut [f32], bool) -> u
 
 type Lead<'a> = dyn FnMut(usize, &mut [f32], &mut [f32]) -> (RowLag, usize) + 'a;
 
+type Part<'a> = dyn FnMut(usize, &Range<usize>, bool, &mut [f32], &mut [f32]) + 'a;
+
 struct Group {
     bands: [Range<usize>; CHAINS],
     on: [bool; CHAINS],
@@ -86,9 +88,11 @@ pub(in crate::audio) fn band_off(rows: &Rows, index: usize) -> bool {
     enclosing(rows, index).is_some_and(|group| group.bands.iter().zip(group.on).any(|(band, on)| !on && band.contains(&index)))
 }
 
-fn run_band(rows: &Rows, band: Range<usize>, on: bool, sample_rate: f64, l: &mut [f32], r: &mut [f32], play: &mut Play) -> usize {
+fn run_band(rows: &Rows, span: Range<usize>, band: &fx::Band, sample_rate: f64, l: &mut [f32], r: &mut [f32], play: &mut Play, part: &mut Part) -> usize {
     let mut latency = 0;
-    for at in band {
+    let (on, start, end) = (band.on, span.start, span.end);
+    for at in span {
+        part(band.index, &(at..at + 1), true, l, r);
         let Some(mut row) = grab(&rows[at]) else {
             continue;
         };
@@ -101,7 +105,25 @@ fn run_band(rows: &Rows, band: Range<usize>, on: bool, sample_rate: f64, l: &mut
         let own = slot.latency(sample_rate);
         latency += play(at, insert, l, r, on) + own;
     }
+    part(band.index, &(start..end), false, l, r);
     latency
+}
+
+fn band_leave(pass: &Pass, leavers: Option<&mut Leavers>, (head, band): (RowId, usize), (spots, inside): (&Range<usize>, bool), twin: bool, l: &mut [f32], r: &mut [f32]) {
+    let Some(leavers) = leavers else {
+        return;
+    };
+    for leaver in leavers.chain.iter_mut().map_while(Option::as_mut).filter(|leaver| leaver.band.is_some_and(|banded| banded.is(head, band)) && spots.contains(&leaver.before) == inside) {
+        let lag = leaver.lag;
+        if !twin {
+            leaver.seen = pass.d.generation;
+        }
+        match &mut leaver.going {
+            Going::Unit(insert) if twin => twin_fade_out(pass, lag, insert, l, r),
+            Going::Unit(insert) => fade_out(pass, lag, insert, l, r),
+            Going::Sound { .. } => {}
+        }
+    }
 }
 
 fn rest(pass: &Pass, rows: &Rows, position: usize, n: usize) {
@@ -122,7 +144,7 @@ fn rest(pass: &Pass, rows: &Rows, position: usize, n: usize) {
     }
 }
 
-fn run_group(pass: &Pass, rows: &Rows, head: &mut Insert, position: usize, group: &Group, l: &mut [f32], r: &mut [f32], stamped: bool, lag: RowLag, lead: &mut Lead) -> u64 {
+fn run_group(pass: &Pass, rows: &Rows, head: &mut Insert, position: usize, group: &Group, l: &mut [f32], r: &mut [f32], stamped: bool, lag: RowLag, lead: &mut Lead, mut leavers: Option<&mut Leavers>) -> u64 {
     let (mut led, mut ran) = (0u64, 0u64);
     let mut play = |at: usize, insert: &mut Insert, l: &mut [f32], r: &mut [f32], on: bool| {
         let (lag, before) = lead(at, l, r);
@@ -132,7 +154,9 @@ fn run_group(pass: &Pass, rows: &Rows, head: &mut Insert, position: usize, group
         }
         before
     };
-    let mut chain = |band: &fx::Band, l: &mut [f32], r: &mut [f32]| run_band(rows, group.span(band), band.on, pass.d.clock.sample_rate, l, r, &mut play);
+    let id = head.row_id();
+    let mut part = |band: usize, spots: &Range<usize>, inside: bool, l: &mut [f32], r: &mut [f32]| band_leave(pass, leavers.as_deref_mut(), (id, band), (spots, inside), false, l, r);
+    let mut chain = |band: &fx::Band, l: &mut [f32], r: &mut [f32]| run_band(rows, group.span(band), band, pass.d.clock.sample_rate, l, r, &mut play, &mut part);
     apply(pass, head, position, l, r, stamped, lag, true, Some(&mut chain));
     for at in group.rows().filter(|at| ran & (1 << at) == 0) {
         rest(pass, rows, at, l.len());
@@ -311,6 +335,9 @@ fn leave(pass: &Pass, leavers: Option<&mut Leavers>, left: &mut usize, upto: usi
     };
     while let Some(leaver) = chain.get_mut(*left).and_then(Option::as_mut).filter(|leaver| leaver.before <= upto) {
         *left += 1;
+        if leaver.band.is_some() {
+            continue;
+        }
         let lag = leaver.lag;
         match &mut leaver.going {
             Going::Sound { core, swell } => {
@@ -401,7 +428,7 @@ fn leavers(leaving: &Mutex<Leavers>) -> Option<MutexGuard<'_, Leavers>> {
     grab(leaving).filter(|leavers| leavers.leaving())
 }
 
-fn twin_group(pass: &Pass, rows: &Rows, head: &mut Insert, group: &Group, l: &mut [f32], r: &mut [f32], lag: RowLag, mut plan: Option<&mut TrackPlan>) -> bool {
+fn twin_group(pass: &Pass, rows: &Rows, head: &mut Insert, group: &Group, l: &mut [f32], r: &mut [f32], lag: RowLag, mut plan: Option<&mut TrackPlan>, mut leavers: Option<&mut Leavers>) -> bool {
     let (mut whole, mut ran) = (true, 0u64);
     let mut play = |at: usize, insert: &mut Insert, l: &mut [f32], r: &mut [f32], on: bool| {
         let (lag, before) = match plan.as_deref_mut().and_then(|plan| plan.rows.get_mut(at)) {
@@ -415,7 +442,9 @@ fn twin_group(pass: &Pass, rows: &Rows, head: &mut Insert, group: &Group, l: &mu
         ran |= 1 << at;
         before
     };
-    let mut chain = |band: &fx::Band, l: &mut [f32], r: &mut [f32]| run_band(rows, group.span(band), band.on, pass.d.clock.sample_rate, l, r, &mut play);
+    let id = head.row_id();
+    let mut part = |band: usize, spots: &Range<usize>, inside: bool, l: &mut [f32], r: &mut [f32]| band_leave(pass, leavers.as_deref_mut(), (id, band), (spots, inside), true, l, r);
+    let mut chain = |band: &fx::Band, l: &mut [f32], r: &mut [f32]| run_band(rows, group.span(band), band, pass.d.clock.sample_rate, l, r, &mut play, &mut part);
     let routed = twin_apply(pass, head, l, r, lag, true, Some(&mut chain));
     for at in group.rows().filter(|at| ran & (1 << at) == 0) {
         if let Some(planned) = plan.as_deref_mut().and_then(|plan| plan.rows.get_mut(at)) {
@@ -446,7 +475,7 @@ pub(super) fn run_twin(rows: &Rows, leaving: &Mutex<Leavers>, pass: &Pass, l: &m
         }
         if let Some(group) = Group::of(insert, position) {
             next = group.end;
-            whole &= twin_group(pass, rows, insert, &group, l, r, lag, plan.as_deref_mut());
+            whole &= twin_group(pass, rows, insert, &group, l, r, lag, plan.as_deref_mut(), leavers.as_deref_mut());
             continue;
         }
         let fold = planned.and_then(|planned| planned.folds.iter_mut().find(|fold| fold.core == position));
@@ -514,7 +543,7 @@ pub(in crate::audio) fn run_rows(rows: &Rows, leaving: &Mutex<Leavers>, host: Ho
         };
         if let Some(group) = Group::of(insert, position) {
             next = group.end;
-            run_group(&pass, rows, insert, position, &group, l, r, false, lags[position], &mut |at, _, _| (lags[at], 0));
+            run_group(&pass, rows, insert, position, &group, l, r, false, lags[position], &mut |at, _, _| (lags[at], 0), leavers.as_deref_mut());
             continue;
         }
         apply(&pass, insert, position, l, r, false, lags[position], true, None);
@@ -562,7 +591,7 @@ pub(super) fn run_routed(rows: &Rows, leaving: &Mutex<Leavers>, pass: &Pass, l: 
                 }
                 None => (RowLag::default(), 0),
             };
-            let led = run_group(pass, rows, insert, position, &group, l, r, true, lag, &mut lead);
+            let led = run_group(pass, rows, insert, position, &group, l, r, true, lag, &mut lead, leavers.as_deref_mut());
             for at in group.rows().filter(|at| led & (1 << at) == 0) {
                 if let Some(planned) = plan.as_deref_mut().and_then(|plan| plan.rows.get_mut(at)) {
                     planned.before.rest();

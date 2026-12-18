@@ -566,6 +566,13 @@ impl Insert {
         }
     }
 
+    fn row_id(&self) -> RowId {
+        match self {
+            Insert::Effect { slot, .. } => slot.id,
+            _ => RowId::NONE,
+        }
+    }
+
     fn same_row(&self, other: &Insert) -> bool {
         match (self, other) {
             (Insert::Effect { slot: mine, .. }, Insert::Effect { slot: theirs, .. }) => self.same_kind(other) && !mine.id.is_none() && mine.id.same(theirs.id),
@@ -637,6 +644,51 @@ impl Insert {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct Banded {
+    pub(crate) head: RowId,
+    pub(crate) band: usize,
+}
+
+impl Banded {
+    pub(crate) fn is(self, head: RowId, band: usize) -> bool {
+        self.head.same(head) && self.band == band
+    }
+
+    fn matches(this: Option<Banded>, that: Option<Banded>) -> bool {
+        match (this, that) {
+            (Some(this), Some(that)) => this.is(that.head, that.band),
+            (None, None) => true,
+            _ => false,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Seat {
+    Rack,
+    Band(Banded),
+    Held,
+    Out,
+}
+
+impl Seat {
+    fn band(self) -> Option<Banded> {
+        match self {
+            Seat::Band(band) => Some(band),
+            Seat::Rack | Seat::Held | Seat::Out => None,
+        }
+    }
+
+    fn fades(self) -> bool {
+        matches!(self, Seat::Rack | Seat::Band(_))
+    }
+
+    fn out(self) -> bool {
+        matches!(self, Seat::Out)
+    }
+}
+
 pub(crate) enum Message {
     Insert { at: usize, rack: Vec<Insert>, strip: Strip },
     Remove { at: usize },
@@ -647,8 +699,10 @@ pub(crate) enum Message {
     Mend(Vec<(Host, usize, Insert)>),
     Sweep(Vec<(Host, usize, Insert)>),
     InsertRow { host: Host, index: usize, insert: Insert, joins: bool },
-    RemoveRow { host: Host, index: usize },
-    MoveRow { host: Host, from: usize, to: usize, insert: Option<Insert> },
+    RemoveRow { host: Host, index: usize, seat: Seat },
+    MoveRow { host: Host, from: usize, to: usize, insert: Option<Insert>, seat: Seat },
+    Dip { host: Host, id: RowId },
+    Turn { host: Host, index: usize, insert: Option<Insert>, seat: Seat },
     Vision { host: Host, index: usize, vision: Box<Vision>, twin: bool },
     Forget { host: Host, index: usize },
     Strip { track: usize, gain: f32, heard: bool, pours: bool, unmuted: bool, group: Option<usize> },
@@ -698,8 +752,8 @@ impl Message {
             Message::Mend(_) | Message::Sweep(_) | Message::RemoveRow { .. } | Message::Vision { .. } | Message::Preview(_) | Message::Rehearse(_) | Message::Song(_) | Message::Curves(..) | Message::ReturnCurves(_) => 1,
             Message::Row { .. } | Message::Forget { .. } | Message::Lfos(..) | Message::ReturnLfos(..) => 2,
             Message::RenewRow { .. } | Message::InsertRow { .. } | Message::Plays { .. } => 3,
-            Message::MoveRow { .. } => 4,
-            Message::Move { .. } | Message::Strip { .. } | Message::Sends { .. } | Message::Master { .. } | Message::Return { .. } | Message::SendSolo { .. } | Message::CoreSolo { .. } | Message::PreviewGain { .. } | Message::PreviewFrom { .. } | Message::NoteOn { .. } | Message::NoteOff { .. } | Message::Leaders { .. } | Message::Tempo { .. } | Message::Key { .. } | Message::Metronome { .. } | Message::Play { .. } | Message::Export { .. } | Message::Measure { .. } | Message::Place { .. } | Message::Stop | Message::Loop { .. } | Message::End { .. } | Message::Begin | Message::Split | Message::Commit => 0,
+            Message::MoveRow { .. } | Message::Turn { .. } => 4,
+            Message::Dip { .. } | Message::Move { .. } | Message::Strip { .. } | Message::Sends { .. } | Message::Master { .. } | Message::Return { .. } | Message::SendSolo { .. } | Message::CoreSolo { .. } | Message::PreviewGain { .. } | Message::PreviewFrom { .. } | Message::NoteOn { .. } | Message::NoteOff { .. } | Message::Leaders { .. } | Message::Tempo { .. } | Message::Key { .. } | Message::Metronome { .. } | Message::Play { .. } | Message::Export { .. } | Message::Measure { .. } | Message::Place { .. } | Message::Stop | Message::Loop { .. } | Message::End { .. } | Message::Begin | Message::Split | Message::Commit => 0,
         }
     }
 }

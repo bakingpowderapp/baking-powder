@@ -7,9 +7,11 @@ pub(super) fn slew_alpha(ms: f64, sample_rate: f64) -> Option<f64> {
 
 impl Core {
     pub(super) fn prepare(&mut self, n: usize) -> Block {
-        let motion = self.steer(n);
+        let landing = std::mem::take(&mut self.landed);
+        let gliding = self.heard && !landing;
+        let motion = self.steer(n, landing);
         let p = self.params;
-        self.ramps.aim(&p, self.heard);
+        self.ramps.aim(&p, gliding);
         let oscs = p.oscs();
         let shapes: [[Wave; WAVES]; OSCS] = std::array::from_fn(|k| oscs[k].shapes);
         let levels: [[f64; WAVES]; OSCS] = std::array::from_fn(|k| oscs[k].levels);
@@ -35,9 +37,9 @@ impl Core {
         }
         let hissing = noise.on || self.ramps.noise_fading();
         let noise_audible = hissing && (noise.level > 0.0 || self.noise_smooth.level > 1e-4 || p.motion.moves(Target::Noise) || motion.holds(Target::Noise));
-        self.drift_depth.follow(&p.analog, &self.tempo, self.sample_clock, self.heard);
+        self.drift_depth.follow(&p.analog, &self.tempo, self.sample_clock, gliding);
         let drift = DriftPlan::of(&p.analog, &self.drift_depth);
-        self.respread();
+        self.respread(gliding);
         self.retrace();
         let unison: [usize; OSCS] = std::array::from_fn(|k| self.ramps.copies(k));
         self.settle_mono();
@@ -54,8 +56,8 @@ impl Core {
         let source_audible = audible.contains(&true) || noise_audible;
         let filter_on = filter.on;
         let filter_fm_on = filter_on && (filter.fm != 0.0 || self.amounts.fm_sounding());
-        self.amounts.run(&filter, &modulation, filter_on, self.heard, n);
-        let cutoff_slew = self.amounts.slew.run(slew_alpha(filter.mod_slew_ms, self.sample_rate), filter_on, self.heard, n);
+        self.amounts.run(&filter, &modulation, filter_on, gliding, n);
+        let cutoff_slew = self.amounts.slew.run(slew_alpha(filter.mod_slew_ms, self.sample_rate), filter_on, gliding, n);
         let mo = if p.modulator == Modulator::Osc3 { 2 } else { 1 };
         let demand: [bool; OSCS] = std::array::from_fn(|k| k != mo && (fm_on[k] || oscs[k].sync));
         let modulator = (demand.contains(&true) || filter_fm_on).then_some(mo);
@@ -94,6 +96,14 @@ impl Core {
                 }
             }
             self.set_envelope_times(vi);
+            if landing {
+                let voice = &mut self.voices[vi];
+                voice.env.settle();
+                voice.filter_env.settle();
+                for env in &mut voice.motion.envs {
+                    env.settle();
+                }
+            }
             if hissing {
                 let nv = &mut self.voices[vi].noise.noise;
                 nv.set_sample_rate(sample_rate);
@@ -119,7 +129,7 @@ impl Core {
                 self.curves.resonance[i] = resonance;
                 self.curves.k[i] = fed_back.of(resonance, |resonance| filters::feedback(filter.mode, resonance));
                 self.curves.drive[i] = f64::from(self.drive.tick(filter.drive as f32));
-                self.amounts.shaping.follow(i, self.curves.drive[i], self.heard);
+                self.amounts.shaping.follow(i, self.curves.drive[i], gliding);
                 self.curves.back[i] = f64::from(self.back.tick(filter.feedback as f32));
             }
         }

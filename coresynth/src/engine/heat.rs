@@ -105,6 +105,15 @@ impl Knob {
         self.fade = if aim > 0.0 { 1.0 } else { 0.0 };
     }
 
+    fn land(&mut self, aim: f64) {
+        if aim <= 0.0 {
+            self.snap(0.0);
+        } else if self.fade >= 1.0 {
+            self.near.snap(aim);
+            self.far.snap(aim);
+        }
+    }
+
     fn awake(&self, aim: f64) -> bool {
         aim > 0.0 || self.fade > 0.0
     }
@@ -306,6 +315,14 @@ impl Dials {
             turn,
             frames: vec![Frame::default(); CAPACITY],
         }
+    }
+
+    pub(super) fn land(&mut self, analog: &Analog) {
+        let aim = Aims::of(analog);
+        self.pre.land(aim.pre);
+        self.post.land(aim.post);
+        self.cut.land(aim.cut);
+        self.live = false;
     }
 
     pub(super) fn plan(&mut self, analog: &Analog, sources: &Sources, n: usize) -> HeatPlan {

@@ -313,6 +313,11 @@ impl Ramps {
         self.color.share(i).map(|share| (self.color.from, share))
     }
 
+    pub(super) fn slot_heard(&self, osc: usize, slot: usize) -> bool {
+        let mix = &self.mixes[osc];
+        mix.to.levels[slot] > 0.0 || mix.moving() && mix.from.levels[slot] > 0.0
+    }
+
     pub(super) fn leaving(&self, osc: usize) -> bool {
         let mix = &self.mixes[osc];
         mix.moving() && mix.from.heard()

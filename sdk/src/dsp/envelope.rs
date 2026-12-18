@@ -231,6 +231,10 @@ impl Adsr {
         }
     }
 
+    pub fn settle(&mut self) {
+        self.sustain.snap();
+    }
+
     pub fn trigger(&mut self) {
         let delay = frames(self.times[DELAY], self.sample_rate);
         if delay > 0 {

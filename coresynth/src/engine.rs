@@ -11,6 +11,7 @@ use std::f64::consts::{PI, SQRT_2};
 
 mod amounts;
 mod block;
+mod dip;
 mod drift;
 mod filters;
 mod heat;
@@ -26,6 +27,7 @@ pub(crate) use motion::Ease;
 pub(crate) use scatter::Scatter;
 
 use amounts::Amounts;
+use dip::Dip;
 use drift::{Depth, DriftPlan};
 use filters::{Dial, feedback, filter_stereo, ring_out};
 use heat::HeatPlan;
@@ -296,6 +298,8 @@ pub struct Core {
     mix_r: Vec<f64>,
     tempo: Tempo,
     steered: Option<(MotionBlock, usize)>,
+    dip: Dip,
+    landed: bool,
 }
 
 fn midi_to_hz(midi: f64) -> f64 {
@@ -468,14 +472,11 @@ impl Core {
             mix_r: vec![0.0; CAPACITY],
             tempo: Tempo::new(sample_rate),
             steered: None,
+            dip: Dip::new(sample_rate),
+            landed: false,
         };
-        core.respread();
+        core.respread(false);
         core
-    }
-
-    pub fn set_params(&mut self, params: Params) {
-        self.params = params;
-        self.respread();
     }
 
     pub fn clock(&mut self, frames_per_beat: f64, song: Option<(f64, i64)>) {
@@ -496,9 +497,9 @@ impl Core {
         }
     }
 
-    fn respread(&mut self) {
-        let Core { params, spread, spread_for, ramps, heard, .. } = self;
-        ramps.recount(params, *heard);
+    fn respread(&mut self, glide: bool) {
+        let Core { params, spread, spread_for, ramps, .. } = self;
+        ramps.recount(params, glide);
         for (k, ((spread, built), osc)) in spread.iter_mut().zip(spread_for.iter_mut()).zip(params.oscs()).enumerate() {
             let count = ramps.count(k);
             let unison = Some(Unison { count, detune: osc.detune, width: osc.width, alternate: osc.alternate, blend: osc.blend });
@@ -514,7 +515,7 @@ impl Core {
             spread.gain_l[count..].fill(0.0);
             spread.gain_r[count..].fill(0.0);
         }
-        ramps.spread(spread, *heard);
+        ramps.spread(spread, glide);
     }
 
     pub fn bend(&mut self, osc: usize, semitones: &[f64]) {
@@ -536,7 +537,8 @@ impl Core {
 
     pub fn render(&mut self, out_l: &mut [f32], out_r: &mut [f32]) {
         let n = out_l.len().min(out_r.len());
-        let whole = self.frames_to_wander().min(CAPACITY);
+        self.ready();
+        let whole = self.frames_to_wander().min(CAPACITY).min(self.dip.ahead());
         if n > whole {
             let (l_a, l_b) = out_l.split_at_mut(whole);
             let (r_a, r_b) = out_r.split_at_mut(whole);
@@ -554,9 +556,17 @@ impl Core {
         }
         self.heard = self.voices.iter().any(|voice| voice.active);
         self.ramps.pass(n);
-        for i in 0..n {
-            out_l[i] = finite((self.mix_l[i] * VOICE_TRIM) as f32);
-            out_r[i] = finite((self.mix_r[i] * VOICE_TRIM) as f32);
+        if self.dip.still() {
+            for i in 0..n {
+                out_l[i] = finite((self.mix_l[i] * VOICE_TRIM) as f32);
+                out_r[i] = finite((self.mix_r[i] * VOICE_TRIM) as f32);
+            }
+        } else {
+            for i in 0..n {
+                let gain = VOICE_TRIM * self.dip.tick();
+                out_l[i] = finite((self.mix_l[i] * gain) as f32);
+                out_r[i] = finite((self.mix_r[i] * gain) as f32);
+            }
         }
         self.sample_clock += n as i64;
     }

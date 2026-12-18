@@ -124,6 +124,11 @@ impl Ease {
         self.left = span;
     }
 
+    fn end(&mut self) {
+        self.lift = Sums::default();
+        self.left = 0;
+    }
+
     fn apply(&mut self, sums: &mut Sums, span: usize) {
         if self.left == 0 {
             return;
@@ -428,7 +433,7 @@ impl MotionBlock {
 }
 
 impl Core {
-    pub(super) fn steer(&mut self, n: usize) -> MotionBlock {
+    pub(super) fn steer(&mut self, n: usize, landing: bool) -> MotionBlock {
         let mut motion = MotionBlock::of(&self.params.motion, self.sample_clock, self.tempo, self.sample_rate);
         if let Some((was, frames)) = self.steered {
             motion.follow(&was, frames);
@@ -439,6 +444,11 @@ impl Core {
                     let after = motion.glance(voice, 0);
                     voice.motion.ease.add(&before.apart(&after), motion.span);
                 }
+            }
+        }
+        if landing {
+            for voice in self.voices.iter_mut().filter(|voice| voice.active) {
+                voice.motion.ease.end();
             }
         }
         motion.gather(&self.voices);

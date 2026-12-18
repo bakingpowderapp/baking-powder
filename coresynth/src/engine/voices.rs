@@ -75,6 +75,7 @@ impl Core {
             voice.flush_non_finite();
         }
         self.heard = false;
+        self.calm();
         self.mono.clear();
         self.held.clear();
         self.last_midi = None;

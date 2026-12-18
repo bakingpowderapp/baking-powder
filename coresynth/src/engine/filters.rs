@@ -1,9 +1,9 @@
 use super::*;
 use crate::params::{CombRead, Slope};
 use crate::voice::{Filters, Path};
-use sdk::dsp::Halfband;
 use sdk::dsp::ladder::{Ladder, Taps, ladder_feedback};
-use sdk::dsp::svf::{Tap, svf_damping};
+use sdk::dsp::svf::{Svf, Tap, svf_damping};
+use sdk::dsp::{Halfband, OnePoleHp};
 use std::f64::consts::{PI, SQRT_2};
 
 const SVF18_CUTOFF_COMP: f64 = 1.357;
@@ -74,13 +74,66 @@ fn loop_peak(tap: Tap, slope: Slope, driven: bool, drive: f64, corner: [f64; 3],
     if driven { (1.0 + DRIVE_GAIN * drive) * filter } else { filter }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub(super) struct Law {
     pub mode: FilterMode,
     pub slope: Slope,
     pub shape: FilterShape,
     pub comb_read: CombRead,
     pub over: usize,
+}
+
+impl Law {
+    pub(super) fn heard(filter: &Filter) -> Option<Law> {
+        let law = Law { mode: filter.mode, slope: filter.slope, shape: filter.shape, comb_read: CombRead::Linear, over: filter.oversample };
+        let band = filter.shape == FilterShape::BandPass;
+        filter.on.then_some(match filter.mode {
+            FilterMode::Svf if band => Law { slope: Slope::Db12, ..law },
+            FilterMode::Svf => law,
+            FilterMode::Ladder if band => Law { slope: if filter.slope == Slope::Db12 { Slope::Db12 } else { Slope::Db24 }, ..law },
+            FilterMode::Ladder => Law { shape: FilterShape::LowPass, ..law },
+            FilterMode::Comb | FilterMode::CombNotch => Law { slope: Slope::Db24, shape: FilterShape::LowPass, comb_read: filter.comb_read, over: 1, ..law },
+        })
+    }
+}
+
+pub(super) fn land(f: &mut Filters, from: Option<Law>, to: Option<Law>, shaped: bool) {
+    let Some(to) = to else {
+        return;
+    };
+    match from {
+        Some(from) if from.mode == to.mode => {
+            if from.over != to.over {
+                f.over_up = [[Halfband::default(); 2]; 2];
+                f.over_down = [[Halfband::default(); 2]; 2];
+            }
+            if (from.shape, from.slope) != (to.shape, to.slope) {
+                f.svf2 = [Svf::default(); 2];
+                f.pole = [0.0; 2];
+                f.pole_hp = [OnePoleHp::default(); 2];
+            }
+            if from.comb_read != to.comb_read {
+                f.comb_ap = [0.0; 2];
+            }
+        }
+        _ => f.reset(),
+    }
+    if to.mode != FilterMode::Svf {
+        return;
+    }
+    for ((path, plain), driven) in f.paths.iter_mut().zip(&mut f.plain).zip(&mut f.svf1) {
+        match (*path, shaped) {
+            (Path::Plain, true) => {
+                driven.warm(*plain, 0.0, 0.0);
+                *path = Path::Shaped;
+            }
+            (Path::Shaped, false) => {
+                *plain = driven.svf;
+                *path = Path::Plain;
+            }
+            _ => {}
+        }
+    }
 }
 
 fn stereo<const N: usize>(out: [f64; N]) -> (f64, f64) {

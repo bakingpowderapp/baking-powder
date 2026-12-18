@@ -133,7 +133,7 @@ macro_rules! squeeze_view {
             desc(inert(unless(value(Rise, 0, 3, "Hold", $params.hold, MillisWhole), beyond::<$n>), not_peak::<$n>), "Peak hold window"),
             desc(inert(unless(value(Rise, 0, 4, "Decay", $params.detect_release, MillisWhole), beyond::<$n>), not_peak::<$n>), "Peak detector release"),
             desc(inert(unless(switch(0, 5, DetectStereo::LABELS, $band, "STEREO", choose!(DetectStereo::ALL, bands[$n].squeeze.detect_stereo)), beyond::<$n>), unsqueezed::<$n>), "MAX the louder channel, MEAN the average channel power"),
-            desc(inert(unless(switch(0, 6, DetectSlope::LABELS, $band, "DETECT SLOPE", choose!(DetectSlope::ALL, bands[$n].squeeze.detect_slope)), beyond::<$n>), unsqueezed::<$n>), "Detector slope; 12 includes neighbours"),
+            desc(inert(unless(switch(0, 6, DetectSlope::LABELS, $band, "DETECT SLOPE", choose!(DetectSlope::ALL, bands[$n].squeeze.detect_slope)), beyond::<$n>), unsqueezed::<$n>), "Detector slope; 12 DB includes neighbours"),
             desc(inert(unless(value(Rise, 1, 0, "Thresh", $params.threshold, Decibels), beyond::<$n>), unsqueezed::<$n>), "Compression threshold"),
             desc(inert(unless(value(Rise, 1, 1, "Ratio", $params.ratio, Ratio), beyond::<$n>), unsqueezed::<$n>), "Compression ratio"),
             desc(inert(unless(value(Rise, 1, 2, "Attack", $params.attack, Millis), beyond::<$n>), unsqueezed::<$n>), "How fast the gain falls"),

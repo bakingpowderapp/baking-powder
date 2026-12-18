@@ -1,15 +1,18 @@
 use super::split::{Split, Voicing};
 use crate::bound::Guard;
 use sdk::dsp::crossover;
-use sdk::dsp::{Ring, WIDTH_UNITY_EPS, db_to_gain, sanitize, settle, smoothing, widen};
+use sdk::dsp::{Fade, Ring, WIDTH_UNITY_EPS, blend, db_to_gain, sanitize, settle, smoothing, widen};
 use crate::params::bands::{Band, Bands, Stage};
-use crate::params::{self, SPLIT_BANDS};
+use crate::params::{self, FreakSlope, SPLIT_BANDS};
 use crate::silence::Silence;
 use crate::{Beat, Clock, Unit};
 
 const BANDS: usize = SPLIT_BANDS;
 pub(crate) const GLIDE_SECONDS: f64 = 0.030;
 const PLAIN_FADE_SECONDS: f64 = 0.010;
+const SWITCH_SECONDS: f64 = 0.020;
+const DIP_SECONDS: f64 = 0.010;
+const LATE_SECONDS: f64 = 0.005;
 const LEVEL_FLOOR_DB: f32 = -96.0;
 
 pub trait Engine {
@@ -107,18 +110,46 @@ pub struct Multiband<E> {
     guard: Guard,
     strips: [[f32; 2]; BANDS],
     silence: Silence,
+    switches: Option<[Fade; BANDS]>,
+    raw: [Vec<f32>; 2],
+    count: Option<usize>,
+    dip: Fade,
+    open: Fade,
+    late: Option<Fade>,
+    half: usize,
 }
 
-fn voicing<S: Stage>(params: &Bands<S>) -> Voicing {
-    Voicing::new(params.crossovers_hz, params.slope, params.count(), Bands::<S>::CROSSOVER_RATIO)
+fn voicing<S: Stage>(params: &Bands<S>, count: usize) -> Voicing {
+    Voicing::new(params.crossovers_hz, params.slope, count, Bands::<S>::CROSSOVER_RATIO)
+}
+
+fn settled(seconds: f64, sample_rate: f64, on: bool) -> Fade {
+    let mut fade = Fade::new(seconds, sample_rate);
+    fade.settle(on);
+    fade
 }
 
 impl<E: Engine> Multiband<E> {
+    fn heard_count(&mut self, wanted: usize) -> usize {
+        let count = match self.count {
+            Some(count) if count != wanted && self.dip.sounding() => count,
+            _ => wanted,
+        };
+        self.count = Some(count);
+        count
+    }
+
+    fn until_bottom(&self, params: &Bands<E::Stage>) -> usize {
+        if self.count.is_some_and(|count| count != params.count()) { self.dip.left(false) } else { 0 }
+    }
+
     fn block(&mut self, l: &mut [f32], r: &mut [f32], params: &Bands<E::Stage>, wet: f32, clock: &Clock) {
         let n = l.len();
         let sr = self.sample_rate;
-        let count = params.count();
-        let delay = params.latency(sr) + 1;
+        let wanted = params.count();
+        let count = self.heard_count(wanted);
+        let dipping = count != wanted;
+        let late = params.slope == FreakSlope::Linear && count > 1;
         let engaged = params.engaged();
         let smooth = self.smooth;
         let target = Levels::target(params);
@@ -126,7 +157,8 @@ impl<E: Engine> Multiband<E> {
         level.bands[count..].copy_from_slice(&target.bands[count..]);
         let level_moves = !self.level_settled_for.is_some_and(|settled| settled.bits().eq(target.bits())) && !level.still(&target, smooth);
         let start = level;
-        self.split.run(l, r, voicing(params));
+        self.split.run_toward(l, r, voicing(params, count), wanted);
+        let mut switches = *self.switches.get_or_insert_with(|| params.bands.each_ref().map(|band| settled(SWITCH_SECONDS, sr, band.on)));
         let mut peaks = [0.0f32; BANDS];
         for (b, peak) in peaks.iter_mut().enumerate().take(count) {
             let band = &params.bands[b];
@@ -141,13 +173,27 @@ impl<E: Engine> Multiband<E> {
                 *xl *= input;
                 *xr *= input;
             }
-            if band.on {
+            let switch = &mut switches[b];
+            if band.on || switch.sounding() {
                 if !self.running[b] {
                     self.stages[b].clear();
                 }
-                self.stages[b].process(bl, br, &band.stage, wet * band.wet as f32, clock);
+                if switch.done(band.on) {
+                    self.stages[b].process(bl, br, &band.stage, wet * band.wet as f32, clock);
+                } else {
+                    let [raw_l, raw_r] = &mut self.raw;
+                    let (raw_l, raw_r) = (&mut raw_l[..n], &mut raw_r[..n]);
+                    raw_l.copy_from_slice(bl);
+                    raw_r.copy_from_slice(br);
+                    self.stages[b].process(bl, br, &band.stage, wet * band.wet as f32, clock);
+                    for ((xl, xr), (dl, dr)) in bl.iter_mut().zip(br.iter_mut()).zip(raw_l.iter().zip(raw_r.iter())) {
+                        let share = switch.tick(band.on) as f32;
+                        *xl = blend(*dl, *xl, share);
+                        *xr = blend(*dr, *xr, share);
+                    }
+                }
             }
-            self.running[b] = band.on;
+            self.running[b] = switch.sounding();
             let (mut output, mut heard) = (from.output, from.heard);
             for (xl, xr) in bl.iter_mut().zip(br.iter_mut()) {
                 if level_moves {
@@ -161,17 +207,29 @@ impl<E: Engine> Multiband<E> {
             }
             level.bands[b] = BandLevels { input, output, heard };
         }
-        for running in &mut self.running[count..] {
+        for ((running, switch), band) in self.running[count..].iter_mut().zip(&mut switches[count..]).zip(&params.bands[count..]) {
             *running = false;
+            switch.settle(band.on);
         }
+        self.switches = Some(switches);
         let plain_len = ((PLAIN_FADE_SECONDS * sr) as usize).max(1);
         let mut plain_fade = *self.plain_fade.get_or_insert(if engaged { plain_len } else { 0 });
+        let half = self.half;
+        let mut lateness = *self.late.get_or_insert_with(|| settled(LATE_SECONDS, sr, late));
+        let late_still = lateness.done(late);
+        let delay = if late { half } else { 0 } + 1;
+        let opened = target.bands[..count.max(wanted)].iter().all(|band| band.heard == 1.0);
+        if dipping && self.dip.done(true) {
+            self.open.settle(opened);
+        }
+        let dip_still = self.dip.done(!dipping);
         for i in 0..n {
             let x = [l[i], r[i]];
             let mut plain = [0.0f32; 2];
+            let share = if late_still { 0.0 } else { lateness.tick(late) as f32 };
             for (line, (slot, x)) in self.line.iter_mut().zip(plain.iter_mut().zip(x)) {
                 line.push(x);
-                *slot = line.tap(delay);
+                *slot = if late_still { line.tap(delay) } else { blend(line.tap(1), line.tap(half + 1), share) };
             }
             let bands = self.split.bands();
             let mut sum = [bands[0][0][i], bands[0][1][i]];
@@ -180,7 +238,7 @@ impl<E: Engine> Multiband<E> {
                 sum[1] += signal[1][i];
             }
             plain_fade = if engaged { (plain_fade + 1).min(plain_len) } else { plain_fade.saturating_sub(1) };
-            let mixed = if plain_fade >= plain_len {
+            let mut mixed = if plain_fade >= plain_len {
                 sum
             } else if plain_fade == 0 {
                 plain
@@ -188,6 +246,11 @@ impl<E: Engine> Multiband<E> {
                 let m = plain_fade as f32 / plain_len as f32;
                 [plain[0] + m * (sum[0] - plain[0]), plain[1] + m * (sum[1] - plain[1])]
             };
+            if !dip_still {
+                let shown = self.dip.tick(!dipping) as f32;
+                let open = self.open.tick(opened) as f32;
+                mixed = [blend(open * plain[0], mixed[0], shown), blend(open * plain[1], mixed[1], shown)];
+            }
             let out = E::bounded(mixed, plain, &mut self.guard);
             l[i] = out[0];
             r[i] = out[1];
@@ -195,6 +258,7 @@ impl<E: Engine> Multiband<E> {
         self.level = Some(level);
         self.level_settled_for = (!level_moves).then_some(target);
         self.plain_fade = Some(plain_fade);
+        self.late = Some(lateness);
         self.strips = peaks.map(|peak| [0.0, level_of(peak)]);
     }
 }
@@ -204,6 +268,7 @@ impl<E: Engine> Unit for Multiband<E> {
 
     fn new(sample_rate: f64, max_frames: usize) -> Multiband<E> {
         let room = max_frames.max(1);
+        let half = crossover::half(sample_rate);
         Multiband {
             sample_rate,
             room,
@@ -214,10 +279,17 @@ impl<E: Engine> Unit for Multiband<E> {
             stages: std::array::from_fn(|_| E::new(sample_rate, max_frames)),
             running: [false; BANDS],
             plain_fade: None,
-            line: std::array::from_fn(|_| Ring::new(crossover::half(sample_rate) + 1)),
+            line: std::array::from_fn(|_| Ring::new(half + 1)),
             guard: Guard::new(sample_rate),
             strips: [[0.0; 2]; BANDS],
             silence: Silence::default(),
+            switches: None,
+            raw: std::array::from_fn(|_| vec![0.0; room]),
+            count: None,
+            dip: settled(DIP_SECONDS, sample_rate, true),
+            open: Fade::new(DIP_SECONDS, sample_rate),
+            late: None,
+            half,
         }
     }
 
@@ -233,6 +305,8 @@ impl<E: Engine> Unit for Multiband<E> {
             self.guard.clear();
             (self.level, self.level_settled_for, self.plain_fade) = (None, None, None);
             self.running = [false; BANDS];
+            (self.switches, self.count, self.late) = (None, None, None);
+            self.dip.settle(true);
         }
     }
 
@@ -244,10 +318,19 @@ impl<E: Engine> Unit for Multiband<E> {
         sanitize(l, r);
         let quiet = Silence::trailing(l, r);
         let n = l.len().min(r.len());
-        for start in (0..n.max(1)).step_by(self.room) {
-            let end = (start + self.room).min(n);
+        let mut start = 0;
+        loop {
+            let reach = match self.until_bottom(params) {
+                0 => self.room,
+                left => left.min(self.room),
+            };
+            let end = (start + reach).min(n);
             let clock = Clock { beat: clock.beat.map(|beat| Beat { since: beat.since + start as i64, ..beat }), ..*clock };
             self.block(&mut l[start..end], &mut r[start..end], params, wet, &clock);
+            start = end;
+            if start >= n {
+                break;
+            }
         }
         self.silence.passed(quiet.min(Silence::trailing(l, r)), n);
     }

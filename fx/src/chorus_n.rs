@@ -1,5 +1,6 @@
 use crate::lfo_shape::{Join, turns};
 use crate::params::{self, ChorusNShape, Slope};
+use crate::silence::Silence;
 use crate::{Clock, Unit};
 use sdk::dsp::svf::{Svf, Tap};
 use sdk::dsp::{Mix, Ring, finite, sanitize, smoothing, triangle};
@@ -172,6 +173,12 @@ impl Channel {
         Channel { ring: Ring::new(samples), low_cut: Cut::default(), high_cut: Cut::default() }
     }
 
+    fn flush(&mut self) {
+        self.ring.clear();
+        self.low_cut = Cut::default();
+        self.high_cut = Cut::default();
+    }
+
     fn cut(&mut self, x: f32, knobs: &Knobs, low: f64, high: f64, butterworth: [f64; 2]) -> f32 {
         let lifted = self.low_cut.tick(f64::from(x), low, knobs.low_slope, Tap::High, butterworth);
         let y = self.high_cut.tick(lifted, high, knobs.high_slope, Tap::Low, butterworth);
@@ -203,6 +210,7 @@ pub struct ChorusN {
     join: Join,
     joining: bool,
     mix: Mix,
+    silence: Silence,
     tickle: f32,
 }
 
@@ -226,17 +234,26 @@ impl Unit for ChorusN {
             join: Join::default(),
             joining: false,
             mix: Mix::new(sample_rate),
+            silence: Silence::default(),
             tickle: DENORMAL_TICKLE,
         }
     }
 
     fn restart(&mut self) {
         self.joining = true;
+        if self.silence.lasting(self.sample_rate) {
+            self.l.flush();
+            self.r.flush();
+            (self.fade, self.knobs, self.phase, self.join, self.joining) = (None, None, None, Join::default(), false);
+            self.mix = Mix::new(self.sample_rate);
+            self.tickle = DENORMAL_TICKLE;
+        }
     }
 
     fn process(&mut self, l: &mut [f32], r: &mut [f32], p: &params::ChorusN, wet: f32, clock: &Clock) {
         let n = l.len().min(r.len());
         sanitize(l, r);
+        let quiet = Silence::trailing(&l[..n], &r[..n]);
         let sr = self.sample_rate;
         let target = Knobs::of(p, clock, sr);
         let voices = p.voices.clamp(1, MOST_VOICES);
@@ -298,5 +315,6 @@ impl Unit for ChorusN {
         self.knobs = Some(knobs);
         self.phase = Some(phase);
         self.tickle = tickle;
+        self.silence.passed(quiet.min(Silence::trailing(&l[..n], &r[..n])), n);
     }
 }

@@ -38,6 +38,10 @@ impl Ring {
         self.buf.fill(0.0);
     }
 
+    pub fn fill(&mut self, x: f32) {
+        self.buf.fill(x);
+    }
+
     pub fn push(&mut self, x: f32) {
         self.buf[self.w] = x;
         self.w = (self.w + 1) & self.mask;
@@ -271,6 +275,16 @@ impl Slide {
             self.run = if self.left == 0 { self.target } else { self.run + self.step };
         }
         self.run
+    }
+}
+
+pub fn blend(from: f32, to: f32, weight: f32) -> f32 {
+    if weight <= 0.0 {
+        from
+    } else if weight >= 1.0 {
+        to
+    } else {
+        from + weight * (to - from)
     }
 }
 

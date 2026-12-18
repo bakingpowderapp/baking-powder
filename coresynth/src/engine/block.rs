@@ -38,9 +38,6 @@ impl Core {
         self.retrace();
         let unison: [usize; OSCS] = std::array::from_fn(|k| oscs[k].unison.clamp(1, MAX_UNISON));
         self.settle_mono();
-        if p.voices != 1 && (self.mono.gated || self.mono.has_reference || !self.mono.stack.is_empty()) {
-            self.mono.clear();
-        }
         let glide = Glide::of(&p.mono, self.sample_rate);
         let filter = p.filter;
         if filter.on && (!self.last_filter_on || filter.mode != self.last_filter_mode) {

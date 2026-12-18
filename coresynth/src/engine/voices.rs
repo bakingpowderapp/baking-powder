@@ -54,8 +54,9 @@ impl Core {
         if self.params.voices == 1 {
             self.mono_note_off(midi);
         } else {
-            self.end_voices(midi);
+            self.settle_mono();
         }
+        self.end_voices(midi);
     }
 
     pub fn release_all(&mut self) {
@@ -85,7 +86,7 @@ impl Core {
     fn end_voices(&mut self, midi: u8) {
         let fresh = self.params.fresh;
         for voice in &mut self.voices {
-            if voice.sounding() && voice.midi == midi && !(fresh && voice.env.phase == Phase::Release) {
+            if voice.sounding() && !voice.mono && voice.midi == midi && !(fresh && voice.env.phase == Phase::Release) {
                 let_go(voice);
             }
         }
@@ -236,6 +237,7 @@ impl Core {
                 voice.filter_env.rescale(restruck(sensed, voice.vel_target, vel_norm));
             }
             voice.active = true;
+            voice.mono = false;
             voice.midi = midi;
             voice.glide_from = glide.map_or(f64::from(midi), |(from, _)| f64::from(from));
             voice.glide_midi = voice.glide_from;
@@ -287,6 +289,8 @@ impl Core {
     }
 
     fn mono_note_on(&mut self, midi: u8, velocity: u8, struck: Option<Articulation>) {
+        self.end_voices(midi);
+        self.clear_mono_slot();
         let was_gated = self.mono.gated;
         let (cents, modulation, transpose) = self.latched(struck);
         self.mono.stack.retain(|held| held.midi != midi);
@@ -303,6 +307,15 @@ impl Core {
         self.aim_mono(winner.midi, do_glide);
         self.fire_mono_voice(winner, do_retrigger);
         self.mono.has_reference = true;
+    }
+
+    fn clear_mono_slot(&mut self) {
+        if !self.voices[0].active || self.voices[0].mono {
+            return;
+        }
+        if let Some(free) = self.voices[1..].iter().position(|voice| !voice.active) {
+            self.voices.swap(0, free + 1);
+        }
     }
 
     fn aim_mono(&mut self, midi: u8, glide: bool) {
@@ -418,14 +431,23 @@ impl Core {
     }
 
     pub(super) fn settle_mono(&mut self) {
-        if !self.mono.stale {
-            return;
+        if self.mono.stale {
+            self.mono.stale = false;
+            self.follow_mono_stack();
         }
-        self.mono.stale = false;
+        if self.params.voices != 1 && (self.mono.gated || self.mono.has_reference || !self.mono.stack.is_empty()) {
+            for voice in &mut self.voices {
+                voice.mono = false;
+            }
+            self.mono.clear();
+        }
+    }
+
+    fn follow_mono_stack(&mut self) {
         if self.mono.stack.is_empty() {
             self.mono.gated = false;
             for voice in &mut self.voices {
-                if voice.sounding() {
+                if voice.mono && voice.sounding() {
                     let_go(voice);
                 }
             }
@@ -470,6 +492,7 @@ impl Core {
                 voice.filter_env.rescale(restruck(sensed, voice.vel_target, vel_norm));
             }
             voice.active = true;
+            voice.mono = true;
             voice.midi = midi;
             voice.stack_at = 0;
             voice.stack_of = 1;

@@ -204,6 +204,7 @@ pub struct Voice {
     pub stack_cents: f64,
     pub stack_pan: f64,
     pub motion: Moving,
+    pub mono: bool,
 }
 
 impl Voice {
@@ -244,6 +245,7 @@ impl Voice {
             stack_cents: 0.0,
             stack_pan: 0.0,
             motion: Moving::default(),
+            mono: false,
         };
         let seed = index as u32 + 1;
         voice.noise.noise.seed(seed.wrapping_mul(0x9E37_79B1) | 1, seed.wrapping_mul(0x85EB_CA77) | 1);

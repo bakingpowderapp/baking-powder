@@ -1,10 +1,10 @@
 use bp::app::Dropped;
 use bp::browser::{self, Ghost, Kind};
-use bp::draw::{Lens, Theme};
+use bp::draw::{Lens, Miniature, Theme};
 use crate::files::{keep_access, open};
 use crate::objc::{Bool, NO, NSRect, NSSize, Sel, YES, alloc, class, id, msg, nil, nsstring};
 use crate::panels::string_of;
-use crate::{CGContextRef, VIEW, lens, location, paint, settle, units_at, with_app};
+use crate::{CGContextRef, VIEW, lens, location, settle, show, units_at, with_app};
 use std::cell::Cell;
 use std::ffi::CString;
 use std::path::Path;
@@ -60,9 +60,7 @@ fn ghost_image(ghost: &Ghost, theme: Theme, lens: Lens) -> id {
     let _: () = msg!(image, c"lockFocusFlipped:", YES);
     let graphics: id = msg!(class(c"NSGraphicsContext"), c"currentContext");
     let context: CGContextRef = msg!(graphics, c"CGContext");
-    for fill in &ghost.fills {
-        paint(context, fill, theme, lens);
-    }
+    show(context, Miniature::default().frame(&ghost.fills, theme, lens, ghost.w, ghost.h), theme, lens);
     let _: () = msg!(image, c"unlockFocus");
     let image: id = msg!(image, c"autorelease");
     image

@@ -1,5 +1,9 @@
 use crate::font;
 
+mod miniature;
+
+pub use miniature::{Frame, Miniature, Picture};
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Rect {
     pub x: i32,
@@ -96,6 +100,10 @@ impl Lens {
 
     pub fn units(self, points: f64) -> f64 {
         points * PERCENT as f64 / f64::from(self.percent)
+    }
+
+    pub fn unit_under_pixel(self) -> bool {
+        i64::from(self.percent) * i64::from(self.pixels) < PERCENT
     }
 }
 

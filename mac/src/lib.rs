@@ -6,7 +6,7 @@ mod panels;
 
 use bp::app::{App, Event, Request};
 use bp::keyboard::Key;
-use bp::draw::{Fill, Lens, Theme};
+use bp::draw::{Fill, Frame, Lens, Miniature, Picture, Theme};
 use objc::{Bool, NO, NSPoint, NSRect, Sel, YES, alloc, class, id, msg, nil, nsstring, sel, subclass};
 use std::cell::{Cell, RefCell};
 use std::ffi::{CString, c_void};
@@ -15,15 +15,38 @@ use files::{Told, default_path, finish_writes, hold_folders, keep_access, list, 
 use panels::{ask_later, export_panel, folder_panel, panel, save_file, string_of};
 
 pub(crate) type CGContextRef = *mut c_void;
+type CGColorSpaceRef = *mut c_void;
+type CGDataProviderRef = *mut c_void;
+type CGImageRef = *mut c_void;
+type ReleaseData = extern "C" fn(*mut c_void, *const c_void, usize);
 
 #[link(name = "CoreGraphics", kind = "framework")]
 unsafe extern "C" {
     fn CGContextSetRGBFillColor(context: CGContextRef, red: f64, green: f64, blue: f64, alpha: f64);
     fn CGContextFillRect(context: CGContextRef, rect: NSRect);
+    fn CGContextSaveGState(context: CGContextRef);
+    fn CGContextRestoreGState(context: CGContextRef);
+    fn CGContextTranslateCTM(context: CGContextRef, x: f64, y: f64);
+    fn CGContextScaleCTM(context: CGContextRef, x: f64, y: f64);
+    fn CGContextSetInterpolationQuality(context: CGContextRef, quality: i32);
+    fn CGContextDrawImage(context: CGContextRef, rect: NSRect, image: CGImageRef);
+    fn CGColorSpaceCreateDeviceRGB() -> CGColorSpaceRef;
+    fn CGColorSpaceRelease(space: CGColorSpaceRef);
+    fn CGDataProviderCreateWithData(info: *mut c_void, data: *const c_void, size: usize, release: Option<ReleaseData>) -> CGDataProviderRef;
+    fn CGDataProviderRelease(provider: CGDataProviderRef);
+    fn CGImageCreate(width: usize, height: usize, bits_per_component: usize, bits_per_pixel: usize, bytes_per_row: usize, space: CGColorSpaceRef, bitmap_info: u32, provider: CGDataProviderRef, decode: *const f64, should_interpolate: bool, intent: i32) -> CGImageRef;
+    fn CGImageRelease(image: CGImageRef);
 }
+
+const INTERPOLATION_NONE: i32 = 1;
+const ALPHA_NONE_SKIP_FIRST: u32 = 6;
+const BYTE_ORDER_32_LITTLE: u32 = 2 << 12;
+const RENDERING_INTENT_DEFAULT: i32 = 0;
+const BITS_PER_CHANNEL: usize = 8;
 
 thread_local! {
     static APP: RefCell<App> = RefCell::new(App::new());
+    static MINIATURE: RefCell<Miniature> = RefCell::new(Miniature::default());
     static OUTPUT: RefCell<Option<audio::Output>> = const { RefCell::new(None) };
     pub(crate) static VIEW: Cell<id> = const { Cell::new(nil) };
     static MODIFIERS: Cell<u64> = const { Cell::new(0) };
@@ -158,13 +181,49 @@ pub(crate) fn lens(view: id) -> Lens {
     with_app(|app| app.lens(bounds.width as i32, bounds.height as i32, pixels as i32))
 }
 
-pub(crate) fn paint(context: CGContextRef, fill: &Fill, theme: Theme, lens: Lens) {
+fn paint(context: CGContextRef, fill: &Fill, theme: Theme, lens: Lens) {
     let [red, green, blue, alpha] = theme.rgba(*fill);
     let [x, y, width, height] = lens.bounds(*fill);
     let rect = NSRect { x, y, width, height };
     unsafe {
         CGContextSetRGBFillColor(context, red, green, blue, alpha);
         CGContextFillRect(context, rect);
+    }
+}
+
+fn paint_picture(context: CGContextRef, picture: &Picture, lens: Lens) {
+    if picture.pixels.is_empty() {
+        return;
+    }
+    let pixels = f64::from(lens.pixels);
+    let (width, height) = (picture.width as f64 / pixels, picture.height as f64 / pixels);
+    let row = picture.width * size_of::<u32>();
+    unsafe {
+        let space = CGColorSpaceCreateDeviceRGB();
+        let provider = CGDataProviderCreateWithData(std::ptr::null_mut(), picture.pixels.as_ptr().cast(), size_of_val(picture.pixels), None);
+        let image = CGImageCreate(picture.width, picture.height, BITS_PER_CHANNEL, u32::BITS as usize, row, space, ALPHA_NONE_SKIP_FIRST | BYTE_ORDER_32_LITTLE, provider, std::ptr::null(), false, RENDERING_INTENT_DEFAULT);
+        if !image.is_null() {
+            CGContextSaveGState(context);
+            CGContextTranslateCTM(context, 0.0, height);
+            CGContextScaleCTM(context, 1.0, -1.0);
+            CGContextSetInterpolationQuality(context, INTERPOLATION_NONE);
+            CGContextDrawImage(context, NSRect { x: 0.0, y: 0.0, width, height }, image);
+            CGContextRestoreGState(context);
+        }
+        CGImageRelease(image);
+        CGDataProviderRelease(provider);
+        CGColorSpaceRelease(space);
+    }
+}
+
+pub(crate) fn show(context: CGContextRef, frame: Frame, theme: Theme, lens: Lens) {
+    match frame {
+        Frame::Fills(fills) => {
+            for fill in fills {
+                paint(context, fill, theme, lens);
+            }
+        }
+        Frame::Picture(picture) => paint_picture(context, &picture, lens),
     }
 }
 
@@ -185,11 +244,11 @@ extern "C" fn draw_rect(this: id, _: Sel, _: NSRect) {
     let graphics: id = msg!(class(c"NSGraphicsContext"), c"currentContext");
     let context: CGContextRef = msg!(graphics, c"CGContext");
     let lens = lens(this);
+    let (width, height) = (lens.units(bounds.width).ceil() as i32, lens.units(bounds.height).ceil() as i32);
     with_app(|app| {
         let theme = app.theme();
-        for fill in app.draw(lens.units(bounds.width).ceil() as i32, lens.units(bounds.height).ceil() as i32) {
-            paint(context, fill, theme, lens);
-        }
+        let fills = app.draw(width, height);
+        MINIATURE.with(|miniature| show(context, miniature.borrow_mut().frame(fills, theme, lens, width, height), theme, lens));
     });
 }
 

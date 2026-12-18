@@ -3,7 +3,7 @@ use super::sorry::{MIN_H, MIN_W};
 
 const CONTRAST_MIN: i32 = 50;
 const CONTRAST_MAX: i32 = 100;
-const ZOOM_MIN: i32 = 50;
+const ZOOM_MIN: i32 = 25;
 const ZOOM_MAX: i32 = 150;
 const ZOOM_STEP: i32 = 5;
 pub(super) const ZOOM_DEFAULT: i32 = 100;
@@ -417,7 +417,7 @@ impl App {
     pub fn lens(&mut self, width: i32, height: i32, pixels: i32) -> Lens {
         let pixels = pixels.max(1);
         let fits = (width * ZOOM_DEFAULT / MIN_W).min(height * ZOOM_DEFAULT / MIN_H) / ZOOM_STEP * ZOOM_STEP;
-        self.settings.zoom_room = ((ZOOM_DEFAULT / pixels).max(ZOOM_MIN), fits.clamp(ZOOM_DEFAULT, ZOOM_MAX));
+        self.settings.zoom_room = (ZOOM_MIN, fits.clamp(ZOOM_DEFAULT, ZOOM_MAX));
         Lens { percent: self.zoomed(), pixels }
     }
 

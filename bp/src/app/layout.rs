@@ -721,7 +721,16 @@ impl App {
     }
 
     pub(super) fn seam_bottom(&self) -> i32 {
-        if self.view.big { self.height } else { self.height - self.stage_h() - BORDER }
+        if self.view.big { self.height } else { self.stage_top() }
+    }
+
+    fn stage_top(&self) -> i32 {
+        self.height - self.stage_h() - BORDER
+    }
+
+    pub(super) fn notice_origin(&self) -> (i32, i32) {
+        let face = self.face_rect();
+        (face.x, face.y + self.stage_top() - self.seam_bottom())
     }
 
     pub(super) fn arrangement_bottom(&self) -> i32 {

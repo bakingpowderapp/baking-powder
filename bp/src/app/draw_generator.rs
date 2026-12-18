@@ -167,12 +167,6 @@ impl App {
             face::show_value(&mut self.list, rows, AUDIO, param, &value);
         }
         self.draw_square_readout();
-        if let Some(notice) = &self.notice {
-            let inner = face::interior(face::readout_rect(rows));
-            self.list.clip(Some(Rect::new(rect.x + inner.x, rect.y + inner.y, inner.w, inner.h)));
-            face::show_value(&mut self.list, rows, notice.band, &notice.name, notice.reason);
-            self.list.clip(None);
-        }
         self.list.transform((0, 0), 1.0);
         let (rect, offer) = (self.rack_rect(), self.offer());
         self.list.transform((rect.x, rect.y), 1.0);

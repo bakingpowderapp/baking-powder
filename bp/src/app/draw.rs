@@ -20,7 +20,10 @@ impl App {
             return self.list.fills();
         }
         match self.screen {
-            Screen::Main => self.draw_main(),
+            Screen::Main => {
+                self.draw_main();
+                self.draw_notice();
+            }
             Screen::Settings => self.draw_settings(),
         }
         self.draw_header();
@@ -39,6 +42,16 @@ impl App {
         self.draw_export();
         self.draw_fuse();
         self.list.fills()
+    }
+
+    fn draw_notice(&mut self) {
+        let (origin, rows) = (self.notice_origin(), self.readout_rows());
+        let Some(notice) = &self.notice else {
+            return;
+        };
+        self.list.transform(origin, 1.0);
+        face::show_value(&mut self.list, rows, notice.band, &notice.name, notice.reason);
+        self.list.transform((0, 0), 1.0);
     }
 
     pub(super) fn draw_ask(&mut self) {

@@ -641,9 +641,10 @@ impl Renderer {
     }
 
     fn forget(&self, host: Host, index: usize) {
+        let quieting = self.table.rows(host).is_some_and(|rows| band_off(rows, index));
         let stale = match self.row(host, index).as_deref_mut() {
             Some(Some(Insert::Effect { slot, vision, engage, twin, .. })) => {
-                let fades = |engage: &Engage| slot.bypass && engage.sounding();
+                let fades = |engage: &Engage| (slot.bypass || quieting) && engage.sounding();
                 [vision.take_if(|_| !fades(engage)), twin.as_deref_mut().and_then(|twin| twin.vision.take_if(|_| !fades(&twin.engage)))]
             }
             _ => [None, None],

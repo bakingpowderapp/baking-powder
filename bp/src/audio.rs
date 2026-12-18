@@ -573,9 +573,11 @@ impl Insert {
     }
 
     fn renew(&mut self, fresh: &mut Insert, sample_rate: f64) -> [Option<Box<Vision>>; 2] {
-        let (Insert::Effect { unit, engage, twin, .. }, Insert::Effect { slot, unit: clean, twin: spare, .. }) = (&mut *self, fresh) else {
+        let (Insert::Effect { unit, vision, engage, twin, .. }, Insert::Effect { slot, unit: clean, twin: spare, .. }) = (&mut *self, fresh) else {
             return [None, None];
         };
+        let silent = |engage: &Engage| !engage.fading() && !engage.sounding();
+        let gone = [vision.take_if(|_| silent(engage)), twin.as_deref_mut().and_then(|twin| twin.vision.take_if(|_| silent(&twin.engage)))];
         if !unit.holding() && !engage.fading() {
             std::mem::swap(unit, clean);
         }
@@ -585,9 +587,10 @@ impl Insert {
         {
             std::mem::swap(&mut twin.unit, &mut spare.unit);
         }
-        let stale = self.set(Row::Effect(*slot), sample_rate);
+        let [stale, double] = self.set(Row::Effect(*slot), sample_rate);
         self.wake(sample_rate);
-        stale
+        let [gone, twin_gone] = gone;
+        [stale.or(gone), double.or(twin_gone)]
     }
 
     fn mend(&mut self, fresh: &mut Insert, sample_rate: f64) {

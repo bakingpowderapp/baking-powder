@@ -1,5 +1,5 @@
 use super::{Insert, Line, RowLag};
-use sdk::dsp::{Fade, blend};
+use sdk::dsp::{Fade, Shift, blend};
 
 const FADE_SECONDS: f64 = 0.02;
 
@@ -80,7 +80,7 @@ pub(crate) struct Engage {
     on: bool,
     held: bool,
     latency: usize,
-    dry: Dry,
+    dry: Shift<usize>,
     kept: usize,
     cold: bool,
     line: Line,
@@ -140,76 +140,11 @@ impl Closing {
     }
 }
 
-#[derive(Clone, Copy)]
-struct Dry {
-    from: usize,
-    to: usize,
-    onward: bool,
-    turn: Fade,
-}
-
-impl Dry {
-    fn new(sample_rate: f64) -> Dry {
-        Dry { from: 0, to: 0, onward: false, turn: Fade::new(FADE_SECONDS, sample_rate) }
-    }
-
-    fn aim(&self) -> usize {
-        if self.onward { self.to } else { self.from }
-    }
-
-    fn other(&self) -> usize {
-        if self.onward { self.from } else { self.to }
-    }
-
-    fn settled(&self) -> bool {
-        self.turn.done(self.onward)
-    }
-
-    fn still(&self, latency: usize) -> bool {
-        self.settled() && self.aim() == latency
-    }
-
-    fn deepest(&self) -> usize {
-        if self.settled() { self.aim() } else { self.from.max(self.to) }
-    }
-
-    fn snap(&mut self, latency: usize) {
-        (self.from, self.to) = (latency, latency);
-        self.turn.settle(self.onward);
-    }
-
-    fn retarget(&mut self, latency: usize) {
-        if latency == self.aim() {
-            return;
-        }
-        if latency == self.other() {
-            self.onward = !self.onward;
-        } else if self.settled() {
-            if self.onward {
-                self.from = latency;
-            } else {
-                self.to = latency;
-            }
-            self.onward = !self.onward;
-        }
-    }
-
-    fn step(&mut self, history: usize) {
-        if self.aim() <= history {
-            self.turn.tick(self.onward);
-        }
-    }
-
-    fn weight(&self) -> f32 {
-        self.turn.share() as f32
-    }
-}
-
 impl Engage {
     pub(crate) fn new(kind: fx::Kind, on: bool, sample_rate: f64, max_frames: usize) -> Engage {
         let mut fade = Fade::new(FADE_SECONDS, sample_rate);
         fade.settle(on);
-        Engage { fade, wait: 0, on, held: false, latency: 0, dry: Dry::new(sample_rate), kept: usize::MAX, cold: true, line: Line::new(kind.most_latency(sample_rate) + max_frames) }
+        Engage { fade, wait: 0, on, held: false, latency: 0, dry: Shift::new(0, FADE_SECONDS, sample_rate), kept: usize::MAX, cold: true, line: Line::new(kind.most_latency(sample_rate) + max_frames) }
     }
 
     fn steady(&self) -> bool {
@@ -225,7 +160,8 @@ impl Engage {
     }
 
     pub(crate) fn delays(&self) -> bool {
-        self.latency > 0 || self.dry.deepest() > 0
+        let (from, to) = self.dry.ends();
+        self.latency > 0 || if self.dry.settled() { self.dry.aim() > 0 } else { from.max(to) > 0 }
     }
 
     pub(crate) fn hold(&mut self, held: bool) {
@@ -293,11 +229,10 @@ impl Engage {
             } else {
                 self.fade.tick(self.on)
             } as f32;
-            self.dry.step(history.saturating_add(i));
-            let weight = self.dry.weight();
-            let back = n - i;
-            let (from_l, from_r) = self.line.at(back + self.dry.from);
-            let (to_l, to_r) = self.line.at(back + self.dry.to);
+            let weight = if self.dry.aim() <= history.saturating_add(i) { self.dry.tick() } else { self.dry.weight() };
+            let (back, (from, to)) = (n - i, self.dry.ends());
+            let (from_l, from_r) = self.line.at(back + from);
+            let (to_l, to_r) = self.line.at(back + to);
             let (dry_l, dry_r) = (blend(from_l, to_l, weight), blend(from_r, to_r, weight));
             l[i] = l[i] * gain + dry_l * (1.0 - gain);
             r[i] = r[i] * gain + dry_r * (1.0 - gain);

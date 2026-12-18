@@ -9,7 +9,7 @@ mod stream;
 pub(super) use engage::{Closing, Engage, Leaver, Leavers, leavers_compact, leavers_inserted, leavers_join, leavers_moved, leavers_rank, leavers_removed};
 use engage::no_leavers;
 pub use pool::{Demote, Workers};
-pub(super) use pass::{banded, each_midi, each_runner, each_struck, forget_onsets, restart_rows, retime_onsets, run_rows};
+pub(super) use pass::{band_off, banded, each_midi, each_runner, each_struck, forget_onsets, restart_rows, retime_onsets, run_rows};
 use pass::run_twin;
 pub(super) use plan::{Delay, Lags, Line, Plan, ReturnPlan, RowLag, TrackPlan, shift};
 pub(super) use pool::{Countdown, Lead, Phase, start_pool};

@@ -23,12 +23,13 @@ const REST_CURVE: [f32; sdk::spectrum::CURVE] = [0.0; sdk::spectrum::CURVE];
 
 static HUSH: [f32; 256] = [0.0; 256];
 
-type Play<'a> = dyn FnMut(usize, &mut Insert, &mut [f32], &mut [f32]) -> usize + 'a;
+type Play<'a> = dyn FnMut(usize, &mut Insert, &mut [f32], &mut [f32], bool) -> usize + 'a;
 
 type Lead<'a> = dyn FnMut(usize, &mut [f32], &mut [f32]) -> (RowLag, usize) + 'a;
 
 struct Group {
     bands: [Range<usize>; CHAINS],
+    on: [bool; CHAINS],
     end: usize,
 }
 
@@ -43,7 +44,7 @@ impl Group {
             start += rows;
             band
         });
-        Some(Group { bands, end: start.min(RACK_ROWS) })
+        Some(Group { bands, on: parallel.bands.map(|band| band.on), end: start.min(RACK_ROWS) })
     }
 
     fn rows(&self) -> Range<usize> {
@@ -51,7 +52,7 @@ impl Group {
     }
 }
 
-pub(in crate::audio) fn banded(rows: &Rows, index: usize) -> bool {
+fn enclosing(rows: &Rows, index: usize) -> Option<Group> {
     let mut next = 0;
     while let Some(row) = rows.get(next) {
         let position = next;
@@ -64,15 +65,23 @@ pub(in crate::audio) fn banded(rows: &Rows, index: usize) -> bool {
         };
         if let Some(group) = Group::of(insert, position) {
             if group.rows().contains(&index) {
-                return true;
+                return Some(group);
             }
             next = group.end;
         }
     }
-    false
+    None
 }
 
-fn run_band(rows: &Rows, band: Range<usize>, sample_rate: f64, l: &mut [f32], r: &mut [f32], play: &mut Play) -> usize {
+pub(in crate::audio) fn banded(rows: &Rows, index: usize) -> bool {
+    enclosing(rows, index).is_some()
+}
+
+pub(in crate::audio) fn band_off(rows: &Rows, index: usize) -> bool {
+    enclosing(rows, index).is_some_and(|group| group.bands.iter().zip(group.on).any(|(band, on)| !on && band.contains(&index)))
+}
+
+fn run_band(rows: &Rows, band: Range<usize>, on: bool, sample_rate: f64, l: &mut [f32], r: &mut [f32], play: &mut Play) -> usize {
     let mut latency = 0;
     for at in band {
         let Some(mut row) = grab(&rows[at]) else {
@@ -85,7 +94,7 @@ fn run_band(rows: &Rows, band: Range<usize>, sample_rate: f64, l: &mut [f32], r:
             continue;
         };
         let own = slot.latency(sample_rate);
-        latency += play(at, insert, l, r) + own;
+        latency += play(at, insert, l, r, on) + own;
     }
     latency
 }
@@ -109,22 +118,24 @@ fn rest(pass: &Pass, rows: &Rows, position: usize, n: usize) {
 }
 
 fn run_group(pass: &Pass, rows: &Rows, head: &mut Insert, position: usize, group: &Group, l: &mut [f32], r: &mut [f32], stamped: bool, lag: RowLag, lead: &mut Lead) -> u64 {
-    let mut ran = 0u64;
-    let mut play = |at: usize, insert: &mut Insert, l: &mut [f32], r: &mut [f32]| {
+    let (mut led, mut ran) = (0u64, 0u64);
+    let mut play = |at: usize, insert: &mut Insert, l: &mut [f32], r: &mut [f32], on: bool| {
         let (lag, before) = lead(at, l, r);
-        apply(pass, insert, at, l, r, stamped, lag, None);
-        ran |= 1 << at;
+        led |= 1 << at;
+        if apply(pass, insert, at, l, r, stamped, lag, on, None) {
+            ran |= 1 << at;
+        }
         before
     };
-    let mut chain = |band: usize, l: &mut [f32], r: &mut [f32]| run_band(rows, group.bands[band].clone(), pass.d.clock.sample_rate, l, r, &mut play);
-    apply(pass, head, position, l, r, stamped, lag, Some(&mut chain));
+    let mut chain = |band: usize, l: &mut [f32], r: &mut [f32]| run_band(rows, group.bands[band].clone(), group.on[band], pass.d.clock.sample_rate, l, r, &mut play);
+    apply(pass, head, position, l, r, stamped, lag, true, Some(&mut chain));
     for at in group.rows().filter(|at| ran & (1 << at) == 0) {
         rest(pass, rows, at, l.len());
     }
-    ran
+    led
 }
 
-fn apply(pass: &Pass, insert: &mut Insert, position: usize, l: &mut [f32], r: &mut [f32], stamped: bool, lag: RowLag, chain: Option<&mut fx::Chain>) {
+fn apply(pass: &Pass, insert: &mut Insert, position: usize, l: &mut [f32], r: &mut [f32], stamped: bool, lag: RowLag, band: bool, chain: Option<&mut fx::Chain>) -> bool {
     let n = l.len();
     let gauges = pass.meters.gauges(pass.host);
     let gauge = &gauges.rows[position];
@@ -142,20 +153,25 @@ fn apply(pass: &Pass, insert: &mut Insert, position: usize, l: &mut [f32], r: &m
         }
         Insert::Bus { master, .. } => gauges.restart(position, *master),
         Insert::Effect { slot, unit, vision, capture, warm, engage, .. } => {
+            if !band && !engage.sounding() {
+                engage.begin(false, lag.latency, l, r);
+                engage.end(l, r);
+                return false;
+            }
             if let Some(capture) = capture {
                 capture.record(l, r);
             }
             let effects = pass.solo.is_none_or(|solo| solo.effects);
-            let heard = !slot.bypass && effects;
+            let heard = !slot.bypass && effects && band;
             let through = effects || slot.bypass;
             let tap = tap_for(pass.meters, &d.targets, pass.host.insert(position));
             if let Some(tap) = tap {
                 tap.write_pre(l, r);
             }
             if !effects {
-                engage.settle(!slot.bypass);
+                engage.settle(!slot.bypass && band);
             }
-            if through && engage.begin(!slot.bypass, lag.latency, l, r) {
+            if through && engage.begin(!slot.bypass && band, lag.latency, l, r) {
                 let clock = d.behind(upstream, pass.segments);
                 let routed = chain.is_some();
                 match (chain, pass.measured.filter(|_| slot.kind().meters_reduction())) {
@@ -200,6 +216,7 @@ fn apply(pass: &Pass, insert: &mut Insert, position: usize, l: &mut [f32], r: &m
             }
         }
     }
+    true
 }
 
 fn measure(unit: &mut Effect, slot: &fx::Slot, l: &mut [f32], r: &mut [f32], clock: &Clock, (from, to): (usize, usize), mut hold: impl FnMut(f32)) {
@@ -215,7 +232,7 @@ fn measure(unit: &mut Effect, slot: &fx::Slot, l: &mut [f32], r: &mut [f32], clo
     }
 }
 
-fn twin_apply(pass: &Pass, insert: &mut Insert, l: &mut [f32], r: &mut [f32], lag: RowLag, chain: Option<&mut fx::Chain>) -> bool {
+fn twin_apply(pass: &Pass, insert: &mut Insert, l: &mut [f32], r: &mut [f32], lag: RowLag, band: bool, chain: Option<&mut fx::Chain>) -> bool {
     let Insert::Effect { slot, vision, twin, .. } = insert else {
         return true;
     };
@@ -223,7 +240,7 @@ fn twin_apply(pass: &Pass, insert: &mut Insert, l: &mut [f32], r: &mut [f32], la
         return false;
     };
     let Twin { unit, warm, engage, level, vision: seen } = twin;
-    if engage.begin(!slot.bypass, lag.latency, l, r) {
+    if engage.begin(!slot.bypass && band, lag.latency, l, r) {
         let (n, d, upstream) = (l.len(), pass.d, lag.upstream);
         let clock = d.behind(upstream, pass.segments);
         let routed = chain.is_some();
@@ -311,7 +328,7 @@ fn leavers(leaving: &Mutex<Leavers>) -> Option<MutexGuard<'_, Leavers>> {
 
 fn twin_group(pass: &Pass, rows: &Rows, head: &mut Insert, group: &Group, l: &mut [f32], r: &mut [f32], lag: RowLag, mut plan: Option<&mut TrackPlan>) -> bool {
     let (mut whole, mut ran) = (true, 0u64);
-    let mut play = |at: usize, insert: &mut Insert, l: &mut [f32], r: &mut [f32]| {
+    let mut play = |at: usize, insert: &mut Insert, l: &mut [f32], r: &mut [f32], on: bool| {
         let (lag, before) = match plan.as_deref_mut().and_then(|plan| plan.rows.get_mut(at)) {
             Some(planned) => {
                 planned.twin_before.apply(l, r);
@@ -319,12 +336,12 @@ fn twin_group(pass: &Pass, rows: &Rows, head: &mut Insert, group: &Group, l: &mu
             }
             None => (RowLag::default(), 0),
         };
-        whole &= twin_apply(pass, insert, l, r, lag, None);
+        whole &= twin_apply(pass, insert, l, r, lag, on, None);
         ran |= 1 << at;
         before
     };
-    let mut chain = |band: usize, l: &mut [f32], r: &mut [f32]| run_band(rows, group.bands[band].clone(), pass.d.clock.sample_rate, l, r, &mut play);
-    let routed = twin_apply(pass, head, l, r, lag, Some(&mut chain));
+    let mut chain = |band: usize, l: &mut [f32], r: &mut [f32]| run_band(rows, group.bands[band].clone(), group.on[band], pass.d.clock.sample_rate, l, r, &mut play);
+    let routed = twin_apply(pass, head, l, r, lag, true, Some(&mut chain));
     for at in group.rows().filter(|at| ran & (1 << at) == 0) {
         if let Some(planned) = plan.as_deref_mut().and_then(|plan| plan.rows.get_mut(at)) {
             planned.twin_before.rest();
@@ -360,7 +377,7 @@ pub(super) fn run_twin(rows: &Rows, leaving: &Mutex<Leavers>, pass: &Pass, l: &m
         }
         let fold = planned.and_then(|planned| planned.folds.iter_mut().find(|fold| fold.core == position));
         match insert {
-            Insert::Effect { .. } => whole &= twin_apply(pass, insert, l, r, lag, None),
+            Insert::Effect { .. } => whole &= twin_apply(pass, insert, l, r, lag, true, None),
             Insert::Core { level, l: core_l, r: core_r, pass: rendered, .. } => {
                 if let Some(fold) = fold {
                     fold.twin_sum.apply(l, r);
@@ -432,7 +449,7 @@ pub(in crate::audio) fn run_rows(rows: &Rows, leaving: &Mutex<Leavers>, host: Ho
             run_group(&pass, rows, insert, position, &group, l, r, false, lags[position], &mut |at, _, _| (lags[at], 0));
             continue;
         }
-        apply(&pass, insert, position, l, r, false, lags[position], None);
+        apply(&pass, insert, position, l, r, false, lags[position], true, None);
         pour(&pass, insert, position, l, r);
     }
     leave(&pass, leavers.as_deref_mut(), &mut left, usize::MAX, false, l, r);
@@ -476,15 +493,15 @@ pub(super) fn run_routed(rows: &Rows, leaving: &Mutex<Leavers>, pass: &Pass, l: 
                 }
                 None => (RowLag::default(), 0),
             };
-            let ran = run_group(pass, rows, insert, position, &group, l, r, true, lag, &mut lead);
-            for at in group.rows().filter(|at| ran & (1 << at) == 0) {
+            let led = run_group(pass, rows, insert, position, &group, l, r, true, lag, &mut lead);
+            for at in group.rows().filter(|at| led & (1 << at) == 0) {
                 if let Some(planned) = plan.as_deref_mut().and_then(|plan| plan.rows.get_mut(at)) {
                     planned.before.rest();
                 }
             }
             continue;
         }
-        apply(pass, insert, position, l, r, true, lag, None);
+        apply(pass, insert, position, l, r, true, lag, true, None);
         sounding |= u64::from(lingers(insert, n)) << position;
         let fold = planned.and_then(|planned| planned.folds.iter_mut().find(|fold| fold.core == position));
         match insert {
@@ -591,7 +608,8 @@ pub(in crate::audio) fn each_runner(table: &Table, count: usize, track: usize, m
 }
 
 pub(in crate::audio) fn restart_rows(rows: &Rows, cold: bool) {
-    for row in rows {
+    for (index, row) in rows.iter().enumerate() {
+        let quiet = cold && band_off(rows, index);
         if let Some(mut row) = grab(row)
             && let Some(Insert::Effect { slot, unit, warm, engage, twin, .. }) = row.as_mut()
         {
@@ -601,10 +619,10 @@ pub(in crate::audio) fn restart_rows(rows: &Rows, cold: bool) {
             }
             if cold {
                 *warm = Warm::SETTLED;
-                engage.reset(!slot.bypass);
+                engage.reset(!slot.bypass && !quiet);
                 if let Some(twin) = twin.as_deref_mut() {
                     twin.warm = Warm::SETTLED;
-                    twin.engage.reset(!slot.bypass);
+                    twin.engage.reset(!slot.bypass && !quiet);
                 }
             }
         }

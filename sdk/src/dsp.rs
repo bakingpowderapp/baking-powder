@@ -311,6 +311,66 @@ pub fn blend(from: f32, to: f32, weight: f32) -> f32 {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct Shift<T> {
+    from: T,
+    to: T,
+    onward: bool,
+    turn: Fade,
+}
+
+impl<T: Copy + PartialEq> Shift<T> {
+    pub fn new(at: T, seconds: f64, sample_rate: f64) -> Shift<T> {
+        Shift { from: at, to: at, onward: false, turn: Fade::new(seconds, sample_rate) }
+    }
+
+    pub fn ends(&self) -> (T, T) {
+        (self.from, self.to)
+    }
+
+    pub fn aim(&self) -> T {
+        if self.onward { self.to } else { self.from }
+    }
+
+    pub fn settled(&self) -> bool {
+        self.turn.done(self.onward)
+    }
+
+    pub fn still(&self, at: T) -> bool {
+        self.settled() && self.aim() == at
+    }
+
+    pub fn snap(&mut self, at: T) {
+        (self.from, self.to) = (at, at);
+        self.turn.settle(self.onward);
+    }
+
+    pub fn retarget(&mut self, at: T) {
+        if at == self.aim() {
+            return;
+        }
+        let other = if self.onward { self.from } else { self.to };
+        if at == other {
+            self.onward = !self.onward;
+        } else if self.settled() {
+            if self.onward {
+                self.from = at;
+            } else {
+                self.to = at;
+            }
+            self.onward = !self.onward;
+        }
+    }
+
+    pub fn tick(&mut self) -> f32 {
+        self.turn.tick(self.onward) as f32
+    }
+
+    pub fn weight(&self) -> f32 {
+        self.turn.share() as f32
+    }
+}
+
 pub fn one_pole_lp(x: f32, coeff: f32, prev: f32) -> f32 {
     (1.0 - coeff) * x + coeff * prev
 }

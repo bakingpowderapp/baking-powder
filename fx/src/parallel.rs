@@ -3,10 +3,11 @@ use crate::params::{self, SPLIT_BANDS};
 use crate::silence::Silence;
 use crate::split::{Split, Voicing};
 use crate::{Clock, Unit};
-use sdk::dsp::{Ring, crossover, db_to_gain, sanitize, settle, smoothing};
+use sdk::dsp::{Ring, Shift, blend, crossover, db_to_gain, sanitize, settle, smoothing};
 
 const BANDS: usize = SPLIT_BANDS;
 const PLAIN_FADE_SECONDS: f64 = 0.010;
+const READ_SECONDS: f64 = 0.005;
 const LEVEL_FLOOR_DB: f32 = -96.0;
 const MIX_FLOOR: f32 = 1e-5;
 
@@ -75,6 +76,24 @@ fn lines(samples: usize) -> Lines {
     std::array::from_fn(|_| Ring::new(samples))
 }
 
+fn read([l, r]: &Lines, (was, now): (usize, usize), weight: f32) -> (f32, f32) {
+    if was == now { (l.tap(now), r.tap(now)) } else { (blend(l.tap(was), l.tap(now), weight), blend(r.tap(was), r.tap(now), weight)) }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct Reads {
+    reach: usize,
+    lags: [usize; BANDS],
+    delay: usize,
+}
+
+impl Reads {
+    fn of(params: &params::Parallel, latencies: [usize; BANDS], sample_rate: f64) -> Reads {
+        let reach = params.slowest(latencies, sample_rate);
+        Reads { reach, lags: latencies.map(|latency| reach.saturating_sub(latency) + 1), delay: params.latency(sample_rate) + reach + 1 }
+    }
+}
+
 fn glide(mix: f32, aim: f32, a: f32) -> f32 {
     let next = settle(mix, aim, a);
     if (next - aim).abs() < MIX_FLOOR { aim } else { next }
@@ -89,6 +108,7 @@ pub struct Parallel {
     level: Option<Levels>,
     level_settled_for: Option<Levels>,
     mixes: Option<[f32; BANDS]>,
+    reads: Option<Shift<Reads>>,
     split: Split,
     count: usize,
     reach: usize,
@@ -150,28 +170,29 @@ impl Parallel {
                 dry_r.push(*xr);
             }
             level.bands[b].input = input;
-            if params.bands[b].on || mixes[b] > 0.0 {
-                *latency = chain(b, bl, br);
-            }
+            *latency = chain(b, bl, br);
         }
-        let reach = params.slowest(latencies, sr);
+        let aimed = Reads::of(params, latencies, sr);
+        let reads = self.reads.get_or_insert(Shift::new(aimed, READ_SECONDS, sr));
+        reads.retarget(aimed);
+        let reads = *reads;
         let mut peaks = [0.0f32; BANDS];
         for (b, peak) in peaks.iter_mut().enumerate().take(count) {
             let (from, to) = (start.bands[b], target.bands[b]);
-            let lag = reach.saturating_sub(latencies[b]) + 1;
             let [bl, br] = &mut split.bands_mut()[b];
             let (bl, br) = (&mut bl[..n], &mut br[..n]);
-            let [dry_l, dry_r] = &dry[b];
-            let [wet_l, wet_r] = &mut chained[b];
+            let wet = &mut chained[b];
             let mut mix = mixes[b];
+            let mut reading = reads;
             let (mut output, mut fader, mut heard) = (from.output, from.level, from.heard);
             for (i, (xl, xr)) in bl.iter_mut().zip(br.iter_mut()).enumerate() {
-                wet_l.push(*xl);
-                wet_r.push(*xr);
+                wet[0].push(*xl);
+                wet[1].push(*xr);
                 mix = glide(mix, aims[b], smooth);
-                let back = n - i + reach;
-                let (plain_l, plain_r) = (dry_l.tap(back), dry_r.tap(back));
-                let (chain_l, chain_r) = (wet_l.tap(lag), wet_r.tap(lag));
+                let weight = reading.tick();
+                let (was, now) = reading.ends();
+                let (plain_l, plain_r) = read(&dry[b], (n - i + was.reach, n - i + now.reach), weight);
+                let (chain_l, chain_r) = read(wet, (was.lags[b], now.lags[b]), weight);
                 if level_moves {
                     output = settle(output, to.output, smooth);
                     fader = settle(fader, to.level, smooth);
@@ -185,16 +206,16 @@ impl Parallel {
             mixes[b] = mix;
             (level.bands[b].output, level.bands[b].level, level.bands[b].heard) = (output, fader, heard);
         }
-        let delay = params.latency(sr) + reach + 1;
         let plain_len = ((PLAIN_FADE_SECONDS * sr) as usize).max(1);
         let mut plain_fade = *self.plain_fade.get_or_insert(if engaged { plain_len } else { 0 });
+        let mut reading = reads;
         for i in 0..n {
-            let x = [l[i], r[i]];
-            let mut plain = [0.0f32; 2];
-            for (line, (slot, x)) in self.plain.iter_mut().zip(plain.iter_mut().zip(x)) {
-                line.push(x);
-                *slot = line.tap(delay);
-            }
+            self.plain[0].push(l[i]);
+            self.plain[1].push(r[i]);
+            let weight = reading.tick();
+            let (was, now) = reading.ends();
+            let plain = read(&self.plain, (was.delay, now.delay), weight);
+            let plain = [plain.0, plain.1];
             let bands = self.split.bands();
             let mut sum = [bands[0][0][i], bands[0][1][i]];
             for signal in &bands[1..count] {
@@ -213,7 +234,8 @@ impl Parallel {
             l[i] = out[0];
             r[i] = out[1];
         }
-        self.reach = reach;
+        self.reach = aimed.reach;
+        self.reads = Some(reading);
         self.level = Some(level);
         self.level_settled_for = (!level_moves).then_some(target);
         self.mixes = Some(mixes);
@@ -235,6 +257,7 @@ impl Unit for Parallel {
             level: None,
             level_settled_for: None,
             mixes: None,
+            reads: None,
             split: Split::new(sample_rate, room),
             count: BANDS,
             reach: 0,
@@ -253,7 +276,7 @@ impl Unit for Parallel {
             for line in self.dry.iter_mut().chain(&mut self.chained).flatten().chain(&mut self.plain) {
                 line.clear();
             }
-            (self.level, self.level_settled_for, self.mixes, self.plain_fade) = (None, None, None, None);
+            (self.level, self.level_settled_for, self.mixes, self.reads, self.plain_fade) = (None, None, None, None, None);
         }
     }
 

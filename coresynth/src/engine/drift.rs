@@ -74,8 +74,12 @@ impl Depth {
         Depth { from: depth, ramp: Ramp::new(depth), step: i64::MIN, steps }
     }
 
-    pub(super) fn follow(&mut self, analog: &Analog, tempo: &Tempo, clock: i64) {
+    pub(super) fn follow(&mut self, analog: &Analog, tempo: &Tempo, clock: i64, glide: bool) {
         self.ramp.aim(cutoff_depth(&analog.heard()), self.steps);
+        if !glide {
+            self.ramp.snap();
+            self.from = self.ramp.now();
+        }
         let start = step_start(tempo, clock);
         if start == self.step {
             return;

@@ -17,16 +17,14 @@ impl Eased {
         Eased { ramp: Ramp::new(value), at: vec![value; CAPACITY] }
     }
 
-    fn run(&mut self, aim: f64, frames: u32, n: usize) {
+    fn run(&mut self, aim: f64, frames: u32, glide: bool, n: usize) {
         self.ramp.aim(aim, frames);
+        if !glide {
+            self.ramp.snap();
+        }
         for at in &mut self.at[..n] {
             *at = self.ramp.tick();
         }
-    }
-
-    fn snap(&mut self, aim: f64) {
-        self.ramp.aim(aim, 1);
-        self.ramp.snap();
     }
 }
 
@@ -44,13 +42,15 @@ impl Slew {
         Slew { fade, alpha: alpha.unwrap_or(1.0), share: vec![fade.share(); CAPACITY] }
     }
 
-    pub(super) fn run(&mut self, alpha: Option<f64>, heard: bool, n: usize) -> Option<f64> {
+    pub(super) fn run(&mut self, alpha: Option<f64>, filtering: bool, glide: bool, n: usize) -> Option<f64> {
         let on = alpha.is_some();
         if let Some(alpha) = alpha {
             self.alpha = alpha;
         }
-        if !heard {
+        if !(filtering && glide) {
             self.fade.settle(on);
+        }
+        if !filtering {
             return alpha;
         }
         let live = on || self.fade.sounding();
@@ -74,8 +74,12 @@ impl Shaping {
         Shaping { fade, share: vec![fade.share(); CAPACITY] }
     }
 
-    pub(super) fn follow(&mut self, i: usize, drive: f64) {
-        self.share[i] = self.fade.tick(drive > DRIVE_ENGAGE);
+    pub(super) fn follow(&mut self, i: usize, drive: f64, glide: bool) {
+        let on = drive > DRIVE_ENGAGE;
+        if !glide {
+            self.fade.settle(on);
+        }
+        self.share[i] = self.fade.tick(on);
     }
 }
 
@@ -106,14 +110,11 @@ impl Amounts {
         [&mut self.env, &mut self.key, &mut self.fm, &mut self.resonance, &mut self.mod_cutoff]
     }
 
-    pub(super) fn run(&mut self, filter: &Filter, modulation: &Modulation, heard: bool, n: usize) {
+    pub(super) fn run(&mut self, filter: &Filter, modulation: &Modulation, filtering: bool, glide: bool, n: usize) {
         let frames = self.frames;
+        let n = if filtering { n } else { 0 };
         for (eased, aim) in self.all().into_iter().zip(aims(filter, modulation)) {
-            if heard {
-                eased.run(aim, frames, n);
-            } else {
-                eased.snap(aim);
-            }
+            eased.run(aim, frames, filtering && glide, n);
         }
     }
 

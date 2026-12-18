@@ -26,13 +26,17 @@ impl Renderer {
     }
 
     pub(super) fn hand_over(&mut self, now: i64) {
-        if !self.playing {
+        if !self.playing || self.lifted == now {
             return;
         }
-        if self.tail.is_none_or(|outgoing| outgoing.done > 0) {
+        if self.tail.is_none() {
             self.tail = Some(Outgoing::on(self.line().transport()));
         }
         self.lifted = now;
+    }
+
+    pub(super) fn tail_runs(&self, ready: usize) -> bool {
+        self.playing && self.tail.is_some_and(|outgoing| outgoing.done > 0) && self.pending[..ready].iter().any(|message| matches!(message, Message::Tempo { .. }))
     }
 
     fn listens(&self, now: i64) -> [Option<Listen>; 2] {

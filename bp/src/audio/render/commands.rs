@@ -51,6 +51,9 @@ impl Renderer {
             self.splice = self.splice.down();
             return;
         }
+        if self.tail_runs(ready) {
+            return;
+        }
         self.install_ready(ready);
     }
 

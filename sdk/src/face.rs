@@ -28,7 +28,6 @@ pub const COLUMNS: i32 = 16;
 pub const ROWS: i32 = COLUMNS;
 pub const READOUT_ROWS: i32 = ROWS / 2;
 pub const NO_READOUT: i32 = 0;
-pub const INTERIOR: i32 = CELL - 2 * FRAME;
 pub const LABEL_SCALE: i32 = 1;
 pub const THROW: f64 = 150.0;
 const EPSILON: f64 = 1e-4;

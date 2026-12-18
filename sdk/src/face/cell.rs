@@ -264,10 +264,6 @@ pub const fn wide<P>(cell: Cell<P>, span: i32) -> Cell<P> {
     Cell { span, ..cell }
 }
 
-pub const fn tall<P>(cell: Cell<P>, rows: i32) -> Cell<P> {
-    Cell { height: rows, ..cell }
-}
-
 const fn choosing<P>(cell: Cell<P>) -> Cell<P> {
     match cell.kind {
         Kind::Toggle => Cell { kind: Kind::Pick, format: Format::Integer, options: &OFF_ON, ..cell },

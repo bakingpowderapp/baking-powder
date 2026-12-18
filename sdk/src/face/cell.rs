@@ -188,6 +188,10 @@ pub const fn pick<P>(row: i32, column: i32, span: i32, band: &'static str, param
     Cell { row, column, span, height: 1, kind: Kind::Pick, label: "", named: None, menu: None, param: Param::new(band, param, field, chosen(options)), scaled: None, format: Format::Integer, options, printed: &[], inert: never, refuses: never, icon: None, tempo: None, rate: None, place: None, desc: "", page: None, pages: 1, held: false, tray: None }
 }
 
+pub const fn counted<P>(row: i32, column: i32, span: i32, param: Param<P>, options: &'static [&'static str]) -> Cell<P> {
+    Cell { span, options, ..value(Kind::Pick, row, column, "", param, Format::Integer) }
+}
+
 pub const fn button<P>(row: i32, column: i32, label: &'static str, band: &'static str, param: &'static str, act: Act) -> Cell<P> {
     Cell { row, column, span: 1, height: 1, kind: Kind::Button(act), label, named: None, menu: None, param: Param::new(band, param, field!(zero, ignore), UNIT), scaled: None, format: Format::Percent, options: &[], printed: &[], inert: never, refuses: never, icon: None, tempo: None, rate: None, place: None, desc: "", page: None, pages: 1, held: false, tray: None }
 }
@@ -395,8 +399,24 @@ fn stepped<P>(cell: &Cell<P>) -> bool {
     matches!(cell.kind, Toggle | Switch | Pick) && cell.param.scale.steps() > 1
 }
 
+fn counts<P>(cell: &Cell<P>) -> bool {
+    cell.kind == Pick && cell.param.scale.steps() == 0 && cell.options.len() > 1
+}
+
 pub fn armable<P>(cell: &Cell<P>) -> bool {
-    !cell.held && (matches!(cell.kind, Rise | Centre | Pan) || stepped(cell))
+    !cell.held && (matches!(cell.kind, Rise | Centre | Pan) || stepped(cell) || counts(cell))
+}
+
+fn first_value<P>(cell: &Cell<P>) -> f64 {
+    cell.param.scale.value(0.0)
+}
+
+pub(super) fn option_of_value<P>(cell: &Cell<P>, value: f64) -> usize {
+    (value - first_value(cell)).round().max(0.0) as usize
+}
+
+pub(super) fn value_of_option<P>(cell: &Cell<P>, option: usize) -> f64 {
+    first_value(cell) + option as f64
 }
 
 fn switching<P>(cell: &Cell<P>) -> bool {
@@ -491,7 +511,7 @@ pub(super) fn grab<P>(cell: &Cell<P>, patch: &mut P, bpm: f64) {
 fn tries<P>(cell: &Cell<P>, factory: &P, patch: &P) -> Vec<f64> {
     let others: Vec<f64> = match cell.kind {
         Toggle | Switch => (0..words(cell) as usize).map(|step| step as f64).collect(),
-        Pick => (0..cell.options.len()).map(|step| step as f64).collect(),
+        Pick => (0..cell.options.len()).map(|option| value_of_option(cell, option)).collect(),
         _ => [0.0, 1.0].into_iter().map(|end| cell.scale_of(patch).value(end)).collect(),
     };
     std::iter::once((cell.param.get)(factory)).chain(others).collect()
@@ -598,11 +618,8 @@ pub fn assign<P>(cell: &Cell<P>, patch: &mut P, value: f64) {
         Rise | Centre | Pan => clamped(cell, patch, value),
         Toggle | Switch => value.round().clamp(0.0, words(cell) - 1.0),
         Pick => {
-            if cell.options.is_empty() {
-                value.round().max(0.0)
-            } else {
-                value.round().clamp(0.0, (cell.options.len() - 1) as f64)
-            }
+            let option = option_of_value(cell, value);
+            value_of_option(cell, if cell.options.is_empty() { option } else { option.min(cell.options.len() - 1) })
         }
         Button(_) | Page(_) | Open(..) | Title => return,
     };
@@ -661,7 +678,7 @@ fn spelled_value<P>(cell: &Cell<P>, value: f64) -> String {
     match cell.kind {
         Rise | Centre | Pan => spell(cell.format, value),
         Toggle | Switch => String::from(word(cell, value)),
-        Pick => String::from(cell.options.get(value.round() as usize).copied().unwrap_or("")),
+        Pick => String::from(cell.options.get(option_of_value(cell, value)).copied().unwrap_or("")),
         Button(_) | Page(_) | Open(..) | Title => String::from(cell.label),
     }
 }

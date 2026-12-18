@@ -372,7 +372,7 @@ pub(super) fn draw_pick_cell(list: &mut DrawList, rect: Rect, heading: Option<&s
 
 pub(super) struct Side {
     pub text: String,
-    pub ink: Tone,
+    pub dim: bool,
     pub level: Option<(i32, i32, i32)>,
     pub menu: bool,
     pub steps: bool,
@@ -421,11 +421,16 @@ fn draw_side(list: &mut DrawList, inner: Rect, side: Side, place: Place, scale: 
     if side.lit {
         list.fill(inner, Tone::Ink100);
     }
-    let ink = if side.lit { Tone::Ground } else { side.ink };
+    let ink = match (side.lit, side.dim) {
+        (true, _) => Tone::Ground,
+        (false, true) => Tone::Ink50,
+        (false, false) => Tone::Ink100,
+    };
+    let (body, rim) = if side.dim { (Tone::Ink50, Tone::Ink75) } else { (Tone::Ink75, Tone::Ink100) };
     let band = match side.level {
         Some((lo, hi, cap)) => {
-            list.fill(Rect::new(inner.x, inner.y + lo, inner.w, hi - lo + 1), Tone::Ink75);
-            list.fill(Rect::new(inner.x, inner.y + cap, inner.w, 1), Tone::Ink100);
+            list.fill(Rect::new(inner.x, inner.y + lo, inner.w, hi - lo + 1), body);
+            list.fill(Rect::new(inner.x, inner.y + cap, inner.w, 1), rim);
             (inner.y + lo, inner.y + hi + 1)
         }
         None => NO_BAND,

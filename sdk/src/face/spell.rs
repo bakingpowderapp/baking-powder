@@ -48,7 +48,6 @@ pub enum Format {
     Octaves,
     Balance,
     Release,
-    Voices,
 }
 
 pub fn spell(format: Format, value: f64) -> String {
@@ -116,10 +115,6 @@ pub fn spell(format: Format, value: f64) -> String {
         Octaves => format!("{value:.2} oct"),
         Balance => balance(value),
         Release => millis(release_ms(value)),
-        Voices => match value.round() as i64 {
-            1 => String::from("1 VOICE"),
-            voices => format!("{voices} VOICES"),
-        },
     }
 }
 
@@ -216,7 +211,6 @@ pub fn read(format: Format, text: &str) -> Option<f64> {
         Octaves => amount(text, &[("oct", 1.0)]),
         Balance => named(text, "c", 0.0).or_else(|| ended(text, 'l', 'r').map(|n| n / 100.0)),
         Release => amount(text, MILLIS).filter(|ms| *ms > 0.0).map(|ms| 6000.0 / ms),
-        Voices => amount(text, &[("voices", 1.0), ("voice", 1.0)]),
     }
 }
 
@@ -233,7 +227,6 @@ pub fn suffix(format: Format) -> &'static str {
         Times => "×",
         Ratio => ":1",
         Octaves => " oct",
-        Voices => " VOICES",
         Integer | SignedInteger | TwoPlaces | Tenths | Shelf | Balance => "",
     }
 }

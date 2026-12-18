@@ -412,14 +412,14 @@ impl Face {
 
     fn spelled<P>(&self, cell: &Cell<P>, patch: &P) -> String {
         match cell.kind {
-            Pick => self.options(cell).get((cell.param.get)(patch).round() as usize).map_or_else(String::new, |option| String::from(*option)),
+            Pick => self.options(cell).get(option_of_value(cell, (cell.param.get)(patch))).map_or_else(String::new, |option| String::from(*option)),
             Rise if part(cell) == Some(Part::Hertz) => spell(cell.format, speed(cell, patch, self.bpm)),
             _ => spelled(cell, patch),
         }
     }
 
     fn printed<P>(&self, cell: &Cell<P>, patch: &P) -> String {
-        match cell.printed.get((cell.param.get)(patch).round() as usize) {
+        match cell.printed.get(option_of_value(cell, (cell.param.get)(patch))) {
             Some(word) => String::from(*word),
             None => self.spelled(cell, patch),
         }
@@ -428,10 +428,10 @@ impl Face {
     fn step<P>(&self, cell: &Cell<P>, patch: &mut P, steps: i32) {
         let offered = self.offered(cell);
         let count = offered.len().max(1) as i32;
-        let value = (cell.param.get)(patch).round().max(0.0) as usize;
+        let value = option_of_value(cell, (cell.param.get)(patch));
         let current = offered.iter().position(|(option, _)| *option >= value).map_or(count - 1, |at| at as i32);
         let next = offered.get((current + steps).rem_euclid(count) as usize).map_or(0, |(option, _)| *option);
-        (cell.param.set)(patch, next as f64);
+        (cell.param.set)(patch, value_of_option(cell, next));
     }
 
     pub fn dragging(&self) -> bool {
@@ -588,7 +588,7 @@ impl Face {
             Pick => {
                 let offered = self.offered(cell);
                 let names: Vec<&str> = offered.iter().map(|(_, name)| *name).collect();
-                option_of(&names, text).map(|at| offered[at].0 as f64)
+                option_of(&names, text).map(|at| value_of_option(cell, offered[at].0))
             }
             Button(_) | Page(_) | Open(..) | Title => None,
         }
@@ -599,7 +599,7 @@ impl Face {
         match cell.kind {
             Rise | Centre | Pan => Some(spell(cell.format, clamped(cell, patch, value))),
 
-            _ => self.words_of(cell).get(value as usize).map(|word| String::from(*word)),
+            _ => self.words_of(cell).get(option_of_value(cell, value)).map(|word| String::from(*word)),
         }
     }
 
@@ -846,7 +846,7 @@ impl Face {
                 }
                 _ => {
                     if let Some((option, _)) = self.offered(cell).get(pressed) {
-                        (cell.param.set)(patch, *option as f64);
+                        (cell.param.set)(patch, value_of_option(cell, *option));
                         grab(cell, patch, self.bpm);
                     }
                 }
@@ -1024,11 +1024,11 @@ impl Face {
         let strip = (0..cells.len()).find(|&at| within(at) && place(&cells[at]) == Some(Place::Strip)).map(|at| self.live(cells, patch, at).unwrap_or(at));
         let room = |at: usize| {
             let cell = &cells[at];
+            let inert = (cell.inert)(patch);
             let text = match cell.place {
                 Some((_, Shows::Name)) => String::from(cell.called(patch)),
                 _ => self.printed(cell, patch),
             };
-            let ink = if idle(cell, patch) { Tone::Ink50 } else { Tone::Ink100 };
             let level = match cell.place {
                 Some((_, Shows::Name)) if matches!(cell.kind, Rise | Centre) => fill_rows(cell.kind == Centre, cell.scale_of(patch).travel((cell.param.get)(patch)), interior(area(cell, rows)).h),
                 _ => None,
@@ -1037,8 +1037,8 @@ impl Face {
                 Some(Place::Strip) => steps_at_ends(cell),
                 _ => over == Some(at) && open.is_none() && steps_at_ends(cell),
             };
-            let side = Side { text, ink, level, menu: cell.kind == Pick || cell.menu.is_some(), steps, lit: open == Some(at) && cell.kind == Pick };
-            Room { side: (!(cell.inert)(patch)).then_some(side), hovered: (over == Some(at)).then_some(zone), picked: picked == Some(at) }
+            let side = Side { text, dim: inert || idle(cell, patch), level, menu: cell.kind == Pick || cell.menu.is_some(), steps, lit: open == Some(at) && cell.kind == Pick };
+            Room { side: (!inert || !(cell.refuses)(patch)).then_some(side), hovered: (over == Some(at)).then_some(zone), picked: picked == Some(at) }
         };
         let empty = Room { side: None, hovered: None, picked: false };
         draw_pair_cell(list, cell_rect(main, rows), room(index), strip.map_or(empty, room));
@@ -1054,7 +1054,7 @@ impl Face {
         };
         let current = match (panel.menu, cell.menu) {
             (Some(mask), Some(menu)) => offered_position(mask, (menu.get)(patch).round() as usize),
-            _ => self.offered(cell).iter().position(|(option, _)| *option == (cell.param.get)(patch).round() as usize),
+            _ => self.offered(cell).iter().position(|(option, _)| *option == option_of_value(cell, (cell.param.get)(patch))),
         };
         draw_options(list, self.cell_panel(rows, cell, panel), &self.panel_options(cell, panel), current, hovered, panel.pressed, cell.icon);
     }

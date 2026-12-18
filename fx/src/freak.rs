@@ -8,7 +8,7 @@ use crate::bound::{Pace, Peak, Rider};
 use crate::compressor::slope_of;
 use crate::lfo_shape::{begun, seconds};
 use crate::silence::Silence;
-use crate::split::{self, DENORMAL, HOP, butterworth_q, cascade, coefficient_bits};
+use crate::split::{self, DENORMAL, butterworth_q, cascade, coefficient_bits};
 use crate::{Clock, Unit, diluted};
 use std::f64::consts::{FRAC_1_SQRT_2, FRAC_2_PI, FRAC_PI_2, FRAC_PI_4, PI, TAU};
 use std::ops::Mul;
@@ -854,7 +854,7 @@ impl Crossover {
         Crossover { sub: Default::default(), sub_sections: 0, bands: split::Crossover::new(fir, sample_rate), ear_low: Default::default(), ear_high: Default::default(), recent: [[0.0; 2]; 2] }
     }
 
-    fn split(&mut self, x: [f32; 2], tickle: f32, count: usize, f: &Filters, fir: &FirSplit) -> ([[f64; 2]; BANDS], [f32; 2], [f32; 2]) {
+    fn split(&mut self, x: [f32; 2], tickle: f32, count: usize, f: &Filters, fir: &FirSplit, was: Option<(&FirSplit, f32)>) -> ([[f64; 2]; BANDS], [f32; 2], [f32; 2]) {
         let (rest, fed, passed) = if self.sub_sections == 0 {
             let fed = [x[0] + tickle, x[1] + tickle];
             (fed.map(f64::from), fed, x.map(f64::from))
@@ -868,7 +868,7 @@ impl Crossover {
             (fed.map(f64::from), fed, passed)
         };
         self.recent = [self.recent[1], passed];
-        match self.bands.divide(fed, rest, count, &f.split, fir) {
+        match self.bands.divide(fed, rest, count, &f.split, fir, was) {
             (bands, Some(delayed)) => (bands, delayed, [delayed[0] + tickle, delayed[1] + tickle]),
             (bands, None) => (bands, fed, fed),
         }
@@ -1525,9 +1525,7 @@ struct Engine {
     count: usize,
     oversampled: Option<(bool, usize)>,
     crossover: Crossover,
-    fir: FirSplit,
-    until_hop: usize,
-    held_hz: Option<[f64; SPLITS]>,
+    taps: split::Taps,
     dry: [[Halfband; PASSES]; 2],
     align: [[[Halfband; 2]; PASSES]; BANDS],
     bands: [[Band; PASSES]; BANDS],
@@ -1541,7 +1539,7 @@ struct Engine {
 
 impl Engine {
     fn new(sample_rate: f64) -> Engine {
-        let fir = FirSplit::new(sample_rate);
+        let taps = split::Taps::new(sample_rate);
         Engine {
             sample_rate,
             smooth: smoothing(SMOOTH_SECONDS, sample_rate) as f32,
@@ -1559,10 +1557,8 @@ impl Engine {
             gains: None,
             count: 0,
             oversampled: None,
-            crossover: Crossover::new(&fir, sample_rate),
-            fir,
-            until_hop: 0,
-            held_hz: None,
+            crossover: Crossover::new(taps.fir(), sample_rate),
+            taps,
             dry: [[Halfband::default(); PASSES]; 2],
             align: [[[Halfband::default(); 2]; PASSES]; BANDS],
             bands: [[Band::new(sample_rate); PASSES]; BANDS],
@@ -1576,14 +1572,14 @@ impl Engine {
     }
 
     fn copy_from(&mut self, source: &Engine) {
-        let Engine { sample_rate, smooth, squeeze_smooth, level, level_settled_for, squeezes, presses, designed, filters, filters_settled_for, cut_design, cuts, timing, gains, count, oversampled, crossover, fir, until_hop, held_hz, dry, align, bands, dynamics, tone, tickle, bias_phase, ceiling_follow, ceiling_env } = source;
+        let Engine { sample_rate, smooth, squeeze_smooth, level, level_settled_for, squeezes, presses, designed, filters, filters_settled_for, cut_design, cuts, timing, gains, count, oversampled, crossover, taps, dry, align, bands, dynamics, tone, tickle, bias_phase, ceiling_follow, ceiling_env } = source;
         (self.sample_rate, self.smooth, self.squeeze_smooth) = (*sample_rate, *smooth, *squeeze_smooth);
         (self.level, self.level_settled_for, self.squeezes, self.presses) = (*level, *level_settled_for, *squeezes, *presses);
         (self.designed, self.filters, self.filters_settled_for, self.cut_design, self.cuts) = (*designed, *filters, *filters_settled_for, *cut_design, *cuts);
         (self.timing, self.gains, self.count, self.oversampled) = (*timing, *gains, *count, *oversampled);
         self.crossover.clone_from(crossover);
-        self.fir.clone_from(fir);
-        (self.until_hop, self.held_hz, self.dry, self.align, self.bands, self.tone) = (*until_hop, *held_hz, *dry, *align, *bands, *tone);
+        self.taps.clone_from(taps);
+        (self.dry, self.align, self.bands, self.tone) = (*dry, *align, *bands, *tone);
         for (mine, theirs) in self.dynamics.iter_mut().flatten().zip(dynamics.iter().flatten()) {
             mine.clone_from(theirs);
         }
@@ -1597,7 +1593,7 @@ impl Engine {
     fn rest(&mut self) {
         self.snap();
         self.crossover.rest();
-        (self.until_hop, self.held_hz) = (0, None);
+        self.taps.restart();
         self.dry = [[Halfband::default(); PASSES]; 2];
         self.align = [[[Halfband::default(); 2]; PASSES]; BANDS];
         self.bands = [[Band::new(self.sample_rate); PASSES]; BANDS];
@@ -1674,11 +1670,7 @@ impl Engine {
         let cut_target = self.cut_design.map(|tuned| tuned.coeffs);
         let cuts = *self.cuts.get_or_insert(cut_target);
         let cuts_move = approached(cuts, &cut_target, smooth) != cuts;
-        if let Some(hz) = self.held_hz
-            && (filters.split.linear || design.split.linear)
-        {
-            self.fir.design(&hz[..count - 1]);
-        }
+        self.taps.begin(count, &filters.split, &design.split);
         let bias_phase = *self.bias_phase.get_or_insert_with(|| begun(params.bias_lfo_phase, seconds(clock) * f64::from(params.bias_lfo_rate_hz as f32)).1);
         let gains = kept(&mut self.gains, squeezes.ceiling_bits(), || squeezes.ceiling_gains());
         let soloing = params.bands[..count].iter().any(|band| band.solo);
@@ -1736,14 +1728,7 @@ impl Engine {
         let count = k.count;
         let oversample = k.oversample;
         let most = k.most;
-        if self.until_hop == 0 {
-            self.held_hz = Some(k.filters.split.hz);
-            if k.filters.split.linear || k.design.split.linear {
-                self.fir.design(&k.filters.split.hz[..count - 1]);
-            }
-            self.until_hop = HOP;
-        }
-        self.until_hop -= 1;
+        let (fir, was) = self.taps.tick(count, &k.filters.split, &k.design.split);
         if k.level_moves {
             k.level.toward(&k.target, k.smooth);
         }
@@ -1768,7 +1753,7 @@ impl Engine {
         let swing = level.swing(k.bias_phase);
         k.bias_phase = wrap(k.bias_phase + f64::from(level.bias_lfo_rate) / self.sample_rate);
         k.tickle = -k.tickle;
-        let (split, plain_dry, heard) = self.crossover.split(x, k.tickle, count, filters, &self.fir);
+        let (split, plain_dry, heard) = self.crossover.split(x, k.tickle, count, filters, fir, was);
         let ear = self.crossover.listen(heard, count, filters);
         let mut wet_sum = Signal::Narrow([0.0; 2]);
         let mut dry_sum = [0.0f64; 2];

@@ -179,12 +179,12 @@ impl Crossover {
         filters.toward(target, a);
     }
 
-    pub(crate) fn divide(&mut self, fed: [f32; 2], rest: [f64; 2], count: usize, f: &Filters, fir: &FirSplit) -> ([[f64; 2]; BANDS], Option<[f32; 2]>) {
+    pub(crate) fn divide(&mut self, fed: [f32; 2], rest: [f64; 2], count: usize, f: &Filters, fir: &FirSplit, was: Option<(&FirSplit, f32)>) -> ([[f64; 2]; BANDS], Option<[f32; 2]>) {
         let bands = self.heard(rest, count, count, f);
         let [line_l, line_r] = &mut self.line;
         let windows = [line_l.push(fed[0]), line_r.push(fed[1])];
         if f.linear {
-            return (fir_bands(windows, count, fir).map(|band| band.map(f64::from)), Some([windows[0][fir.half()], windows[1][fir.half()]]));
+            return (eased_bands(windows, count, fir, was).map(|band| band.map(f64::from)), Some([windows[0][fir.half()], windows[1][fir.half()]]));
         }
         (bands, None)
     }
@@ -322,6 +322,77 @@ impl Voicing {
     }
 }
 
+pub(crate) struct Taps {
+    fir: FirSplit,
+    leaving: FirSplit,
+    easing: usize,
+    until_hop: usize,
+    held_hz: Option<[f64; SPLITS]>,
+}
+
+impl Clone for Taps {
+    fn clone(&self) -> Taps {
+        Taps { fir: self.fir.clone(), leaving: self.leaving.clone(), easing: self.easing, until_hop: self.until_hop, held_hz: self.held_hz }
+    }
+
+    fn clone_from(&mut self, source: &Taps) {
+        self.fir.clone_from(&source.fir);
+        self.leaving.clone_from(&source.leaving);
+        (self.easing, self.until_hop, self.held_hz) = (source.easing, source.until_hop, source.held_hz);
+    }
+}
+
+impl Taps {
+    pub(crate) fn new(sample_rate: f64) -> Taps {
+        let fir = FirSplit::new(sample_rate);
+        Taps { leaving: fir.clone(), fir, easing: 0, until_hop: 0, held_hz: None }
+    }
+
+    pub(crate) fn fir(&self) -> &FirSplit {
+        &self.fir
+    }
+
+    pub(crate) fn restart(&mut self) {
+        (self.easing, self.until_hop, self.held_hz) = (0, 0, None);
+    }
+
+    fn settle(&mut self) {
+        self.easing = 0;
+    }
+
+    pub(crate) fn begin(&mut self, count: usize, filters: &Filters, design: &Filters) {
+        if let Some(hz) = self.held_hz
+            && (filters.linear || design.linear)
+            && self.fir.differs(&hz[..count - 1])
+        {
+            self.easing = 0;
+            self.fir.design(&hz[..count - 1]);
+        }
+    }
+
+    pub(crate) fn tick(&mut self, count: usize, filters: &Filters, design: &Filters) -> (&FirSplit, Option<(&FirSplit, f32)>) {
+        if self.until_hop == 0 {
+            self.held_hz = Some(filters.hz);
+            if (filters.linear || design.linear) && self.fir.differs(&filters.hz[..count - 1]) {
+                if filters.linear {
+                    self.leaving.clone_from(&self.fir);
+                    self.easing = HOP;
+                }
+                self.fir.design(&filters.hz[..count - 1]);
+            }
+            self.until_hop = HOP;
+        }
+        self.until_hop -= 1;
+        let was = if self.easing > 0 {
+            self.easing -= 1;
+            Some((&self.leaving, 1.0 - self.easing as f32 / HOP as f32))
+        } else {
+            None
+        };
+        (&self.fir, was)
+    }
+}
+
 
 pub(crate) struct Split {
     sample_rate: f64,
@@ -331,18 +402,14 @@ pub(crate) struct Split {
     filters_settled_for: Option<Voicing>,
     count: usize,
     crossover: Crossover,
-    fir: FirSplit,
-    fir_was: FirSplit,
-    easing: usize,
-    until_hop: usize,
-    held_hz: Option<[f64; SPLITS]>,
+    taps: Taps,
     bands: [[Vec<f32>; 2]; BANDS],
     tickle: f32,
 }
 
 impl Split {
     pub(crate) fn new(sample_rate: f64, room: usize) -> Split {
-        let fir = FirSplit::new(sample_rate);
+        let taps = Taps::new(sample_rate);
         Split {
             sample_rate,
             smooth: smoothing(SMOOTH_SECONDS, sample_rate) as f32,
@@ -350,12 +417,8 @@ impl Split {
             filters: None,
             filters_settled_for: None,
             count: 0,
-            crossover: Crossover::new(&fir, sample_rate),
-            fir_was: fir.clone(),
-            fir,
-            easing: 0,
-            until_hop: 0,
-            held_hz: None,
+            crossover: Crossover::new(taps.fir(), sample_rate),
+            taps,
             bands: std::array::from_fn(|_| std::array::from_fn(|_| vec![0.0; room])),
             tickle: DENORMAL,
         }
@@ -371,9 +434,7 @@ impl Split {
 
     pub(crate) fn restart(&mut self) {
         self.crossover.rest();
-        self.easing = 0;
-        self.until_hop = 0;
-        self.held_hz = None;
+        self.taps.restart();
     }
 
     pub(crate) fn renew(&mut self) {
@@ -414,7 +475,7 @@ impl Split {
                 self.crossover.warm([*x, *y], tickle, run, &design);
             }
             self.tickle = tickle;
-            self.easing = 0;
+            self.taps.settle();
             self.filters = Some(design);
             self.filters_settled_for = Some(voicing);
             return;
@@ -422,38 +483,15 @@ impl Split {
         let glide = f64::from(self.smooth);
         let mut filters = *self.filters.get_or_insert(design);
         let filters_move = self.filters_settled_for != Some(voicing) && !filters.still(&design, glide);
-        if let Some(hz) = self.held_hz
-            && (filters.linear || design.linear)
-            && self.fir.differs(&hz[..count - 1])
-        {
-            self.easing = 0;
-            self.fir.design(&hz[..count - 1]);
-        }
+        self.taps.begin(count, &filters, &design);
         let mut tickle = self.tickle;
         for i in 0..n {
-            if self.until_hop == 0 {
-                self.held_hz = Some(filters.hz);
-                if (filters.linear || design.linear) && self.fir.differs(&filters.hz[..count - 1]) {
-                    if filters.linear {
-                        self.fir_was.clone_from(&self.fir);
-                        self.easing = HOP;
-                    }
-                    self.fir.design(&filters.hz[..count - 1]);
-                }
-                self.until_hop = HOP;
-            }
-            self.until_hop -= 1;
+            let (fir, was) = self.taps.tick(count, &filters, &design);
             if filters_move {
                 self.crossover.ease(&mut filters, &design, glide, true);
             }
             tickle = -tickle;
-            let was = if self.easing > 0 {
-                self.easing -= 1;
-                Some((&self.fir_was, 1.0 - self.easing as f32 / HOP as f32))
-            } else {
-                None
-            };
-            let split = self.crossover.split([l[i] + tickle, r[i] + tickle], count, run, &filters, &self.fir, was);
+            let split = self.crossover.split([l[i] + tickle, r[i] + tickle], count, run, &filters, fir, was);
             for (signal, split) in self.bands.iter_mut().zip(split).take(count) {
                 signal[0][i] = split[0];
                 signal[1][i] = split[1];

@@ -54,6 +54,7 @@ pub(super) struct Fader {
 
 impl Fader {
     pub(super) const UNITY: Fader = Fader { from: 1.0, to: 1.0, over: 0, done: 0 };
+    const SHUT: Fader = Fader { from: 0.0, to: 0.0, over: 0, done: 0 };
 
     pub(super) fn set(&mut self, gain: f32) {
         self.sweep(gain, gain, 0);
@@ -80,6 +81,64 @@ impl Fader {
 
     pub(super) fn advance(&mut self, frames: usize) {
         self.done = (self.done + frames).min(self.over);
+    }
+
+    pub(super) fn steady(&self) -> Option<f32> {
+        (self.done >= self.over).then_some(self.to)
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Sends {
+    levels: [Fader; SEND_COUNT],
+    owed: usize,
+}
+
+impl Sends {
+    const SHUT: Sends = Sends { levels: [Fader::SHUT; SEND_COUNT], owed: 0 };
+
+    fn catch_up(&mut self) {
+        for level in &mut self.levels {
+            level.advance(self.owed);
+        }
+        self.owed = 0;
+    }
+
+    fn step(&mut self, frames: usize) {
+        self.catch_up();
+        self.owed = frames;
+    }
+
+    pub(super) fn glide(&mut self, amounts: [f32; SEND_COUNT], frames: usize) {
+        self.catch_up();
+        for (level, amount) in self.levels.iter_mut().zip(amounts) {
+            level.glide(amount, frames);
+        }
+    }
+
+    pub(super) fn snap(&mut self, amounts: [f32; SEND_COUNT]) {
+        self.catch_up();
+        for (level, amount) in self.levels.iter_mut().zip(amounts) {
+            level.set(amount);
+        }
+    }
+
+    pub(super) fn set(&mut self, send: usize, amount: f32) {
+        self.catch_up();
+        if let Some(level) = self.levels.get_mut(send) {
+            level.set(amount);
+        }
+    }
+
+    fn settle(&mut self) {
+        self.catch_up();
+        for level in &mut self.levels {
+            level.settle();
+        }
+    }
+
+    pub(super) fn level(&self, send: usize) -> Option<&Fader> {
+        self.levels.get(send)
     }
 }
 
@@ -209,7 +268,7 @@ pub(crate) struct Strip {
     pub(super) inputs: u64,
     pub(super) cost: f32,
     pub(super) core_cost: f32,
-    pub(super) sends: [f32; SEND_COUNT],
+    pub(super) sends: Sends,
     pub(super) core_solo: Option<Alone>,
     pub(super) pass: u64,
     pub(super) plays: Vec<Play>,
@@ -266,7 +325,7 @@ pub(super) struct Signal<'a> {
 
 impl Strip {
     pub(super) const fn empty() -> Strip {
-        Strip { l: Vec::new(), r: Vec::new(), pre_l: Vec::new(), pre_r: Vec::new(), gain: Fader::UNITY, ride: Ride::STILL, heard: Gate::OPEN, pours: Gate::OPEN, unmuted: true, listened: false, doubled: false, group: None, members: 0, inputs: 0, cost: 0.0, core_cost: 0.0, sends: [0.0; SEND_COUNT], core_solo: None, pass: 0, plays: Vec::new(), gone: Vec::new(), gone_at: 0, waiting: None, out: Line::empty(), pre: Line::empty(), signal_l: Vec::new(), signal_r: Vec::new(), plan: None, twin: None }
+        Strip { l: Vec::new(), r: Vec::new(), pre_l: Vec::new(), pre_r: Vec::new(), gain: Fader::UNITY, ride: Ride::STILL, heard: Gate::OPEN, pours: Gate::OPEN, unmuted: true, listened: false, doubled: false, group: None, members: 0, inputs: 0, cost: 0.0, core_cost: 0.0, sends: Sends::SHUT, core_solo: None, pass: 0, plays: Vec::new(), gone: Vec::new(), gone_at: 0, waiting: None, out: Line::empty(), pre: Line::empty(), signal_l: Vec::new(), signal_r: Vec::new(), plan: None, twin: None }
     }
 
     pub(super) fn signal(&self) -> Signal<'_> {
@@ -286,6 +345,7 @@ impl Strip {
 
     pub(super) fn settle_mix(&mut self) {
         self.gain.settle();
+        self.sends.settle();
         self.ride.settle();
         self.heard.settle();
         self.pours.settle();
@@ -1023,6 +1083,7 @@ impl Table {
         let n = d.frames;
         strip.heard.step(n);
         strip.pours.step(n);
+        strip.sends.step(n);
         if strip.l.len() < n || strip.pre_l.len() < n || strip.signal_l.len() < n {
             strip.pass = d.generation;
             return;

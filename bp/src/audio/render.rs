@@ -644,8 +644,11 @@ impl Renderer {
             }
             let offset = strip.plan.as_ref().map_or(0, |plan| plan.to_returns);
             for (send, cell) in self.table.sends.iter().enumerate() {
-                let amount = strip.sends[send];
-                if amount <= 0.0 {
+                let Some(level) = strip.sends.level(send) else {
+                    continue;
+                };
+                let steady = level.steady();
+                if steady.is_some_and(|amount| amount <= 0.0) {
                     continue;
                 }
                 let Some(mut ret) = grab(&cell.strip) else {
@@ -660,10 +663,9 @@ impl Renderer {
                     ret.fed = generation;
                 }
                 let Return { l, r, .. } = &mut *ret;
-                if strip.heard.steady() {
-                    strip.out.add(offset, amount, &mut l[..n], &mut r[..n]);
-                } else {
-                    strip.out.add_by(offset, |i| amount * strip.heard.gain(i), &mut l[..n], &mut r[..n]);
+                match steady {
+                    Some(amount) if strip.heard.steady() => strip.out.add(offset, amount, &mut l[..n], &mut r[..n]),
+                    _ => strip.out.add_by(offset, |i| level.at(i) * strip.heard.gain(i), &mut l[..n], &mut r[..n]),
                 }
             }
         }

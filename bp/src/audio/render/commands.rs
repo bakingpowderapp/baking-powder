@@ -219,10 +219,15 @@ impl Renderer {
                 }
             }
             Message::Sends { track, amounts } => {
+                let span = mix_glide(self.sample_rate);
                 if let Some(cell) = self.table.tracks.get(track)
                     && let Some(mut strip) = hold(&cell.strip)
                 {
-                    strip.sends = amounts;
+                    if strip.unplayed() {
+                        strip.sends.snap(amounts);
+                    } else {
+                        strip.sends.glide(amounts, span);
+                    }
                 }
             }
             Message::Master { gain } if self.unplayed() => self.master.set(gain),

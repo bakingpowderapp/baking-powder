@@ -342,10 +342,8 @@ impl Renderer {
                 }
             }
             Aim::Send(send) => {
-                if let Some(mut strip) = hold(&cell.strip)
-                    && let Some(level) = strip.sends.get_mut(*send)
-                {
-                    *level = travel as f32;
+                if let Some(mut strip) = hold(&cell.strip) {
+                    strip.sends.set(*send, travel as f32);
                 }
             }
             Aim::Level(_) | Aim::Wet(_) | Aim::Knob { .. } => lane_row(&cell.rows, aim, travel),

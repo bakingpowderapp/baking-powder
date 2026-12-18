@@ -13,7 +13,6 @@ mod freak;
 mod gate;
 mod keyed;
 mod lfo_shape;
-mod net;
 mod parallel;
 pub mod params;
 mod phaser;
@@ -39,7 +38,6 @@ use sdk::param::{self, Knob, Patch};
 pub use params::Slot;
 pub use picture::{Picture, QUIET_STRIPS, Rebanded, STRIP_FLOOR_DB};
 pub use face::Readings;
-pub use net::Net;
 pub use parallel::Chain;
 pub use sidechain::{Heard, duck};
 use std::sync::OnceLock;
@@ -93,10 +91,6 @@ pub trait Unit {
 
     fn reach(&self) -> Option<usize> {
         (!self.holding()).then_some(0)
-    }
-
-    fn farthest(&self) -> usize {
-        0
     }
 
     fn feed(&mut self, _: &[f32], _: &[f32]) {}
@@ -292,12 +286,6 @@ macro_rules! effects {
             pub fn reach(&self) -> Option<usize> {
                 match self {
                     $(Effect::$kind(unit) => unit.reach(),)+
-                }
-            }
-
-            pub fn farthest(&self) -> usize {
-                match self {
-                    $(Effect::$kind(unit) => unit.farthest(),)+
                 }
             }
 

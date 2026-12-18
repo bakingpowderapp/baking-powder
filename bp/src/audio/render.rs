@@ -258,6 +258,8 @@ pub struct Renderer {
     measured: Option<(i64, i64)>,
     printing: Option<Vec<Vec<Printer>>>,
     between: Option<Interpolator>,
+    blown: Option<Blown>,
+    fused: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -395,6 +397,8 @@ impl Renderer {
             measured: None,
             printing: None,
             between: None,
+            blown: None,
+            fused: true,
         }
     }
 }
@@ -427,6 +431,10 @@ impl Renderer {
 
     pub(super) fn print(&mut self) {
         self.printing = Some(Vec::new());
+    }
+
+    pub(super) fn unfuse(&mut self) {
+        self.fused = false;
     }
 
     fn print_row(&mut self, track: usize, row: usize, stream: &Stream, line: Segment) {
@@ -637,16 +645,16 @@ impl Renderer {
         }
     }
 
-    pub(super) fn blend(&self, out_l: &mut [f32], out_r: &mut [f32], n: usize, d: &Dispatch) {
+    fn feeds(&self, n: usize, d: &Dispatch, mut each: impl FnMut(Host, &Line, usize)) {
         if self.solo.is_none() {
-            for cell in self.table.tracks.iter().take(self.count) {
+            for (index, cell) in self.table.tracks.iter().enumerate().take(self.count) {
                 let Some(strip) = peek(&cell.strip) else {
                     continue;
                 };
                 if strip.pass != d.generation || !strip.heard || strip.group.is_some() || strip.l.len() < n {
                     continue;
                 }
-                strip.out.add(strip.plan.as_ref().map_or(0, |plan| plan.to_master), 1.0, &mut out_l[..n], &mut out_r[..n]);
+                each(Host::Track(index), &strip.out, strip.plan.as_ref().map_or(0, |plan| plan.to_master));
             }
         }
         for (index, cell) in self.table.sends.iter().enumerate() {
@@ -659,8 +667,59 @@ impl Renderer {
             if ret.pass != d.generation || ret.l.len() < n {
                 continue;
             }
-            ret.line.add(ret.plan.to_master, 1.0, &mut out_l[..n], &mut out_r[..n]);
+            each(Host::Send(index), &ret.line, ret.plan.to_master);
         }
+    }
+
+    pub(super) fn blend(&self, out_l: &mut [f32], out_r: &mut [f32], n: usize, d: &Dispatch) {
+        self.feeds(n, d, |_, line, offset| line.add(offset, 1.0, &mut out_l[..n], &mut out_r[..n]));
+    }
+
+    fn member(&self, group: usize, n: usize, d: &Dispatch) -> Option<Host> {
+        let members = peek(&self.table.tracks.get(group)?.strip)?.members;
+        let mut loudest = (None, TRIP_LEVEL);
+        for member in bits(members).filter(|&member| member < self.count) {
+            let Some(strip) = self.table.tracks.get(member).and_then(|cell| peek(&cell.strip)) else {
+                continue;
+            };
+            if strip.pass != d.generation || !strip.pours {
+                continue;
+            }
+            let peak = strip.out.peak(strip.plan.as_ref().map_or(0, |plan| plan.to_group), n);
+            if peak > loudest.1 {
+                loudest = (Some(Host::Track(member)), peak);
+            }
+        }
+        loudest.0
+    }
+
+    fn loudest(&self, n: usize, d: &Dispatch) -> Host {
+        let mut loudest = (Host::Master, 0.0f32);
+        self.feeds(n, d, |host, line, offset| {
+            let peak = line.peak(offset, n);
+            if peak > loudest.1 {
+                loudest = (host, peak);
+            }
+        });
+        match loudest.0 {
+            Host::Track(group) => self.member(group, n, d).unwrap_or(loudest.0),
+            host => host,
+        }
+    }
+
+    fn driver(&mut self, n: usize, d: &Dispatch, gain: f32) -> Host {
+        let (mut l, mut r) = (std::mem::take(&mut self.master_signal_l), std::mem::take(&mut self.master_signal_r));
+        let fed = match (l.get_mut(..n), r.get_mut(..n)) {
+            (Some(l), Some(r)) => {
+                l.fill(0.0);
+                r.fill(0.0);
+                self.blend(l, r, n, d);
+                l.iter().chain(r.iter()).fold(0.0f32, |peak, sample| if sample.is_finite() { peak.max(sample.abs()) } else { f32::INFINITY })
+            }
+            _ => f32::INFINITY,
+        };
+        (self.master_signal_l, self.master_signal_r) = (l, r);
+        if fed * gain.abs() > TRIP_LEVEL { self.loudest(n, d) } else { Host::Master }
     }
 
     pub fn render(&mut self, out_l: &mut [f32], out_r: &mut [f32]) {
@@ -801,18 +860,43 @@ impl Renderer {
         let ticking = beat.and(Some(struck)).filter(|struck| self.click && struck.playing).map(|struck| struck.transport());
         self.metronome.render(&mut out_l[..n], &mut out_r[..n], heard, ticking);
         let splice = self.splice;
-        let (mut peak_l, mut peak_r) = (0.0f32, 0.0f32);
+        let over = fade_frames(self.sample_rate);
+        let mut blown = self.blown;
+        let caught = self.meters.fuse.caught().filter(|_| self.fused && blown.is_none());
+        let mut tripped = caught.map(|_| 0);
+        if caught.is_some() {
+            blown = Some(Blown::BEGUN);
+        }
+        let (mut peak_l, mut peak_r, mut most) = (0.0f32, 0.0f32, 0.0f32);
         for i in 0..n {
             let gain = self.master.at(i) * splice.gain(i);
-            let (a, b) = (finite(out_l[i] * gain), finite(out_r[i] * gain));
-            peak_l = peak_l.max(a.abs());
-            peak_r = peak_r.max(b.abs());
+            let (left, right) = (out_l[i] * gain, out_r[i] * gain);
+            let reach = if left.is_finite() && right.is_finite() { left.abs().max(right.abs()) } else { f32::INFINITY };
+            most = most.max(reach);
+            if reach > TRIP_LEVEL && blown.is_none() && self.fused {
+                blown = Some(Blown::BEGUN);
+                tripped = Some(i);
+            }
+            let hold = blown.as_mut().map_or(1.0, |blown| blown.hold(over));
+            let (a, b) = (finite(left), finite(right));
+            peak_l = peak_l.max((a * hold).abs());
+            peak_r = peak_r.max((b * hold).abs());
             if let Some(between) = &mut self.between {
                 between.push(f64::from(a), f64::from(b));
             }
-            out_l[i] = a.clamp(-1.0, 1.0);
-            out_r[i] = b.clamp(-1.0, 1.0);
+            out_l[i] = a.clamp(-1.0, 1.0) * hold;
+            out_r[i] = b.clamp(-1.0, 1.0) * hold;
         }
+        if let Some(frame) = tripped {
+            let host = caught.unwrap_or_else(|| self.driver(n, &d, self.master.at(frame)));
+            let cause = if caught.is_some() { Cause::Broken } else { Cause::Level(most) };
+            let word = self.meters.fuse.blow(Trip { host, cause, beat: struck.playing.then(|| struck.beat_at(struck.from.max(heard + frame as i64)).max(0.0)) });
+            blown = blown.map(|blown| blown.named(word));
+        }
+        if let Some(word) = blown.and_then(|blown| blown.spent(over)) {
+            self.meters.fuse.spend(word);
+        }
+        self.blown = blown;
         self.splice = splice.advanced(n);
         self.master.advance(n);
         self.meters.master.raise(peak_l, peak_r);

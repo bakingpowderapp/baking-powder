@@ -6,6 +6,38 @@ const METER_FLOOR: f32 = 1e-4;
 
 const CLIP_HOLD_SECONDS: f32 = 1.5;
 
+const WARN_LEVEL: f32 = 1.995_262_3;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Light {
+    Off,
+    Clip,
+    Warn,
+}
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct Hold {
+    clip: f32,
+    warn: f32,
+}
+
+impl Hold {
+    fn held(self, peak: f32, seconds: f32) -> Hold {
+        let next = |hold: f32, level: f32| if peak >= level { CLIP_HOLD_SECONDS } else { (hold - seconds).max(0.0) };
+        Hold { clip: next(self.clip, 1.0), warn: next(self.warn, WARN_LEVEL) }
+    }
+
+    fn light(self) -> Light {
+        if self.warn > 0.0 {
+            Light::Warn
+        } else if self.clip > 0.0 {
+            Light::Clip
+        } else {
+            Light::Off
+        }
+    }
+}
+
 const LOAD_FALL_PER_SECOND: f32 = 0.5;
 
 fn settled(level: (f32, f32), peak: (f32, f32), fall: f32) -> (f32, f32) {
@@ -16,13 +48,8 @@ fn settled(level: (f32, f32), peak: (f32, f32), fall: f32) -> (f32, f32) {
     (settle(level.0, peak.0), settle(level.1, peak.1))
 }
 
-fn held(hold: (f32, f32), peak: (f32, f32), seconds: f32) -> (f32, f32) {
-    let next = |hold: f32, peak: f32| if peak >= 1.0 { CLIP_HOLD_SECONDS } else { (hold - seconds).max(0.0) };
-    (next(hold.0, peak.0), next(hold.1, peak.1))
-}
-
-fn lit(hold: (f32, f32)) -> (bool, bool) {
-    (hold.0 > 0.0, hold.1 > 0.0)
+fn lit(hold: (Hold, Hold)) -> (Light, Light) {
+    (hold.0.light(), hold.1.light())
 }
 
 fn eased(load: f32, peak: f32, seconds: f32) -> f32 {
@@ -85,6 +112,9 @@ impl Audio {
         self.link.commit();
         self.link.flush();
         self.reclaim();
+        if self.meters.fuse.spent() == self.blown {
+            self.mend(self.blown);
+        }
         let rendered = self.seer.poll();
         self.deliver(rendered);
         let twins = self.twin_seer.poll();
@@ -108,7 +138,7 @@ impl Audio {
         }
         changed |= watched(&self.meters, Host::Master, &self.master.rack, fall_db, &mut self.master.gauges, &mut self.master.signals, &mut self.master.strips);
         let peak = self.meters.master.take();
-        let clip_hold = held(self.clip_hold, peak, seconds);
+        let clip_hold = (self.clip_hold.0.held(peak.0, seconds), self.clip_hold.1.held(peak.1, seconds));
         let level = settled(self.master.level, peak, fall);
         changed |= lit(clip_hold) != lit(self.clip_hold) || level != self.master.level;
         self.clip_hold = clip_hold;
@@ -267,12 +297,12 @@ impl Audio {
         self.master.level
     }
 
-    pub fn clip(&self) -> (bool, bool) {
+    pub fn clip(&self) -> (Light, Light) {
         lit(self.clip_hold)
     }
 
     pub fn clear_clip(&mut self) {
-        self.clip_hold = (0.0, 0.0);
+        self.clip_hold = (Hold::default(), Hold::default());
     }
 
     pub fn dropouts(&self) -> u32 {

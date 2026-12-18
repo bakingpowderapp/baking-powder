@@ -918,10 +918,6 @@ impl Unit for Delay {
         (!self.holding()).then_some(self.reach)
     }
 
-    fn farthest(&self) -> usize {
-        Delay::longest_reach(self.sample_rate)
-    }
-
     fn process(&mut self, l: &mut [f32], r: &mut [f32], params: &params::Delay, wet: f32, clock: &Clock) {
         sanitize(l, r);
         let sr = self.sample_rate;

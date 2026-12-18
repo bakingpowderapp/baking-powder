@@ -30,6 +30,7 @@ impl App {
         }
         self.draw_ask();
         self.draw_export();
+        self.draw_fuse();
         self.list.fills()
     }
 

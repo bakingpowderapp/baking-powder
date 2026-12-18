@@ -35,6 +35,7 @@ const ASK_W: i32 = 400;
 const WAVE_LANE_ROWS: i32 = 2;
 const WAVE_ZOOM_SPAN: i32 = 2;
 const ASK_H: i32 = 2 * BORDER + 2 * TEXT_PAD + font::GLYPH_H * (TEXT_SCALE + ASK_NAME_SCALE + face::LABEL_SCALE) + 2 * ASK_LEADING;
+const FUSE_H: i32 = 2 * BORDER + 2 * TEXT_PAD + font::GLYPH_H * (TEXT_SCALE + ASK_NAME_SCALE + 2 * face::LABEL_SCALE) + 3 * ASK_LEADING;
 const EXPORT_BAR_H: i32 = RAIL_H - BORDER;
 const EXPORT_H: i32 = 2 * BORDER + 2 * TEXT_PAD + font::GLYPH_H * (TEXT_SCALE + ASK_NAME_SCALE) + 2 * ASK_LEADING + EXPORT_BAR_H;
 pub(super) const CANCEL: &str = "CANCEL";
@@ -643,6 +644,21 @@ impl App {
     pub(super) fn export_button(&self) -> Rect {
         let rect = self.export_rect();
         Rect::new(rect.x, rect.y + EXPORT_H - BORDER, rect.w, RAIL_H + BORDER)
+    }
+
+    pub(super) fn fuse_rect(&self) -> Rect {
+        let h = FUSE_H + RAIL_H;
+        Rect::new((self.width - ASK_W) / 2, (self.height - h) / 2, ASK_W, h)
+    }
+
+    pub(super) fn fuse_message(&self) -> Rect {
+        let rect = self.fuse_rect();
+        Rect::new(rect.x, rect.y, rect.w, FUSE_H)
+    }
+
+    pub(super) fn fuse_button(&self) -> Rect {
+        let rect = self.fuse_rect();
+        Rect::new(rect.x, rect.y + FUSE_H - BORDER, rect.w, RAIL_H + BORDER)
     }
 
     pub(super) fn save_panel(&self, labels: &[&str]) -> face::Popup {

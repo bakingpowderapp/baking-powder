@@ -36,7 +36,7 @@ impl Renderer {
             }
             return;
         }
-        if self.pending[..ready].iter().any(|message| matches!(message, Message::Split) || (self.playing && matches!(message, Message::Timing(plan) if plan.moves))) {
+        if self.pending[..ready].iter().any(|message| matches!(message, Message::Split | Message::Mend(_)) || (self.playing && matches!(message, Message::Timing(plan) if plan.moves))) {
             self.ready = ready;
             self.splice = self.splice.down();
             return;
@@ -150,6 +150,7 @@ impl Renderer {
             Message::Clear => self.clear_all(),
             Message::Row { host, index, row } => self.set_row(host, index, row),
             Message::RenewRow { host, index, insert } => self.renew_row(host, index, insert),
+            Message::Mend(fresh) => self.mend(fresh),
             Message::InsertRow { host, index, insert, joins } => self.insert_row(host, index, insert, joins),
             Message::RemoveRow { host, index } => self.remove_row(host, index),
             Message::MoveRow { host, from, to } => self.move_row(host, from, to),
@@ -545,6 +546,22 @@ impl Renderer {
         self.retire(Displaced::Insert(insert));
     }
 
+    fn mend(&mut self, mut fresh: Vec<(Host, usize, Insert)>) {
+        for (host, index, insert) in &mut fresh {
+            if let Some(Some(held)) = self.row(*host, *index).as_deref_mut() {
+                held.mend(insert, self.sample_rate);
+            }
+        }
+        self.retire(Displaced::Mended(fresh));
+        self.reset_lines();
+        let tracks = self.table.tracks.iter().take(self.count).map(|cell| &cell.rows);
+        let sends = self.table.sends.iter().map(|cell| &cell.rows);
+        for rows in tracks.chain(sends).chain(std::iter::once(&self.table.master)) {
+            silence_rows(rows);
+        }
+        self.blown = None;
+    }
+
     fn land(&self, host: Host, index: usize, mut vision: Box<Vision>, twin: bool) {
         let spare = match self.row(host, index).as_deref_mut() {
             Some(Some(Insert::Effect { slot, twin: Some(double), .. })) if twin && slot.reverse_band().is_some() => double.vision.replace(vision),
@@ -683,6 +700,23 @@ fn release_rows(rows: &Rows) {
             Some(Insert::Midi { runner, stream, .. }) => runner.release(stream.as_mut()),
             Some(Insert::Core { core, .. }) => core.release_all(),
             Some(Insert::Effect { .. } | Insert::Bus { .. }) => {}
+            None => break,
+        }
+    }
+}
+
+fn silence_rows(rows: &Rows) {
+    for row in rows {
+        let Some(mut row) = grab(row) else {
+            continue;
+        };
+        match row.as_mut() {
+            Some(Insert::Core { core, l, r, .. }) => {
+                core.silence();
+                l.fill(0.0);
+                r.fill(0.0);
+            }
+            Some(Insert::Midi { .. } | Insert::Effect { .. } | Insert::Bus { .. }) => {}
             None => break,
         }
     }

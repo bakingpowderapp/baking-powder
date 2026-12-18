@@ -118,7 +118,7 @@ fn apply(pass: &Pass, insert: &mut Insert, position: usize, l: &mut [f32], r: &m
             gauge.store(step_gauge(None), Ordering::Relaxed);
         }
         Insert::Bus { master, .. } => gauges.restart(position, *master),
-        Insert::Effect { slot, unit, net, vision, capture, warm, .. } => {
+        Insert::Effect { slot, unit, vision, capture, warm, .. } => {
             if let Some(capture) = capture {
                 capture.record(l, r);
             }
@@ -130,19 +130,20 @@ fn apply(pass: &Pass, insert: &mut Insert, position: usize, l: &mut [f32], r: &m
             if heard {
                 let clock = d.behind(upstream, pass.segments);
                 let routed = chain.is_some();
-                net.guard(slot, unit, l, r, |unit, l, r| {
-                    match (chain, pass.measured.filter(|_| slot.kind().meters_reduction())) {
-                        (Some(chain), _) => unit.route(l, r, slot, &clock, chain),
-                        (None, Some((from, to))) => {
-                            let edge = |frame: i64| (frame + upstream as i64 - d.now).clamp(0, n as i64) as usize;
-                            measure(unit, slot, l, r, &clock, (edge(from), edge(to)), |level| gauges.hold(position, level));
-                        }
-                        (None, None) => unit.process(l, r, slot, &clock),
+                match (chain, pass.measured.filter(|_| slot.kind().meters_reduction())) {
+                    (Some(chain), _) => unit.route(l, r, slot, &clock, chain),
+                    (None, Some((from, to))) => {
+                        let edge = |frame: i64| (frame + upstream as i64 - d.now).clamp(0, n as i64) as usize;
+                        measure(unit, slot, l, r, &clock, (edge(from), edge(to)), |level| gauges.hold(position, level));
                     }
-                    if let Some((vision, beat)) = vision.as_deref_mut().zip(clock.beat.map(|beat| beat.at(0))) {
-                        vision.lay(beat, l, r, (slot.wet * slot.reverse_level()) as f32);
-                    }
-                });
+                    (None, None) => unit.process(l, r, slot, &clock),
+                }
+                if let Some((vision, beat)) = vision.as_deref_mut().zip(clock.beat.map(|beat| beat.at(0))) {
+                    vision.lay(beat, l, r, (slot.wet * slot.reverse_level()) as f32);
+                }
+                if scrub(l, r) {
+                    pass.meters.fuse.catch(pass.host);
+                }
                 if routed {
                     warm.reached(slot.latency(clock.sample_rate) + unit.reach().unwrap_or(0));
                 }
@@ -183,7 +184,7 @@ fn measure(unit: &mut Effect, slot: &fx::Slot, l: &mut [f32], r: &mut [f32], clo
     }
 }
 
-fn twin_apply(insert: &mut Insert, d: &Dispatch, segments: &Segments, measured: Option<(i64, i64)>, l: &mut [f32], r: &mut [f32], upstream: usize, chain: Option<&mut fx::Chain>) -> bool {
+fn twin_apply(pass: &Pass, insert: &mut Insert, l: &mut [f32], r: &mut [f32], upstream: usize, chain: Option<&mut fx::Chain>) -> bool {
     let Insert::Effect { slot, vision, twin, .. } = insert else {
         return true;
     };
@@ -194,22 +195,24 @@ fn twin_apply(insert: &mut Insert, d: &Dispatch, segments: &Segments, measured: 
         return true;
     }
     let n = l.len();
-    let clock = d.behind(upstream, segments);
-    let Twin { unit, net, warm, level, vision: seen } = twin;
+    let d = pass.d;
+    let clock = d.behind(upstream, pass.segments);
+    let Twin { unit, warm, level, vision: seen } = twin;
     let routed = chain.is_some();
-    net.guard(slot, unit, l, r, |unit, l, r| {
-        match (chain, measured.filter(|_| slot.kind().meters_reduction())) {
-            (Some(chain), _) => unit.route(l, r, slot, &clock, chain),
-            (None, Some((from, to))) => {
-                let edge = |frame: i64| (frame + upstream as i64 - d.now).clamp(0, n as i64) as usize;
-                measure(unit, slot, l, r, &clock, (edge(from), edge(to)), |_| {});
-            }
-            (None, None) => unit.process(l, r, slot, &clock),
+    match (chain, pass.measured.filter(|_| slot.kind().meters_reduction())) {
+        (Some(chain), _) => unit.route(l, r, slot, &clock, chain),
+        (None, Some((from, to))) => {
+            let edge = |frame: i64| (frame + upstream as i64 - d.now).clamp(0, n as i64) as usize;
+            measure(unit, slot, l, r, &clock, (edge(from), edge(to)), |_| {});
         }
-        if let Some((vision, beat)) = seen.as_deref().or(vision.as_deref()).zip(clock.beat.map(|beat| beat.at(0))) {
-            vision.lay_with(level, beat, l, r, (slot.wet * slot.reverse_level()) as f32);
-        }
-    });
+        (None, None) => unit.process(l, r, slot, &clock),
+    }
+    if let Some((vision, beat)) = seen.as_deref().or(vision.as_deref()).zip(clock.beat.map(|beat| beat.at(0))) {
+        vision.lay_with(level, beat, l, r, (slot.wet * slot.reverse_level()) as f32);
+    }
+    if scrub(l, r) {
+        pass.meters.fuse.catch(pass.host);
+    }
     if routed {
         warm.reached(slot.latency(clock.sample_rate) + unit.reach().unwrap_or(0));
     }
@@ -217,7 +220,7 @@ fn twin_apply(insert: &mut Insert, d: &Dispatch, segments: &Segments, measured: 
     true
 }
 
-fn twin_group(rows: &Rows, head: &mut Insert, group: &Group, d: &Dispatch, segments: &Segments, measured: Option<(i64, i64)>, l: &mut [f32], r: &mut [f32], upstream: usize, mut plan: Option<&mut TrackPlan>) -> bool {
+fn twin_group(pass: &Pass, rows: &Rows, head: &mut Insert, group: &Group, l: &mut [f32], r: &mut [f32], upstream: usize, mut plan: Option<&mut TrackPlan>) -> bool {
     let (mut whole, mut ran) = (true, 0u64);
     let mut play = |at: usize, insert: &mut Insert, l: &mut [f32], r: &mut [f32]| {
         let (upstream, before) = match plan.as_deref_mut().and_then(|plan| plan.rows.get_mut(at)) {
@@ -227,12 +230,12 @@ fn twin_group(rows: &Rows, head: &mut Insert, group: &Group, d: &Dispatch, segme
             }
             None => (0, 0),
         };
-        whole &= twin_apply(insert, d, segments, measured, l, r, upstream, None);
+        whole &= twin_apply(pass, insert, l, r, upstream, None);
         ran |= 1 << at;
         before
     };
-    let mut chain = |band: usize, l: &mut [f32], r: &mut [f32]| run_band(rows, group.bands[band].clone(), d.clock.sample_rate, l, r, &mut play);
-    let routed = twin_apply(head, d, segments, measured, l, r, upstream, Some(&mut chain));
+    let mut chain = |band: usize, l: &mut [f32], r: &mut [f32]| run_band(rows, group.bands[band].clone(), pass.d.clock.sample_rate, l, r, &mut play);
+    let routed = twin_apply(pass, head, l, r, upstream, Some(&mut chain));
     for at in group.rows().filter(|at| ran & (1 << at) == 0) {
         if let Some(planned) = plan.as_deref_mut().and_then(|plan| plan.rows.get_mut(at)) {
             planned.twin_before.rest();
@@ -241,7 +244,7 @@ fn twin_group(rows: &Rows, head: &mut Insert, group: &Group, d: &Dispatch, segme
     routed && whole
 }
 
-pub(super) fn run_twin(rows: &Rows, d: &Dispatch, segments: &Segments, measured: Option<(i64, i64)>, l: &mut [f32], r: &mut [f32], (aside_l, aside_r): (&mut [f32], &mut [f32]), mut plan: Option<&mut TrackPlan>) -> bool {
+pub(super) fn run_twin(rows: &Rows, pass: &Pass, l: &mut [f32], r: &mut [f32], (aside_l, aside_r): (&mut [f32], &mut [f32]), mut plan: Option<&mut TrackPlan>) -> bool {
     let n = l.len();
     let (mut split, mut whole) = (None, true);
     let mut next = 0;
@@ -261,17 +264,17 @@ pub(super) fn run_twin(rows: &Rows, d: &Dispatch, segments: &Segments, measured:
         }
         if let Some(group) = Group::of(insert, position) {
             next = group.end;
-            whole &= twin_group(rows, insert, &group, d, segments, measured, l, r, upstream, plan.as_deref_mut());
+            whole &= twin_group(pass, rows, insert, &group, l, r, upstream, plan.as_deref_mut());
             continue;
         }
         let fold = planned.and_then(|planned| planned.folds.iter_mut().find(|fold| fold.core == position));
         match insert {
-            Insert::Effect { .. } => whole &= twin_apply(insert, d, segments, measured, l, r, upstream, None),
-            Insert::Core { layer, l: core_l, r: core_r, pass, .. } => {
+            Insert::Effect { .. } => whole &= twin_apply(pass, insert, l, r, upstream, None),
+            Insert::Core { layer, l: core_l, r: core_r, pass: rendered, .. } => {
                 if let Some(fold) = fold {
                     fold.twin_sum.apply(l, r);
                 }
-                if *pass == d.generation {
+                if *rendered == pass.d.generation {
                     pour_core(layer, core_l, core_r, l, r);
                 }
             }
@@ -491,13 +494,11 @@ pub(in crate::audio) fn each_runner(table: &Table, count: usize, track: usize, m
 pub(in crate::audio) fn restart_rows(rows: &Rows, cold: bool) {
     for row in rows {
         if let Some(mut row) = grab(row)
-            && let Some(Insert::Effect { unit, net, warm, twin, .. }) = row.as_mut()
+            && let Some(Insert::Effect { unit, warm, twin, .. }) = row.as_mut()
         {
             unit.restart();
-            net.restart();
             if let Some(twin) = twin.as_deref_mut() {
                 twin.unit.restart();
-                twin.net.restart();
             }
             if cold {
                 *warm = Warm::SETTLED;

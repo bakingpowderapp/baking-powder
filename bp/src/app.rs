@@ -1,4 +1,4 @@
-use crate::audio::{self, Audio, CoreSolo, Renderer, Seer};
+use crate::audio::{self, Audio, CoreSolo, Light, Renderer, Seer};
 use crate::browser::{self, Browser, Found, Ghost, Lifted, Under};
 use coresynth::tv::{self, Shown, Stage, Tv, Which};
 use sdk::division::Division;
@@ -78,6 +78,7 @@ mod drags;
 mod ducks;
 mod edit;
 mod files;
+mod fuse;
 mod ghosts;
 mod generator;
 mod input;
@@ -115,6 +116,7 @@ const TRACK: &str = "TRACK";
 const ROW: &str = "ROW";
 const DEFAULT: &str = "DEFAULT";
 const LOAD: &str = "LOAD";
+const UNLIT: (Light, Light) = (Light::Off, Light::Off);
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Menu {
@@ -451,6 +453,8 @@ pub struct App {
     stock: Option<presets::StockPanel>,
     notice: Option<Notice>,
     ask: Option<files::Ask>,
+    fused: Option<fuse::Fused>,
+    tripped: Option<audio::Trip>,
     picture: Picture,
     tv: Tv,
     lane_sketch: Sketch,

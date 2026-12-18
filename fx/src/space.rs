@@ -67,10 +67,6 @@ impl Unit for Space {
         Some(FILTER)
     }
 
-    fn farthest(&self) -> usize {
-        FILTER
-    }
-
     fn new(sample_rate: f64, max_frames: usize) -> Space {
         let grid = Grid::new(sample_rate);
         let mut kernel = Kernel::default();

@@ -96,6 +96,7 @@ impl App {
             audio.aim(Scope::Output, output);
             audio.tick(seconds)
         }) | self.tick_deepest(seconds);
+        let tripped = self.tick_fuse();
         let playing = self.playing;
         let curving = self.audio.as_ref().is_some_and(Audio::curving);
         if self.audio.as_mut().is_some_and(|audio| audio.settled(playing)) {
@@ -113,7 +114,7 @@ impl App {
             self.bounce(seconds);
             return true;
         }
-        meters || self.playing || panned || blinked || self.pool.audition.is_some() || self.lfo_shown() || exporting || served || curving
+        meters || tripped || self.playing || panned || blinked || self.pool.audition.is_some() || self.lfo_shown() || exporting || served || curving
     }
 
     pub(super) fn typed_mut(&mut self) -> impl Iterator<Item = &mut Typed> {
@@ -180,6 +181,7 @@ impl App {
             }
         }
         self.playing = true;
+        self.tripped = None;
         self.playhead = from;
         if !self.grips.is_empty() {
             self.grips.clear();

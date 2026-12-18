@@ -487,6 +487,7 @@ fn render(recipe: &Recipe, sample_rate: f64, seen: (f64, f64), known: &Analyses,
             None => {
                 let (mut audio, mut renderer) = Audio::open(sample_rate, BLOCK, Seer::Blind);
                 renderer.patient();
+                renderer.unfuse();
                 renderer.start_workers(helpers(), || None);
                 audio.adopt(known);
                 audio.sync(project, recipe.solo, &[], &recipe.waves);

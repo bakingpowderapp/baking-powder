@@ -4,6 +4,9 @@ use std::cell::Cell;
 mod meters;
 mod sync;
 
+pub use meters::Light;
+use meters::Hold;
+
 pub(super) use sync::plays;
 
 const QUEUE: usize = 4096;
@@ -88,7 +91,9 @@ pub struct Audio {
     solo: Option<usize>,
     metronome: bool,
     range: Option<(f64, f64)>,
-    clip_hold: (f32, f32),
+    clip_hold: (Hold, Hold),
+    blown: u64,
+    mended: u64,
     load: f32,
     analyzer: Analyzer,
     spectra: [Spectrum; SCOPES],
@@ -208,6 +213,7 @@ impl Audio {
             sequenced: (0..TRACKS).map(|_| std::array::from_fn(|_| Lane::UNCLOCKED.cells())).collect(),
             preview_progress: unpublished(),
             rehearsal_beat: unpublished(),
+            fuse: Fuse::new(),
         });
         let playhead = Arc::new(AtomicU64::new(pack(0.0, 0, 0)));
         let lids = if matches!(seer, Seer::Thread { .. }) { Lids::spawn() } else { Lids::default() };
@@ -233,7 +239,9 @@ impl Audio {
             solo: None,
             metronome: false,
             range: None,
-            clip_hold: (0.0, 0.0),
+            clip_hold: (Hold::default(), Hold::default()),
+            blown: 0,
+            mended: 0,
             load: 0.0,
             analyzer: Analyzer::new(sample_rate),
             spectra: std::array::from_fn(|_| Spectrum::new()),
@@ -268,6 +276,7 @@ impl Audio {
                 Displaced::Rack(rack) => drop(rack),
                 Displaced::Buffer(buffer) => drop(buffer),
                 Displaced::Insert(insert) => drop(insert),
+                Displaced::Mended(rows) => drop(rows),
                 Displaced::Plays(plays) => drop(plays),
                 Displaced::Preview(cue) => drop(cue),
                 Displaced::Rehearsal(rehearsal) => drop(rehearsal),
@@ -322,11 +331,34 @@ impl Audio {
     pub fn play(&mut self, from: f64) {
         self.plays = self.plays.wrapping_add(1);
         self.from = from;
+        self.mend(self.blown);
         self.link.send(Message::Play { from });
     }
 
     pub fn stop(&self) {
         self.link.send(Message::Stop);
+    }
+
+    pub fn tripped(&mut self) -> Option<Trip> {
+        let word = self.meters.fuse.blown();
+        if word == self.blown {
+            return None;
+        }
+        self.blown = word;
+        Some(self.meters.fuse.trip(word))
+    }
+
+    fn mend(&mut self, blown: u64) {
+        if blown == self.mended {
+            return;
+        }
+        self.mended = blown;
+        let link = &self.link;
+        let tracks = self.tracks.iter().enumerate().map(|(index, mirror)| (Host::Track(index), &mirror.rack, mirror.twinned));
+        let sends = self.sends.iter().enumerate().map(|(index, mirror)| (Host::Send(index), &mirror.rack, false));
+        let racks = tracks.chain(sends).chain(std::iter::once((Host::Master, &self.master.rack, false)));
+        let fresh = racks.flat_map(|(host, rack, twinned)| rack.iter().enumerate().filter(|(_, row)| row.is_effect()).map(move |(index, row)| (host, index, link.insert(*row, twinned))));
+        link.send(Message::Mend(fresh.collect()));
     }
 
     pub fn preview(&self, cue: Option<Box<Cue>>) {

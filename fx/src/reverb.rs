@@ -1104,11 +1104,6 @@ impl Unit for Reverb {
         (!self.holding()).then_some(self.reach.max(self.tap_reach))
     }
 
-    fn farthest(&self) -> usize {
-        let taps = ((params::Reverb::MAX_TAP_MS + params::Reverb::MAX_CROSS_MS) * 0.001 * self.sample_rate).ceil() as usize + 1;
-        Reverb::longest_reach(self.sample_rate, &self.plate).max(taps)
-    }
-
     fn process(&mut self, l: &mut [f32], r: &mut [f32], params: &params::Reverb, wet: f32, clock: &Clock) {
         dsp::sanitize(l, r);
         let quiet = Silence::trailing(l, r);

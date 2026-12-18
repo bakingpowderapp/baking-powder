@@ -345,10 +345,6 @@ impl Unit for Time {
         Some(self.current.iter().chain(&self.old).map(|voice| voice.lag.ceil() as usize).max().unwrap_or(0))
     }
 
-    fn farthest(&self) -> usize {
-        (LONGEST_LAG_SECONDS * self.sample_rate).ceil() as usize
-    }
-
     fn restart(&mut self) {
         self.ring_l.clear();
         self.ring_r.clear();

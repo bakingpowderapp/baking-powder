@@ -514,15 +514,15 @@ impl App {
             self.list.fill(self.trim_zone(), Tone::Ink375);
         }
         let (level, clip) = match (&self.audio, self.monitored) {
-            (Some(audio), Some(Host::Send(send))) => (audio.send_level(send), (false, false)),
+            (Some(audio), Some(Host::Send(send))) => (audio.send_level(send), UNLIT),
             (Some(audio), _) => (audio.master_level(), audio.clip()),
-            (None, _) => ((0.0, 0.0), (false, false)),
+            (None, _) => ((0.0, 0.0), UNLIT),
         };
         self.draw_levels(inner, level, clip, CONTROL_BORDER);
         if self.monitored_send().is_none() {
             self.draw_send_levels(inner);
         }
-        self.draw_handle(inner, self.automated_gain(host));
+        self.draw_lit_handle(inner, self.automated_gain(host), clip, CONTROL_BORDER);
         if self.automated(host) {
             face::draw_dot(&mut self.list, inner.x + inner.w - MASTER_DOT_INSET - face::DOT, inner.y + MASTER_DOT_INSET);
         }

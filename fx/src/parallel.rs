@@ -261,10 +261,6 @@ impl Unit for Parallel {
         Some(self.reach)
     }
 
-    fn farthest(&self) -> usize {
-        params::Parallel::longest(self.sample_rate)
-    }
-
     fn strips(&self) -> [[f32; 2]; params::FREAK_BANDS] {
         self.strips
     }

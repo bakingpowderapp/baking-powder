@@ -162,7 +162,7 @@ impl App {
     }
 
     pub(super) fn scroll(&mut self, x: i32, y: i32, dx: i32, dy: i32, notches: Option<(i32, i32)>) -> bool {
-        if self.ask.is_some() || self.disk.exporting.is_some() {
+        if self.fused.is_some() || self.ask.is_some() || self.disk.exporting.is_some() {
             return false;
         }
         let changed = self.scrolled(x, y, dx, dy, notches);
@@ -312,6 +312,10 @@ impl App {
     }
 
     pub(super) fn press(&mut self, x: i32, y: i32, clicks: i32) -> bool {
+        if self.fused.take().is_some() {
+            self.rehover(x, y);
+            return true;
+        }
         let target = self.hover_at(x, y);
         if self.disk.exporting.is_some() {
             if target == Hover::Cancel {
@@ -591,7 +595,7 @@ impl App {
     }
 
     fn busy(&self) -> bool {
-        self.screen != Screen::Main || self.dragging() || self.ask.is_some() || self.disk.exporting.is_some() || self.open_list().is_some()
+        self.screen != Screen::Main || self.dragging() || self.fused.is_some() || self.ask.is_some() || self.disk.exporting.is_some() || self.open_list().is_some()
     }
 
     pub(super) fn middle_press(&mut self, x: i32, y: i32) -> bool {
@@ -675,6 +679,9 @@ impl App {
     }
 
     pub(super) fn hover_at(&self, x: i32, y: i32) -> Hover {
+        if self.fused.is_some() {
+            return if tile_inner(self.fuse_button()).contains(x, y) { Hover::Confirm } else { Hover::Nothing };
+        }
         if self.disk.exporting.is_some() {
             return if tile_inner(self.export_button()).contains(x, y) { Hover::Cancel } else { Hover::Nothing };
         }

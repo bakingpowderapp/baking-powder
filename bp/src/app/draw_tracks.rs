@@ -438,7 +438,7 @@ impl App {
             self.list.fill(inner, Tone::Ink375);
         }
         let level = self.audio.as_ref().map_or((0.0, 0.0), |audio| audio.level(track));
-        self.draw_fader(inner, self.automated_gain(Host::Track(track)), level, (false, false), 0);
+        self.draw_fader(inner, self.automated_gain(Host::Track(track)), level, UNLIT, 0);
         if std::iter::once(track).chain(self.project.members_of(track)).any(|held| self.automated(Host::Track(held))) {
             face::draw_dot(&mut self.list, inner.x + inner.w - face::DOT_INSET - face::DOT, inner.y + face::DOT_INSET);
         }

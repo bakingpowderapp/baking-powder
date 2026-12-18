@@ -55,6 +55,8 @@ impl App {
             stock: None,
             notice: None,
             ask: None,
+            fused: None,
+            tripped: None,
             picture: Picture::new(),
             tv: Tv::new(),
             lane_sketch: Sketch::new(),

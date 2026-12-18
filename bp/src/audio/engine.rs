@@ -464,17 +464,22 @@ fn pour_core(layer: &Layer, l: &[f32], r: &[f32], into_l: &mut [f32], into_r: &m
     }
 }
 
-fn faded(l: &mut [f32], r: &mut [f32], gain: &mut Fader) -> (f32, f32) {
+fn faded(l: &mut [f32], r: &mut [f32], gain: &mut Fader, fuse: &Fuse, host: Host) -> (f32, f32) {
     let n = l.len().min(r.len());
-    let (mut peak_l, mut peak_r) = (0.0f32, 0.0f32);
+    let (mut peak_l, mut peak_r, mut whole) = (0.0f32, 0.0f32, true);
     for i in 0..n {
         let level = gain.at(i);
-        l[i] = finite(l[i] * level);
-        r[i] = finite(r[i] * level);
+        let (left, right) = (l[i] * level, r[i] * level);
+        whole &= left.is_finite() & right.is_finite();
+        l[i] = finite(left);
+        r[i] = finite(right);
         peak_l = peak_l.max(l[i].abs());
         peak_r = peak_r.max(r[i].abs());
     }
     gain.advance(n);
+    if !whole {
+        fuse.catch(host);
+    }
     (peak_l, peak_r)
 }
 
@@ -777,7 +782,7 @@ impl Table {
         let pass = Pass { meters, d, host: Host::Track(index), solo: core_solo, segments: &self.segments, measured };
         run_routed(&cell.rows, &pass, l, r, plan.as_deref_mut());
         let mut fader = *gain;
-        let (peak_l, peak_r) = faded(l, r, gain);
+        let (peak_l, peak_r) = faded(l, r, gain, &meters.fuse, Host::Track(index));
         if *heard && let Some(meter) = meters.tracks.get(index) {
             meter.raise(peak_l, peak_r);
             if let Some((from, to)) = measured
@@ -791,8 +796,8 @@ impl Table {
         *doubled = match twin {
             Some(TwinLines { l, r, pre_l, pre_r, aside_l, aside_r, out, pre }) => {
                 let (l, r) = (&mut l[..n], &mut r[..n]);
-                let whole = run_twin(&cell.rows, d, &self.segments, measured, l, r, (&mut aside_l[..n], &mut aside_r[..n]), plan);
-                faded(l, r, &mut fader);
+                let whole = run_twin(&cell.rows, &pass, l, r, (&mut aside_l[..n], &mut aside_r[..n]), plan);
+                faded(l, r, &mut fader, &meters.fuse, Host::Track(index));
                 out.push(l, r);
                 pre.push(&pre_l[..n], &pre_r[..n]);
                 whole
@@ -819,7 +824,7 @@ impl Table {
             let (l, r) = (&mut l[..n], &mut r[..n]);
             self.feed_mixed(&cell.rows, &plan.rows, signal_l, signal_r, d);
             run_rows(&cell.rows, Host::Send(index), l, r, meters, d, &plan.rows, &self.segments, measured);
-            let (peak_l, peak_r) = faded(l, r, gain);
+            let (peak_l, peak_r) = faded(l, r, gain, &meters.fuse, Host::Send(index));
             meters.sends[index].raise(peak_l, peak_r);
         }
         if let Some((from, to)) = measured {

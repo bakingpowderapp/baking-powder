@@ -136,10 +136,11 @@ pub(super) struct Flattening {
     song: i32,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) enum Unflat {
     Unstarted,
     Failed,
+    Tripped(audio::Trip),
     Unreadable,
     Gone,
 }
@@ -149,6 +150,7 @@ impl Unflat {
         match self {
             Unflat::Unstarted => WONT_START,
             Unflat::Failed => RENDER_FAILED,
+            Unflat::Tripped(_) => fuse::FUSE_TRIPPED,
             Unflat::Unreadable => UNREADABLE,
             Unflat::Gone => TRACK_GONE,
         }
@@ -244,6 +246,13 @@ impl Rendering {
         match self {
             Rendering::Sound(_, export) => export.cancel(),
             Rendering::Signal(_, _, tracing) => tracing.cancel(),
+        }
+    }
+
+    fn tripped(&self) -> Option<audio::Trip> {
+        match self {
+            Rendering::Sound(_, export) => export.tripped(),
+            Rendering::Signal(_, _, tracing) => tracing.tripped(),
         }
     }
 }
@@ -1226,6 +1235,10 @@ impl App {
         if exporting.rendering.finished()
             && let Some(exporting) = self.disk.exporting.take()
         {
+            if let Some(trip) = exporting.rendering.tripped() {
+                self.render_tripped(exporting, trip);
+                return true;
+            }
             match exporting.rendering {
                 Rendering::Sound(bound, mut export) => {
                     let bytes = export.take();
@@ -1262,6 +1275,40 @@ impl App {
             }
         }
         true
+    }
+
+    fn render_tripped(&mut self, exporting: Exporting, trip: audio::Trip) {
+        let told = serve::trip_told(&self.project, trip);
+        let halted = match exporting.rendering {
+            Rendering::Sound(Bound::File(to), _) => {
+                self.note_export(to.key(), false);
+                self.agent.unlanded(to.key(), format!("Nothing was exported: {told}"));
+                fuse::Halted::Export
+            }
+            Rendering::Sound(Bound::Track { .. }, _) => {
+                self.agent.rendered(Err(format!("Nothing was bounced: {told}")));
+                self.render_failed(exporting.name);
+                fuse::Halted::Bounce
+            }
+            Rendering::Sound(Bound::Swell { .. }, _) => {
+                self.agent.rendered(Err(format!("No swell was made: {told}")));
+                self.render_failed(exporting.name);
+                fuse::Halted::Swell
+            }
+            Rendering::Sound(Bound::Flatten { flattening, rest, total, unflattened }, _) => {
+                self.flatten_failed(flattening.head, exporting.name, Unflat::Tripped(trip));
+                if !rest.is_empty() {
+                    self.run_flatten(rest, total, unflattened);
+                }
+                self.flatten_told("its render never ran");
+                fuse::Halted::Flatten
+            }
+            Rendering::Signal(..) => {
+                self.duck_stopped(&format!("Nothing was flattened: {told}"));
+                fuse::Halted::Flatten
+            }
+        };
+        self.fuse_tripped(trip, halted);
     }
 
     pub fn trashed(&mut self, path: &str, gone: bool) {

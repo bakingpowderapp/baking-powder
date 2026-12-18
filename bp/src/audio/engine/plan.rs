@@ -94,6 +94,14 @@ impl Line {
         add_into(tail_r, &self.r[..n - first], gain);
     }
 
+    pub(crate) fn peak(&self, offset: usize, n: usize) -> f32 {
+        let Some(start) = self.start(n, offset) else {
+            return 0.0;
+        };
+        let first = n.min(self.l.len() - start);
+        [&self.l[start..start + first], &self.r[start..start + first], &self.l[..n - first], &self.r[..n - first]].into_iter().flatten().fold(0.0, |peak, sample| peak.max(sample.abs()))
+    }
+
     pub(crate) fn read(&self, offset: usize, l: &mut [f32], r: &mut [f32]) {
         let n = l.len().min(r.len());
         let Some(start) = self.start(n, offset) else {

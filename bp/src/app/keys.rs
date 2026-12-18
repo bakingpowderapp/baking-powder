@@ -59,6 +59,9 @@ impl App {
     }
 
     pub(super) fn key(&mut self, key: Key, shift: bool, command: bool, repeat: bool) -> bool {
+        if self.fused.is_some() {
+            return matches!(key, Key::Return | Key::Escape) && self.fused.take().is_some();
+        }
         if self.disk.exporting.is_some() {
             return key == Key::Escape && self.cancel_export();
         }

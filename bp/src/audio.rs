@@ -3,7 +3,7 @@ use coresynth::Core;
 use sdk::dsp::ears::{Ear, Heard, Interpolator};
 use sdk::dsp::finite;
 use crate::project::warp::{self, Beats, Warped};
-use fx::{Beat, Clock, Effect, Net, params::FREAK_BANDS};
+use fx::{Beat, Clock, Effect, params::FREAK_BANDS};
 use crate::flatten::Sent;
 use crate::metronome::Metronome;
 use crate::project::{Aim, Automation, BUSES, Clip, Curve, DEFAULT_BPM, Fades, File, Grip, Host, LaneLfo, Layer, Node, Project, RACK_ROWS, RackTiming, Row, SEND_COUNT, SongNote, Span, TRACKS, Timing, Track, TrackTiming, beats, cap, copies, moved_index, lingering, places, places_with, placing, played, position_to_gain, source_of};
@@ -13,21 +13,24 @@ use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU64, AtomicUsize
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
-use std::sync::{Arc, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::thread::{JoinHandle, Thread};
 use std::time::{Duration, Instant};
 
 mod control;
 pub mod duck;
 mod engine;
+mod fuse;
 mod lid;
 pub mod vision;
 mod render;
 
 use engine::*;
+use fuse::{Blown, Fuse, TRIP_LEVEL, fade_frames, scrub};
+pub use fuse::{Cause, TRIP_DB, Trip};
 use lid::{Lid, Lids, Swap, same_lids, swap_in};
 use render::*;
-pub use control::Audio;
+pub use control::{Audio, Light};
 pub use engine::{Demote, Workers};
 pub use render::Renderer;
 use vision::{Capture, Progress, Recipe, Rendered, Vision};
@@ -225,6 +228,7 @@ struct Meters {
     sequenced: Vec<[[AtomicU64; 2]; RACK_ROWS]>,
     preview_progress: AtomicU64,
     rehearsal_beat: AtomicU64,
+    fuse: Fuse,
 }
 
 fn unpublished() -> AtomicU64 {
@@ -388,13 +392,12 @@ pub(crate) fn lane_of(layer: &Layer, place: usize) -> u64 {
 pub(crate) enum Insert {
     Midi { row: MidiRow, runner: Box<Runner>, stream: Box<Stream> },
     Core { layer: Box<Layer>, core: Box<Core>, stream: Box<Stream>, l: Vec<f32>, r: Vec<f32>, pass: u64 },
-    Effect { slot: fx::Slot, unit: Effect, net: Net, vision: Option<Box<Vision>>, capture: Option<Capture>, warm: Warm, twin: Option<Box<Twin>> },
+    Effect { slot: fx::Slot, unit: Effect, vision: Option<Box<Vision>>, capture: Option<Capture>, warm: Warm, twin: Option<Box<Twin>> },
     Bus { levels: [f32; BUSES], master: usize, l: Vec<f32>, r: Vec<f32> },
 }
 
 pub(crate) struct Twin {
     unit: Effect,
-    net: Net,
     warm: Warm,
     level: f32,
     vision: Option<Box<Vision>>,
@@ -402,8 +405,7 @@ pub(crate) struct Twin {
 
 impl Twin {
     fn new(slot: &fx::Slot, sample_rate: f64, max_frames: usize) -> Twin {
-        let unit = Effect::new(slot.kind(), sample_rate, max_frames);
-        Twin { net: Net::new(sample_rate, max_frames, &unit), unit, warm: Warm::SETTLED, level: 0.0, vision: None }
+        Twin { unit: Effect::new(slot.kind(), sample_rate, max_frames), warm: Warm::SETTLED, level: 0.0, vision: None }
     }
 }
 
@@ -447,10 +449,7 @@ impl Insert {
         match row {
             Row::Midi(midi) => Insert::Midi { row: midi, runner: Box::new(Runner::new(midi.heard())), stream: Box::new(Stream::new(max_frames)) },
             Row::Core(layer) => Insert::Core { layer: Box::new(layer), core: Box::new(Core::new(sample_rate, layer.patch)), stream: Box::new(Stream::new(max_frames)), l: vec![0.0; max_frames], r: vec![0.0; max_frames], pass: 0 },
-            Row::Effect(slot) => {
-                let unit = Effect::new(slot.kind(), sample_rate, max_frames);
-                Insert::Effect { slot, net: Net::new(sample_rate, max_frames, &unit), unit, vision: None, capture: None, warm: Warm::SETTLED, twin: twinned.then(|| Box::new(Twin::new(&slot, sample_rate, max_frames))) }
-            }
+            Row::Effect(slot) => Insert::Effect { slot, unit: Effect::new(slot.kind(), sample_rate, max_frames), vision: None, capture: None, warm: Warm::SETTLED, twin: twinned.then(|| Box::new(Twin::new(&slot, sample_rate, max_frames))) },
             Row::Bus(bus) => Insert::Bus { levels: bus.levels.map(|level| level as f32), master: bus.master, l: vec![0.0; max_frames], r: vec![0.0; max_frames] },
         }
     }
@@ -511,6 +510,21 @@ impl Insert {
         self.wake(sample_rate);
         stale
     }
+
+    fn mend(&mut self, fresh: &mut Insert, sample_rate: f64) {
+        let (Insert::Effect { slot, unit, twin, .. }, Insert::Effect { slot: made, unit: clean, twin: spare, .. }) = (&mut *self, fresh) else {
+            return;
+        };
+        if slot.kind() != made.kind() {
+            return;
+        }
+        std::mem::swap(unit, clean);
+        if let (Some(twin), Some(spare)) = (twin.as_deref_mut(), spare.as_deref_mut()) {
+            std::mem::swap(&mut twin.unit, &mut spare.unit);
+            twin.level = 0.0;
+        }
+        self.wake(sample_rate);
+    }
 }
 
 pub(crate) enum Message {
@@ -520,6 +534,7 @@ pub(crate) enum Message {
     Clear,
     Row { host: Host, index: usize, row: Row },
     RenewRow { host: Host, index: usize, insert: Insert },
+    Mend(Vec<(Host, usize, Insert)>),
     InsertRow { host: Host, index: usize, insert: Insert, joins: bool },
     RemoveRow { host: Host, index: usize },
     MoveRow { host: Host, from: usize, to: usize },
@@ -568,7 +583,7 @@ impl Message {
             Message::Remove { .. } => RACK_ROWS + STRIP_PARTS,
             Message::Timing(_) => TRACKS + 1,
             Message::Twins { .. } => RACK_ROWS + 2,
-            Message::InsertRow { .. } | Message::RemoveRow { .. } | Message::Vision { .. } | Message::Plays { .. } | Message::Preview(_) | Message::Rehearse(_) | Message::Song(_) | Message::Curves(..) | Message::ReturnCurves(_) => 1,
+            Message::Mend(_) | Message::InsertRow { .. } | Message::RemoveRow { .. } | Message::Vision { .. } | Message::Plays { .. } | Message::Preview(_) | Message::Rehearse(_) | Message::Song(_) | Message::Curves(..) | Message::ReturnCurves(_) => 1,
             Message::Row { .. } | Message::Forget { .. } | Message::Lfos(..) | Message::ReturnLfos(..) => 2,
             Message::RenewRow { .. } => 3,
             Message::Move { .. } | Message::MoveRow { .. } | Message::Strip { .. } | Message::Sends { .. } | Message::Master { .. } | Message::Return { .. } | Message::SendSolo { .. } | Message::CoreSolo { .. } | Message::PreviewGain { .. } | Message::PreviewFrom { .. } | Message::NoteOn { .. } | Message::NoteOff { .. } | Message::Leaders { .. } | Message::Tempo { .. } | Message::Key { .. } | Message::Metronome { .. } | Message::Play { .. } | Message::Export { .. } | Message::Measure { .. } | Message::Place { .. } | Message::Stop | Message::Loop { .. } | Message::Begin | Message::Split | Message::Commit => 0,
@@ -584,6 +599,7 @@ enum Displaced {
     Rack(Vec<Insert>),
     Buffer(Vec<f32>),
     Insert(Insert),
+    Mended(Vec<(Host, usize, Insert)>),
     Plays(Vec<Play>),
     Preview(Box<Cue>),
     Rehearsal(Box<Rehearsal>),
@@ -695,11 +711,20 @@ impl Reach {
 pub struct Watch {
     pub(crate) stopped: Arc<AtomicBool>,
     warmed: Arc<Progress>,
+    tripped: Arc<OnceLock<Trip>>,
 }
 
 impl Watch {
     pub(crate) fn stopped(&self) -> bool {
         self.stopped.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn tripped(&self) -> Option<Trip> {
+        self.tripped.get().copied()
+    }
+
+    pub(crate) fn apart(&self) -> Watch {
+        Watch { tripped: Arc::default(), ..self.clone() }
     }
 }
 
@@ -763,6 +788,10 @@ impl<T: Send + 'static> Job<T> {
     pub fn take(&mut self) -> Option<T> {
         self.thread.take()?.join().ok().flatten()
     }
+
+    pub fn tripped(&self) -> Option<Trip> {
+        self.watch.tripped()
+    }
 }
 
 pub(crate) fn render_span(project: &Project, waves: &[Arc<Wave>], known: &Analyses, span: (i32, i32), (tail, passes): (Tail, usize), (solo, solos): (Option<usize>, &[Option<CoreSolo>]), counted: &AtomicUsize, watch: &Watch, measuring: Option<usize>, mut heard: impl FnMut(&[f32], &[f32]), mut gauged: impl FnMut(&Audio, usize), finished: impl FnOnce(&Audio)) -> Option<()> {
@@ -819,6 +848,11 @@ pub(crate) fn render_span(project: &Project, waves: &[Arc<Wave>], known: &Analys
         });
         renderer.render(&mut left[..n], &mut right[..n]);
         rendered += n;
+        if let Some(trip) = audio.tripped() {
+            let rung = rendered.saturating_sub(early + song) as f64 / frames_per_beat(EXPORT_SAMPLE_RATE, project.bpm);
+            let _ = watch.tripped.set(Trip { beat: trip.beat.or(Some(beats(span.1) + rung)), ..trip });
+            return None;
+        }
         if looped {
             let now = audio.position().wraps;
             wrapped += usize::from(now.wrapping_sub(wraps));

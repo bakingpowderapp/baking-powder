@@ -3,28 +3,43 @@ use super::*;
 const WARMING_SECONDS: f32 = 1.2;
 const WARMING_SWEEP: i32 = 4;
 
+fn channels(inner: Rect, gap: i32) -> [(i32, i32); 2] {
+    let left = (inner.w - gap) / 2;
+    [(inner.x, left), (inner.x + left + gap, inner.w - left - gap)]
+}
+
 impl App {
-    pub(super) fn draw_fader(&mut self, inner: Rect, gain: f32, level: (f32, f32), clip: (bool, bool), gap: i32) {
-        self.draw_levels(inner, level, clip, gap);
+    pub(super) fn draw_fader(&mut self, inner: Rect, gain: f32, level: (f32, f32), light: (Light, Light), gap: i32) {
+        self.draw_levels(inner, level, light, gap);
         self.draw_handle(inner, gain);
     }
 
-    pub(super) fn draw_levels(&mut self, inner: Rect, level: (f32, f32), clip: (bool, bool), gap: i32) {
-        let left = (inner.w - gap) / 2;
-        let right = inner.w - left - gap;
-        for (level, clip, x, w) in [(level.0, clip.0, inner.x, left), (level.1, clip.1, inner.x + left + gap, right)] {
+    pub(super) fn draw_levels(&mut self, inner: Rect, level: (f32, f32), light: (Light, Light), gap: i32) {
+        for ((level, light), (x, w)) in [(level.0, light.0), (level.1, light.1)].into_iter().zip(channels(inner, gap)) {
             if level > 0.0 {
                 let h = level_h(inner, level);
                 self.list.fill(Rect::new(x, inner.y + inner.h - h, w, h), Tone::Ink50);
             }
-            if clip {
-                self.list.fill(Rect::new(x, inner.y, w, inner.h - level_h(inner, 1.0)), Tone::Ink75);
-            }
+            let lamp = match light {
+                Light::Off => continue,
+                Light::Clip => Tone::Ink75,
+                Light::Warn => Tone::Ink100,
+            };
+            self.list.fill(Rect::new(x, inner.y, w, inner.h - level_h(inner, 1.0)), lamp);
         }
     }
 
     pub(super) fn draw_handle(&mut self, inner: Rect, gain: f32) {
         self.list.fill(Rect::new(inner.x, handle_y(inner, gain), inner.w, VOL_HANDLE_H), Tone::Ink100);
+    }
+
+    pub(super) fn draw_lit_handle(&mut self, inner: Rect, gain: f32, light: (Light, Light), gap: i32) {
+        self.draw_handle(inner, gain);
+        let top = handle_y(inner, gain);
+        let crossed = VOL_HANDLE_H.min(inner.y + inner.h - level_h(inner, 1.0) - top);
+        for (_, (x, w)) in [light.0, light.1].into_iter().zip(channels(inner, gap)).filter(|(light, _)| *light == Light::Warn && crossed > 0) {
+            self.list.fill(Rect::new(x, top, w, crossed), Tone::Ground);
+        }
     }
 
     pub(super) fn draw_mark(&mut self, inner: Rect, mark: Mark, tone: Tone) {

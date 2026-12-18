@@ -69,6 +69,15 @@ impl Core {
         self.last_midi = None;
     }
 
+    pub fn silence(&mut self) {
+        for voice in &mut self.voices {
+            voice.flush_non_finite();
+        }
+        self.mono.clear();
+        self.held.clear();
+        self.last_midi = None;
+    }
+
     pub fn active(&self) -> bool {
         self.voices.iter().any(|voice| voice.active)
     }

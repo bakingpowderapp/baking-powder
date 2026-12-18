@@ -254,6 +254,12 @@ impl Agent {
         landing.call.answer(if written { landing.reply } else { mcp::Reply::refused(landing.unlanded) });
     }
 
+    pub(super) fn unlanded(&mut self, path: &str, why: String) {
+        if let Some(at) = self.landing.iter().position(|landing| landing.path == path) {
+            self.landing.remove(at).call.answer(mcp::Reply::refused(why));
+        }
+    }
+
     pub(super) fn timed(&mut self, path: &str, frames: usize) {
         self.told(path, &format!("{:.3} s long", frames as f64 / EXPORT_SAMPLE_RATE));
     }
@@ -506,7 +512,7 @@ impl App {
 
     fn flat_report(&self, flat: Vec<Flat>, unlanded: &str) -> Result<String, String> {
         let (landed, left): (Vec<Flat>, Vec<Flat>) = flat.into_iter().partition(|flat| flat.failed.is_none() && self.project.tracks.get(flat.track).is_some_and(|now| *now != flat.was));
-        let failed: Vec<String> = left.iter().rev().map(|flat| format!("{}: {}", tracked(flat.track, &flat.was.name), flat.failed.map_or(unlanded, |unflat| unflat_told(unflat)))).collect();
+        let failed: Vec<String> = left.iter().rev().map(|flat| format!("{}: {}", tracked(flat.track, &flat.was.name), flat.failed.map_or_else(|| String::from(unlanded), |unflat| self.unflat_told(unflat)))).collect();
         let mut unflattened = String::new();
         mcp::listed(&mut unflattened, if failed.len() == 1 { "Not flattened, left as it was:" } else { "Not flattened, left as they were:" }, &failed);
         if landed.is_empty() {
@@ -517,6 +523,16 @@ impl App {
         let mut said = format!("Flattened {} to audio, one undo step{each}. The clip, rendered through its tail with the notes of the tracks it follows, takes the place of the track's clips; its rack, sound, follows and other lanes are cleared, its name, brief, mix, gain and send lanes and group kept.", mcp::counted(landed.len(), "track"));
         mcp::listed(&mut said, "Turned audio:", &held);
         Ok(said + &unflattened)
+    }
+
+    fn unflat_told(&self, unflat: files::Unflat) -> String {
+        match unflat {
+            files::Unflat::Unstarted => String::from("its render would not start"),
+            files::Unflat::Failed => String::from("its render failed"),
+            files::Unflat::Tripped(trip) => format!("its render stopped, as {}", trip_told(&self.project, trip)),
+            files::Unflat::Unreadable => String::from("its render could not be read back"),
+            files::Unflat::Gone => String::from("the track was gone when its render ended"),
+        }
     }
 
     fn flat_held(&self, track: usize) -> String {
@@ -591,7 +607,8 @@ impl App {
             return false;
         };
         let Some(levels) = staging.levels.take() else {
-            staging.call.answer(mcp::Reply::refused("The render stopped before it ended"));
+            let stopped = staging.levels.tripped().map_or_else(|| String::from("The render stopped before it ended"), |trip| format!("Nothing was measured or changed: {}", trip_told(&self.project, trip)));
+            staging.call.answer(mcp::Reply::refused(stopped));
             return true;
         };
         if self.project != staging.measured {
@@ -738,8 +755,13 @@ impl App {
         let Some(mut hearing) = self.agent.hearing.take() else {
             return;
         };
-        let Some((listened, bytes)) = hearing.listen.take() else {
-            return hearing.call.answer(mcp::Reply::refused("The render stopped before it ended"));
+        let (listened, bytes) = match hearing.listen.take() {
+            Some(Ok(heard)) => heard,
+            Some(Err(told)) => return hearing.call.answer(mcp::Reply::refused(format!("Nothing was heard: in revision {}, rendered against, {told}", hearing.asked.against.unwrap_or_default()))),
+            None => {
+                let stopped = hearing.listen.tripped().map_or_else(|| String::from("The render stopped before it ended"), |trip| format!("Nothing was heard: {}", trip_told(&self.project, trip)));
+                return hearing.call.answer(mcp::Reply::refused(stopped));
+            }
         };
         let remembered = Remembered { asked: hearing.asked, listened };
         if let Some(((to, difference), bytes)) = hearing.kept.zip(bytes) {
@@ -785,6 +807,19 @@ impl App {
     fn session_fields(&self, fields: &mut Fields) {
         fields.name("build", if cfg!(debug_assertions) { "debug" } else { "release" }, "release");
         fields.flag("playing", self.playing, false);
+        if let Some(trip) = self.tripped {
+            let mut fuse = Fields::new();
+            fuse.push("by", Json::String(owner_path(trip.host)));
+            match trip.cause {
+                audio::Cause::Level(level) => fuse.push("peakDb", Json::Number((amplitude_db(level) * 10.0).round() / 10.0)),
+                audio::Cause::Broken => fuse.push("broken", Json::Bool(true)),
+            }
+            if let Some(beat) = trip.beat {
+                fuse.push("beat", Json::Number(hundredths(beat)));
+                fuse.push("bar", Json::Number(fuse::bar_of(beat) as f64));
+            }
+            fields.push("fuse", fuse.into_json());
+        }
         fields.number("endBeat", beats(self.project.end()), 0.0);
         if let Some(audio) = &self.audio {
             let timing = audio.timing();
@@ -804,12 +839,7 @@ impl App {
             fields.list("selectedTracks", self.region_tracks(region).into_iter().map(|track| Json::Number(track as f64)).collect());
         }
         if let Some((host, row)) = self.shown().filter(|_| self.core_shown()) {
-            let owner = match host {
-                crate::project::Host::Track(track) => format!("tracks/{track}"),
-                crate::project::Host::Send(send) => format!("returns/{send}"),
-                crate::project::Host::Master => String::from("master"),
-            };
-            fields.push("openRow", Json::String(format!("{owner}/rack/{row}")));
+            fields.push("openRow", Json::String(format!("{}/rack/{row}", owner_path(host))));
         }
         let Some((track, index)) = self.edited_clip().filter(|_| self.roll_shown()) else {
             return;
@@ -832,6 +862,7 @@ impl App {
         fields.push("projectName", Json::from("that file's name without its folder or .json, or null while it has never been saved; read only"));
         fields.push("build",Json::from("debug when the app is a debug build; read only, left out for release"));
         fields.push("playing", Json::from("true or false, default false: the transport is running; read only"));
+        fields.push("fuse", Json::from(format!("read only, left out until the fuse stops playback and again once play starts: by, the path of the track, return or master that tripped it; peakDb, the level the master reached past +{} dB, or broken true when it put out a sample that is not finite; beat and bar where it tripped, left out when the transport was stopped. The output fades over a second, the transport stops and every tail is cleared, settings kept; turn its feedback or gain down before playing again", audio::TRIP_DB)));
         fields.push("endBeat", Json::from("number: the beat where the last clip ends; read only, left out when empty"));
         fields.push("latency", Json::from("read only: outputSamples and outputMs, how long after the playhead the sound leaves at sampleRate, delayMs included; tracks, each track's latency in samples, delayMs left out. Latency comes from lookahead, lookaheadMs under limiterOn without hardClip, Space, Time, a Suppressor row, a linear crossoverSlope with bandCount above 1, and Freak's oversample, multiplied by the highest times among its bands; a parallel row's group takes its crossover's plus its slowest on band's rows', held to half a second, and none while bypassed; limiterOn, hardClip, lookaheadMs, crossoverSlope and times take no lanes"));
         fields.push("selectedTrack", Json::from(format!("whole number 0 to {}: the selected track's index; read only", crate::project::TRACKS - 1)));
@@ -954,13 +985,29 @@ fn unmute_refused(project: &Project, lineup: &mcp::Lineup, unmuted: &[usize]) ->
     Some(format!("{} is in unmute, but exclude leaves out its group {} and every member with it, so it could not sound: take it out of unmute, or name the group's other members in exclude in place of the group", spoken(track), spoken(group)))
 }
 
-fn unflat_told(unflat: files::Unflat) -> &'static str {
-    match unflat {
-        files::Unflat::Unstarted => "its render would not start",
-        files::Unflat::Failed => "its render failed",
-        files::Unflat::Unreadable => "its render could not be read back",
-        files::Unflat::Gone => "the track was gone when its render ended",
+fn owner_path(host: crate::project::Host) -> String {
+    match host {
+        crate::project::Host::Track(track) => format!("tracks/{track}"),
+        crate::project::Host::Send(send) => format!("returns/{send}"),
+        crate::project::Host::Master => String::from("master"),
     }
+}
+
+fn hundredths(value: f64) -> f64 {
+    (value * 100.0).round() / 100.0
+}
+
+pub(super) fn trip_told(project: &Project, trip: audio::Trip) -> String {
+    let who = match trip.host {
+        crate::project::Host::Track(track) => tracked(track, project.tracks.get(track).map_or("", |found| found.name.as_str())),
+        host => owner_path(host),
+    };
+    let at = trip.beat.map_or_else(|| String::from("while the transport was stopped"), |beat| format!("at bar {}, beat {}", fuse::bar_of(beat), hundredths(beat)));
+    let how = match trip.cause {
+        audio::Cause::Level(level) => format!("reaching {:+.1} dB at the master, past the +{} dB limit", amplitude_db(level), audio::TRIP_DB),
+        audio::Cause::Broken => String::from("putting out a broken number, a sample that is not finite"),
+    };
+    format!("{who} tripped the fuse {at}, {how}; turn its feedback or gain down")
 }
 
 fn tracked(track: usize, name: &str) -> String {
@@ -1895,7 +1942,7 @@ impl App {
     }
 }
 
-type Listen = audio::Job<(Listened, Option<Vec<u8>>)>;
+type Listen = audio::Job<Result<(Listened, Option<Vec<u8>>), String>>;
 
 fn start_staging(project: &Project, document: Json, waves: &[Arc<Wave>], known: audio::Analyses, span: (i32, i32), ceiling: f64) -> Option<audio::Job<Vec<mcp::Level>>> {
     let expected = audio::Reach::of(project.bpm, span, Tail::Cut, 1)?.expected();
@@ -2011,7 +2058,10 @@ fn start_listen(project: &Project, against: Option<Project>, waves: &[Arc<Wave>]
                     left.extend_from_slice(l);
                     right.extend_from_slice(r);
                 };
-                render_span(reference, &waves, &known, span, (Tail::Cut, 1), (alone, &solos), &AtomicUsize::new(0), watch, None, held, |_, _| {}, |_| {})?;
+                let apart = watch.apart();
+                if render_span(reference, &waves, &known, span, (Tail::Cut, 1), (alone, &solos), &AtomicUsize::new(0), &apart, None, held, |_, _| {}, |_| {}).is_none() {
+                    return apart.tripped().map(|trip| Err(trip_told(reference, trip)));
+                }
                 Some(Nulled { ear: Ear::sparse(EXPORT_SAMPLE_RATE, bar), left, right, at: 0 })
             }
             None => None,
@@ -2044,7 +2094,7 @@ fn start_listen(project: &Project, against: Option<Project>, waves: &[Arc<Wave>]
             returns = audio.heard_returns();
         })?;
         reductions.push(current);
-        Some((Listened { heard: ear.finish(), null: nulled.map(Nulled::finish), reductions, over, tracks, returns, preview: previewing.map(Previewing::finish) }, file.map(Wav::finish)))
+        Some(Ok((Listened { heard: ear.finish(), null: nulled.map(Nulled::finish), reductions, over, tracks, returns, preview: previewing.map(Previewing::finish) }, file.map(Wav::finish))))
     })
 }
 

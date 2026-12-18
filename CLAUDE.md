@@ -48,17 +48,17 @@ A multi-platform DAW in Rust. Every rule here is 35 words at most.
 ## Behaviour
 
 23. No sometimes behaviour: an action always works or is never offered.
-28. Controls never wrap: stepping past the first or last value stops there, by arrow, key, wheel or drag. A step that cannot move is not offered.
+24. Controls never wrap: stepping past the first or last value stops there, by arrow, key, wheel or drag. A step that cannot move is not offered.
 
 ## Repos
 
-24. A new repo the owner asks you to push is always created private.
+25. A new repo the owner asks you to push is always created private.
 
 ## MCP
 
-25. Agent tooling stays in `mcp/` and `serve.rs`; agents use the same features people do.
-26. Agents are the MCP's users: act freely on their feedback, and fix every MCP misreport, false warning or silent drop you find rather than leaving it.
+26. Agent tooling stays in `mcp/` and `serve.rs`; agents use the same features people do.
+27. Agents are the MCP's users: act freely on their feedback, and fix every MCP misreport, false warning or silent drop you find rather than leaving it.
 
 ## History
 
-27. [docs/notable-commits.md](docs/notable-commits.md) lists notable commits, including where to restore controls trimmed from Chorus, Flanger and Phaser.
+28. [docs/notable-commits.md](docs/notable-commits.md) lists notable commits, including where to restore controls trimmed from Chorus, Flanger and Phaser.

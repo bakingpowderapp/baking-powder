@@ -9,6 +9,7 @@ use sdk::face::Drawn;
 use sdk::notes::Articulation;
 use std::f64::consts::{PI, SQRT_2};
 
+mod amounts;
 mod block;
 mod drift;
 mod filters;
@@ -22,7 +23,8 @@ pub(crate) use drift::Drift;
 pub(crate) use heat::Heat;
 pub(crate) use scatter::Scatter;
 
-use drift::DriftPlan;
+use amounts::Amounts;
+use drift::{Depth, DriftPlan};
 use filters::{Dial, feedback, filter_stereo};
 use heat::HeatPlan;
 use motion::{MotionBlock, Sums, Tempo};
@@ -199,10 +201,6 @@ struct Block {
     filter_slope: Slope,
     filter_shape: FilterShape,
     filter_comb_read: CombRead,
-    filter_env_octaves: f64,
-    filter_key_track: f64,
-    resonance_velocity: f64,
-    filter_fm_octaves: f64,
     cutoff_slew: Option<f64>,
     drift: DriftPlan,
     scatter: ScatterPlan,
@@ -279,6 +277,8 @@ pub struct Core {
     struck: Option<Articulation>,
     bends: [Option<Bend>; OSCS],
     curves: Curves,
+    amounts: Amounts,
+    drift_depth: Depth,
     mix_l: Vec<f64>,
     mix_r: Vec<f64>,
     tempo: Tempo,
@@ -438,6 +438,8 @@ impl Core {
             struck: None,
             bends: [None; OSCS],
             curves: Curves { vel_amp: vec![0.0; CAPACITY], vel_filter: vec![0.0; CAPACITY], cutoff: vec![0.0; CAPACITY], resonance: vec![0.0; CAPACITY], k: vec![0.0; CAPACITY], drive: vec![0.0; CAPACITY], back: vec![0.0; CAPACITY], bends: std::array::from_fn(|_| vec![1.0; CAPACITY]), runs: std::array::from_fn(|_| vec![0.0; CAPACITY]), heat: heat::Dials::new(sample_rate, &params.analog) },
+            amounts: Amounts::new(&filter, &params.modulation, sample_rate),
+            drift_depth: Depth::new(&params.analog, sample_rate),
             mix_l: vec![0.0; CAPACITY],
             mix_r: vec![0.0; CAPACITY],
             tempo: Tempo::new(sample_rate),
@@ -528,7 +530,7 @@ impl Core {
     }
 
     fn render_voice(&mut self, vi: usize, n: usize, c: &Block) {
-        let Core { voices, curves, spread, cycles, mix_l, mix_r, sample_rate, vel_glide_coeff, sample_clock, .. } = self;
+        let Core { voices, curves, amounts, spread, cycles, mix_l, mix_r, sample_rate, vel_glide_coeff, sample_clock, .. } = self;
         let sample_rate = *sample_rate;
         let block_start = *sample_clock;
         let vel_glide_coeff = *vel_glide_coeff;
@@ -798,19 +800,21 @@ impl Core {
             let (mut now_l, mut now_r) = if c.filter_on {
                 let key = (f64::from(v.midi) - 60.0) / 12.0;
                 let felt = fe * (1.0 + curves.vel_filter[i] * (v.vel_target - 1.0));
-                let moved = m.cutoff + reached.cutoff;
+                let moved = m.cutoff + amounts.mod_cutoff.at[i] * v.mod_eased;
+                let (env_octaves, key_track, fm_octaves) = (amounts.env.at[i], amounts.key.at[i], amounts.fm.at[i]);
                 let octaves = match c.cutoff_slew {
                     Some(alpha) => {
-                        v.cutoff_slew += alpha * (felt * c.filter_env_octaves + moved - v.cutoff_slew);
-                        v.cutoff_slew + key * c.filter_key_track + c.filter_fm_octaves * mod_mean + cutoff_offset
+                        v.cutoff_slew += alpha * (felt * env_octaves + moved - v.cutoff_slew);
+                        v.cutoff_slew + key * key_track + fm_octaves * mod_mean + cutoff_offset
                     }
-                    None => felt * c.filter_env_octaves + key * c.filter_key_track + c.filter_fm_octaves * mod_mean + moved + cutoff_offset,
+                    None => felt * env_octaves + key * key_track + fm_octaves * mod_mean + moved + cutoff_offset,
                 };
                 let octaves = if c.drift.glides { octaves + v.drift.cutoff_rise(i) } else { octaves };
-                let k = if c.resonance_velocity == 0.0 && m.resonance == 0.0 {
+                let resonance_velocity = amounts.resonance.at[i];
+                let k = if resonance_velocity == 0.0 && m.resonance == 0.0 {
                     curves.k[i]
                 } else {
-                    let resonance = (curves.resonance[i] + c.resonance_velocity * v.vel_target + m.resonance).clamp(0.0, 1.0);
+                    let resonance = (curves.resonance[i] + resonance_velocity * v.vel_target + m.resonance).clamp(0.0, 1.0);
                     resonated.of(resonance, |resonance| feedback(c.filter_mode, resonance))
                 };
                 let dial = Dial { cutoff: (curves.cutoff[i] * lifted.of(octaves, f64::exp2)).clamp(Filter::MIN_CUTOFF_HZ, c.filter_guard), k, drive: curves.drive[i], back: curves.back[i] };

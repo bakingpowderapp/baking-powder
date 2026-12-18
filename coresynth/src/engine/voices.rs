@@ -7,7 +7,7 @@ use std::cmp::Reverse;
 
 impl Core {
     pub(super) fn frames_to_wander(&self) -> usize {
-        DriftPlan::of(&self.params.analog).frames_left(&self.tempo, self.sample_clock)
+        DriftPlan::of(&self.params.analog, &self.drift_depth).frames_left(&self.tempo, self.sample_clock)
     }
 
     pub fn note_on(&mut self, midi: u8, velocity: u8) {
@@ -551,7 +551,7 @@ impl Core {
     }
 
     pub(super) fn refresh_drift(&mut self, vi: usize) {
-        let plan = DriftPlan::of(&self.params.analog);
+        let plan = DriftPlan::of(&self.params.analog, &self.drift_depth);
         let unison = self.params.oscs().map(|osc| osc.unison.clamp(1, MAX_UNISON));
         self.voices[vi].drift.refresh(&plan, unison, &self.tempo, self.sample_clock, self.sample_rate);
     }

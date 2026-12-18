@@ -1,6 +1,7 @@
 use super::motion::Tempo;
 use super::{CENTS_PER_OCTAVE, OSCS, note_seed01};
 use crate::params::Analog;
+use sdk::dsp::envelope::{GLIDE_SECONDS, Ramp};
 use sdk::dsp::sample_hold;
 use sdk::dsp::unison::MAX_UNISON;
 
@@ -28,19 +29,21 @@ pub(super) struct DriftPlan {
     wander: f64,
     jitter: f64,
     cutoff: f64,
+    cutoff_next: f64,
     width: f64,
     rate: f64,
 }
 
 impl DriftPlan {
-    pub(super) fn of(analog: &Analog) -> DriftPlan {
+    pub(super) fn of(analog: &Analog, eased: &Depth) -> DriftPlan {
         let analog = &analog.heard();
         let wander = depth(analog.wander, &SLOW_CELLS_PER_SECOND);
         let jitter = depth(analog.jitter, &FAST_CELLS_PER_SECOND);
-        let cutoff = depth(analog.cutoff_wander, &SLOW_CELLS_PER_SECOND) / CENTS_PER_OCTAVE;
+        let (cutoff, cutoff_next) = (eased.from, eased.ramp.now());
+        let glides = cutoff > 0.0 || cutoff_next > 0.0;
         let width = depth(analog.width_wander, &SLOW_CELLS_PER_SECOND);
-        let steps = wander > 0.0 || jitter > 0.0 || cutoff > 0.0 || width > 0.0;
-        DriftPlan { on: steps || analog.detune > 0.0, glides: cutoff > 0.0, widens: width > 0.0, steps, detune: analog.detune, wander, jitter, cutoff, width, rate: analog.wander_rate.clamp(Analog::MIN_RATE, Analog::MAX_RATE) }
+        let steps = wander > 0.0 || jitter > 0.0 || cutoff_depth(analog) > 0.0 || glides || width > 0.0;
+        DriftPlan { on: steps || analog.detune > 0.0, glides, widens: width > 0.0, steps, detune: analog.detune, wander, jitter, cutoff, cutoff_next, width, rate: analog.wander_rate.clamp(Analog::MIN_RATE, Analog::MAX_RATE) }
     }
 
     pub(super) fn frames_left(&self, tempo: &Tempo, clock: i64) -> usize {
@@ -50,6 +53,39 @@ impl DriftPlan {
 
 fn depth(knob: f64, bands: &[f64]) -> f64 {
     if knob > 0.0 { knob * (MOTION_POWER / (BAND_POWER * bands.len() as f64)).sqrt() } else { 0.0 }
+}
+
+fn cutoff_depth(heard: &Analog) -> f64 {
+    depth(heard.cutoff_wander, &SLOW_CELLS_PER_SECOND) / CENTS_PER_OCTAVE
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Depth {
+    from: f64,
+    ramp: Ramp,
+    step: i64,
+    steps: u32,
+}
+
+impl Depth {
+    pub(super) fn new(analog: &Analog, sample_rate: f64) -> Depth {
+        let depth = cutoff_depth(&analog.heard());
+        let steps = (f64::from(GLIDE_SECONDS) * sample_rate / STEP as f64).round().max(1.0) as u32;
+        Depth { from: depth, ramp: Ramp::new(depth), step: i64::MIN, steps }
+    }
+
+    pub(super) fn follow(&mut self, analog: &Analog, tempo: &Tempo, clock: i64) {
+        self.ramp.aim(cutoff_depth(&analog.heard()), self.steps);
+        let start = step_start(tempo, clock);
+        if start == self.step {
+            return;
+        }
+        self.step = start;
+        self.from = self.ramp.now();
+        if start == clock {
+            self.ramp.tick();
+        }
+    }
 }
 
 fn left_in_step(tempo: &Tempo, clock: i64) -> i64 {
@@ -93,6 +129,9 @@ pub(crate) struct Drift {
     slot: i64,
     from: i64,
     into_step: i64,
+    step: i64,
+    rate: Option<f64>,
+    lead: f64,
     cutoff: f64,
     cutoff_per_frame: f64,
     width: [f64; OSCS],
@@ -101,19 +140,32 @@ pub(crate) struct Drift {
 
 impl Drift {
     pub(crate) fn new(slot: usize) -> Drift {
-        Drift { ratio: [[1.0; MAX_UNISON]; OSCS], rand: [0.0; OSCS], slot: slot as i64, from: 0, into_step: 0, cutoff: 0.0, cutoff_per_frame: 0.0, width: [0.0; OSCS], width_per_frame: [0.0; OSCS] }
+        Drift { ratio: [[1.0; MAX_UNISON]; OSCS], rand: [0.0; OSCS], slot: slot as i64, from: 0, into_step: 0, step: i64::MIN, rate: None, lead: 0.0, cutoff: 0.0, cutoff_per_frame: 0.0, width: [0.0; OSCS], width_per_frame: [0.0; OSCS] }
     }
 
     pub(super) fn draw(&mut self, slot: i64, midi: u8, seed_frame: i64, stack_at: usize, tempo: &Tempo, clock: i64) {
         self.rand = std::array::from_fn(|k| 2.0 * note_seed01(midi, seed_frame, DETUNE_SALT + (k + stack_at * OSCS) as u64) - 1.0);
         self.slot = slot;
         self.from = tempo.song(clock) - clock;
+        (self.step, self.rate, self.lead) = (i64::MIN, None, 0.0);
+    }
+
+    fn pace(&mut self, rate: f64, start: i64, seconds: f64) -> f64 {
+        if self.step != start {
+            self.step = start;
+            if let Some(was) = self.rate.filter(|was| *was != rate) {
+                self.lead += seconds * (was - rate);
+            }
+            self.rate = Some(rate);
+        }
+        self.rate.unwrap_or(rate)
     }
 
     pub(super) fn refresh(&mut self, plan: &DriftPlan, unison: [usize; OSCS], tempo: &Tempo, clock: i64, sample_rate: f64) {
         let start = step_start(tempo, clock);
         let seconds = (start + self.from) as f64 / sample_rate;
-        let paced = seconds * plan.rate;
+        let rate = self.pace(plan.rate, start, seconds);
+        let paced = seconds * rate + self.lead;
         let slot = self.slot;
         self.into_step = clock - start;
         self.ratio = if plan.wander > 0.0 || plan.jitter > 0.0 {
@@ -132,14 +184,14 @@ impl Drift {
         } else {
             [[1.0; MAX_UNISON]; OSCS]
         };
-        let next = (start + STEP + self.from) as f64 / sample_rate * plan.rate;
-        let glide = |depth: f64, seed: u64| {
-            let [here, there] = [paced, next].map(|at| depth * roam(&SLOW_CELLS_PER_SECOND, seed, at));
+        let next = (start + STEP + self.from) as f64 / sample_rate * rate + self.lead;
+        let glide = |depths: [f64; 2], seed: u64| {
+            let [here, there] = [(paced, depths[0]), (next, depths[1])].map(|(at, depth)| depth * roam(&SLOW_CELLS_PER_SECOND, seed, at));
             (here, (there - here) / STEP as f64)
         };
-        (self.cutoff, self.cutoff_per_frame) = if plan.glides { glide(plan.cutoff, seed(0, slot, CUTOFF_SALT)) } else { (0.0, 0.0) };
+        (self.cutoff, self.cutoff_per_frame) = if plan.glides { glide([plan.cutoff, plan.cutoff_next], seed(0, slot, CUTOFF_SALT)) } else { (0.0, 0.0) };
         for k in 0..OSCS {
-            (self.width[k], self.width_per_frame[k]) = if plan.widens { glide(plan.width, seed(k, slot, WIDTH_SALT)) } else { (0.0, 0.0) };
+            (self.width[k], self.width_per_frame[k]) = if plan.widens { glide([plan.width; 2], seed(k, slot, WIDTH_SALT)) } else { (0.0, 0.0) };
         }
     }
 

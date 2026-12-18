@@ -1,0 +1,69 @@
+use super::{CAPACITY, MOD_CUTOFF_OCTAVES};
+use crate::params::{Filter, Modulation};
+use sdk::dsp::envelope::{GLIDE_SECONDS, Ramp, frames};
+
+const ENV_OCTAVES: f64 = 5.0;
+
+#[derive(Debug)]
+pub(super) struct Eased {
+    ramp: Ramp,
+    pub(super) at: Vec<f64>,
+}
+
+impl Eased {
+    fn new(value: f64) -> Eased {
+        Eased { ramp: Ramp::new(value), at: vec![value; CAPACITY] }
+    }
+
+    fn run(&mut self, aim: f64, frames: u32, n: usize) {
+        self.ramp.aim(aim, frames);
+        for at in &mut self.at[..n] {
+            *at = self.ramp.tick();
+        }
+    }
+
+    fn snap(&mut self, aim: f64) {
+        self.ramp.aim(aim, 1);
+        self.ramp.snap();
+    }
+}
+
+#[derive(Debug)]
+pub(super) struct Amounts {
+    pub(super) env: Eased,
+    pub(super) key: Eased,
+    pub(super) fm: Eased,
+    pub(super) resonance: Eased,
+    pub(super) mod_cutoff: Eased,
+    frames: u32,
+}
+
+fn aims(filter: &Filter, modulation: &Modulation) -> [f64; 5] {
+    [filter.env_amount * ENV_OCTAVES, filter.key_track, filter.fm * MOD_CUTOFF_OCTAVES, filter.resonance_velocity, modulation.cutoff]
+}
+
+impl Amounts {
+    pub(super) fn new(filter: &Filter, modulation: &Modulation, sample_rate: f64) -> Amounts {
+        let [env, key, fm, resonance, mod_cutoff] = aims(filter, modulation).map(Eased::new);
+        Amounts { env, key, fm, resonance, mod_cutoff, frames: frames(GLIDE_SECONDS, sample_rate as f32) }
+    }
+
+    fn all(&mut self) -> [&mut Eased; 5] {
+        [&mut self.env, &mut self.key, &mut self.fm, &mut self.resonance, &mut self.mod_cutoff]
+    }
+
+    pub(super) fn run(&mut self, filter: &Filter, modulation: &Modulation, heard: bool, n: usize) {
+        let frames = self.frames;
+        for (eased, aim) in self.all().into_iter().zip(aims(filter, modulation)) {
+            if heard {
+                eased.run(aim, frames, n);
+            } else {
+                eased.snap(aim);
+            }
+        }
+    }
+
+    pub(super) fn fm_sounding(&self) -> bool {
+        self.fm.ramp.now() != 0.0
+    }
+}

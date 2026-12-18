@@ -33,7 +33,8 @@ impl Core {
             s.low_pass_hz += a * (noise.low_pass_hz - s.low_pass_hz);
         }
         let noise_audible = noise.on && (noise.level > 0.0 || self.noise_smooth.level > 1e-4 || p.motion.moves(Target::Noise));
-        let drift = DriftPlan::of(&p.analog);
+        self.drift_depth.follow(&p.analog, &self.tempo, self.sample_clock);
+        let drift = DriftPlan::of(&p.analog, &self.drift_depth);
         self.respread();
         self.retrace();
         let unison: [usize; OSCS] = std::array::from_fn(|k| oscs[k].unison.clamp(1, MAX_UNISON));
@@ -50,7 +51,8 @@ impl Core {
         let audible: [bool; OSCS] = std::array::from_fn(|k| comp[k] > 0.0 && (oscs[k].level > 0.0 || mod_level[k] != 0.0 || p.motion.moves(level_target(k))));
         let source_audible = audible.contains(&true) || noise_audible;
         let filter_on = filter.on && source_audible;
-        let filter_fm_on = filter_on && filter.fm != 0.0;
+        let filter_fm_on = filter_on && (filter.fm != 0.0 || self.amounts.fm_sounding());
+        self.amounts.run(&filter, &modulation, filter_on, n);
         let mo = if p.modulator == Modulator::Osc3 { 2 } else { 1 };
         let demand: [bool; OSCS] = std::array::from_fn(|k| k != mo && (fm_on[k] || oscs[k].sync));
         let modulator = (demand.contains(&true) || filter_fm_on).then_some(mo);
@@ -148,10 +150,6 @@ impl Core {
             filter_slope: filter.slope,
             filter_shape: filter.shape,
             filter_comb_read: filter.comb_read,
-            filter_env_octaves: filter.env_amount * 5.0,
-            filter_key_track: filter.key_track,
-            resonance_velocity: filter.resonance_velocity,
-            filter_fm_octaves: if filter_fm_on { filter.fm * MOD_CUTOFF_OCTAVES } else { 0.0 },
             cutoff_slew: slew_alpha(filter.mod_slew_ms, sample_rate),
             drift,
             scatter: ScatterPlan::of(&p.analog),

@@ -20,12 +20,10 @@ impl App {
             return self.list.fills();
         }
         match self.screen {
-            Screen::Main => {
-                self.draw_main();
-                self.draw_notice();
-            }
+            Screen::Main => self.draw_main(),
             Screen::Settings => self.draw_settings(),
         }
+        self.draw_notice();
         self.draw_header();
         if let Some(menu) = self.menu {
             if menu.root() != menu {

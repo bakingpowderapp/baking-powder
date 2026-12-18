@@ -25,8 +25,7 @@ const RETURNS: &str = "returns";
 const MASTER: &str = "master";
 const LANES: [&str; 2] = ["curves", "lfos"];
 const ROW: &str = "row";
-const NUMBERS: &str = "numbers";
-const NAMES: &str = "names";
+pub(super) const SEND_ONE_OF: &str = "; send one of ";
 
 pub(super) fn steps(path: &str) -> Vec<String> {
     path.split(['/', '.', '[', ']']).filter(|step| !step.is_empty()).map(String::from).collect()
@@ -261,7 +260,7 @@ pub(super) fn defaulted<'a>(document: &'a Json, steps: &[String], manual: &Json)
 fn list_length(entry: &Json) -> Option<usize> {
     match entry {
         Json::Array(shapes) => set_count(shapes.first()?.as_str()?),
-        Json::String(line) => set_length(line),
+        Json::String(line) => set_count(line),
         _ => None,
     }
 }
@@ -280,15 +279,10 @@ fn set_count(about: &str) -> Option<usize> {
     words.next().filter(|word| *word != "to").map(|_| count)
 }
 
-fn set_length(line: &str) -> Option<usize> {
-    line.split_whitespace().nth(1).filter(|word| [NUMBERS, NAMES].contains(word)).and_then(|_| set_count(line))
-}
-
 pub(super) fn set_defaults(line: &str) -> Option<Vec<Json>> {
-    let count = set_length(line)?;
-    let named = line.split_whitespace().nth(1) == Some(NAMES);
+    let count = set_count(line)?;
     let said = line.split_once("default ")?.1.split([':', ';']).next()?;
-    let item = |word: &str| if named { Some(Json::from(word.trim())) } else { word.trim().parse::<f64>().ok().map(Json::Number) };
+    let item = |word: &str| Some(word.trim()).filter(|word| !word.is_empty()).map(|word| word.parse::<f64>().map_or_else(|_| Json::from(word), Json::Number));
     let defaults = said.split(',').map(item).collect::<Option<Vec<Json>>>()?;
     match defaults.as_slice() {
         [one] => Some(vec![one.clone(); count]),
@@ -498,7 +492,7 @@ pub(super) fn differences<'a>(sent: &Json, kept: Option<&Json>, manual: Option<&
     let worded = || {
         let line = manual.and_then(Json::as_str);
         if let Some(offered) = line.and_then(|line| picks::refused(line, sent)) {
-            return format!("; send one of {offered}");
+            return format!("{SEND_ONE_OF}{offered}");
         }
         match (sent, line) {
             (Json::Number(number), Some(line)) if line.starts_with(TEXT) => format!("; it is text, so send \"{}\"", json::number(*number)),
@@ -521,7 +515,7 @@ pub(super) fn differences<'a>(sent: &Json, kept: Option<&Json>, manual: Option<&
                 }
             }
         }
-        (Json::Array(items), None) => match manual.and_then(Json::as_str).and_then(set_defaults) {
+        (Json::Array(items), None) => match manual.and_then(list_defaults) {
             Some(defaults) => differences(sent, Some(&Json::Array(defaults)), manual, at, own, out),
             None => {
                 let mut inner = Vec::new();
@@ -530,6 +524,7 @@ pub(super) fn differences<'a>(sent: &Json, kept: Option<&Json>, manual: Option<&
                 }
                 if !inner.is_empty() {
                     out.push(format!("{here}: {}, none kept", listed(items)));
+                    out.extend(inner.into_iter().filter(|line| line.contains(SEND_ONE_OF)));
                 }
             }
         },
@@ -544,7 +539,7 @@ pub(super) fn differences<'a>(sent: &Json, kept: Option<&Json>, manual: Option<&
         (_, None) => match manual.and_then(Json::as_str).map(default_of) {
             Some(Some(default)) if at_default(sent, default) => {}
             Some(Some(default)) => out.push(format!("{here}: {}, kept the default {default}{}", said(), worded())),
-            Some(None) => out.push(format!("{here}: {}, not kept, so it takes its default", said())),
+            Some(None) => out.push(format!("{here}: {}, not kept, so it takes its default{}", said(), worded())),
             None => out.push(format!("{here} not kept: unknown here, or its default")),
         },
         (Json::Number(a), Some(Json::Number(b))) if (a - b).abs() <= KEPT_WITHIN * a.abs().max(b.abs()).max(1.0) => {}

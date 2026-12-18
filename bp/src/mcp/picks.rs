@@ -95,7 +95,7 @@ impl Settling<'_> {
                     (None, Some(default)) => (format!("the default {default}"), Json::from(default)),
                     (None, None) => (String::from("none"), Json::Null),
                 };
-                self.kept.push((at.to_vec(), format!(": sent {}, kept {still}; send one of {}", path::short(value), offered(&options))));
+                self.kept.push((at.to_vec(), format!(": sent {}, kept {still}{}{}", path::short(value), path::SEND_ONE_OF, offered(&options))));
                 *value = held;
             }
             Some(Spelled::Taken) | None => {}
@@ -197,7 +197,7 @@ impl Settling<'_> {
                 false
             }
             (Some(Spelled::Refused), Some(at)) => {
-                self.kept.push((at.to_vec(), format!(": sent {}, kept the preset's; send one of {}", path::short(value), offered(&options))));
+                self.kept.push((at.to_vec(), format!(": sent {}, kept the preset's{}{}", path::short(value), path::SEND_ONE_OF, offered(&options))));
                 true
             }
             _ => false,

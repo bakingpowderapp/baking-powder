@@ -10,7 +10,7 @@ A multi-platform DAW in Rust. Every rule here is 35 words at most.
 4. Run the test suite only when the owner asks for changes or a suite fix. When asked for tests, write tests that define the feature, run only those.
 5. Don't edit this file unless the owner asks; flag ideas instead.
 6. This repo is public. Before committing, check the diff and message for anything sensitive: the owner's song names, personal names, emails, keys, home folder paths. If found, don't commit; flag it to the owner.
-7. Replies are short and plain, and end with a numbered list of next steps or questions, 25 words each.
+7. Replies are short and plain, and end with a numbered list of next steps or questions, 35 words each.
 8. When a segment of work is done and pushed, remove the worktrees, branches, stashes and scratch folders it made. Basically clean up after yourself. 
 
 ## Code
@@ -24,44 +24,41 @@ A multi-platform DAW in Rust. Every rule here is 35 words at most.
 ## Look
 
 14. The Face is the 16 by 16 area that `coresynth` and each `fx` effect take.
-15. Drawing is rect fills in seven tones: white, black, and black at .25/.375/.5/.625/.75 (`Tone`); .375 is hover's wash.
-16. Out of Face room: add a view, three at most, A, B and C.
-17. List text is left-aligned: options and names in a list start at one left edge, never centred.
+15. Drawing is rect fills in seven tones: white, black, and black at .25/.375/.5/.625/.75 (`Tone`); 
+16. List text is left-aligned: options and names in a list start at one left edge, never centred.
 
 ## Sound
 
-18. Playback must be flawless; live playing and recording are low priority.
-19. Audio quality is more important than CPU cost.
-20. Sound targets 48 kHz, 24-bit: playback, stored sounds and export. Keep full depth everywhere; higher sample rates aren't a goal.
+17. Playback must be flawless; live playing and recording are low priority.
+18. Audio quality is more important than CPU cost.
+19. Sound targets 48 kHz, 24-bit: playback, stored sounds and export. 
 
 ## Text
 
-21. Preset descriptions: twelve words at most, what the sound is.
+20. Preset descriptions: twelve words at most, what the sound is.
 
 ## Map
 
-22. Nothing outside this tree is this repo's job: never check, read, edit or plan for it unless asked. [index.md](index.md) lists those folders.
+21. Nothing outside this tree is this repo's job: never check, read, edit or plan for it unless asked. [index.md](index.md) lists those folders.
 
 ## Songs
 
-23. A saved song holds every sound it uses, so it opens on any platform without a sample library; disk files never change it.
+22. A saved song holds every sound it uses, so it opens on any platform without a sample library; disk files never change it.
 
 ## Behaviour
 
-24. No sometimes behaviour: an action always works or is never offered.
-25. Controls never wrap: stepping past the first or last value stops there, by arrow, key, wheel or drag. A step that cannot move is not offered.
-26. This app is keyboard and mouse only: there are no touch gestures, so never design, mention or plan for touch.
+23. No sometimes behaviour: an action always works or is never offered.
+24. Controls never wrap: stepping past the first or last value stops there, by arrow, key, wheel or drag. A step that cannot move is not offered.
+25. This app is keyboard and mouse only: there are no touch gestures, so never design, mention or plan for touch.
 
 ## Repos
 
-27. A new repo the owner asks you to push is always created private.
+26. A new repo the owner asks you to push is always created private.
 
 ## MCP
 
-28. Agent tooling stays in `mcp/` and `serve.rs`; agents use the same features people do.
-29. Agents are the MCP's users: act freely on their feedback, and fix every MCP misreport, false warning or silent drop you find rather than leaving it.
-30. Agents make the MCP's rules, since they are the ones using it: change it liberally on your own judgment, and bring the owner only an important crossroads.
+27. Agent tooling stays in `mcp/` and `serve.rs`. Ideally they are isolated from the application. 
 
 ## History
 
-31. [docs/notable-commits.md](docs/notable-commits.md) lists notable commits if we need to "bring back" anything. 
+28. [docs/notable-commits.md](docs/notable-commits.md) lists notable commits if we need to "bring back" anything. 

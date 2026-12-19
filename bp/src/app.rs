@@ -102,6 +102,7 @@ mod view;
 mod wave;
 
 use bands::*;
+pub use files::Sink;
 use layout::*;
 use parallel::Column;
 
@@ -495,6 +496,7 @@ pub struct App {
     shift: bool,
     browser: Browser,
     factory: Option<String>,
+    prompted: Vec<files::Prompted>,
     lanes: Lanes,
     armed: Option<automation::Armed>,
     armed_returns: [Option<automation::Armed>; SEND_COUNT + 1],

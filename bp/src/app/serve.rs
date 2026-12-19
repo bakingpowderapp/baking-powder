@@ -1,12 +1,12 @@
 use super::*;
-use super::generator::Generator;
 use sdk::dsp::ears::{BANDS, Ear, FLOOR_DB, HOP_SECONDS, Heard, amplitude_db, hop_of};
 use crate::audio::{EXPORT_SAMPLE_RATE, Tail, frames_per_beat, render_span};
 use crate::wav::Wav;
 use std::sync::atomic::AtomicUsize;
 use fx::Params;
+use super::files::{Outcome, Prompted};
 use crate::mcp::{self, Host, Shelf};
-use crate::project::{BEATS_PER_BAR, LEAST_BPM, MOST_BPM, Row, RowId, SEND_COUNT, chained};
+use crate::project::{BEATS_PER_BAR, LEAST_BPM, MOST_BPM, Row, SEND_COUNT, chained};
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 const REMEMBERED: usize = 4;
@@ -20,8 +20,6 @@ const HEARD_LUFS: f64 = -70.0;
 const MOST_HITS: usize = 32;
 const MOST_RANGES: usize = 16;
 const REPLACED: &str = "The project was replaced in the app while this call waited; read it again before editing";
-const MOST_PROMPTS: usize = 8;
-const PROMPTS_READ: &str = "read at folderPrompt lists each ask with its state: waiting, open, picked or cancelled";
 const DRY: &str = "its wet stays at 0 through the render, so it plays dry";
 const UNHELD: &str = "is stopped, as only this reply could give its URL; render less, fromBeat and untilBeat nearer together or a lower repeat, or export into a browser folder, where the file lands however long it renders";
 
@@ -35,7 +33,7 @@ pub(super) struct Hearing {
     preview: bool,
 }
 
-type Kept = (mcp::Sink, bool);
+type Kept = (Sink, bool);
 
 struct Wrote<'a> {
     at: &'a str,
@@ -123,27 +121,7 @@ struct Browsing {
     walk: audio::Job<mcp::Reply>,
 }
 
-struct Prompted {
-    asked: Option<String>,
-    outcome: Outcome,
-}
-
-enum Outcome {
-    Waiting,
-    Open,
-    Picked(String),
-    Cancelled,
-}
-
 impl Prompted {
-    fn unanswered(&self) -> bool {
-        matches!(self.outcome, Outcome::Waiting | Outcome::Open)
-    }
-
-    fn asks(&self) -> String {
-        asking(&self.asked)
-    }
-
     fn to_json(&self) -> Json {
         let mut fields = Fields::new();
         if let Some(asked) = &self.asked {
@@ -188,7 +166,6 @@ pub(super) struct Agent {
     server: Option<mcp::Server>,
     revisions: mcp::Revisions,
     rebanded: Vec<(crate::project::Host, usize, Rebanded)>,
-    prompted: Vec<Prompted>,
     waits_on: Option<Prompt>,
     pulse: Arc<mcp::Pulse>,
     held: Arc<mcp::Held>,
@@ -197,7 +174,7 @@ pub(super) struct Agent {
 
 impl Agent {
     pub(super) fn new() -> Agent {
-        Agent { calls: None, arrived: std::collections::VecDeque::new(), browsing: Vec::new(), hearing: None, heard_before: Vec::new(), landing: Vec::new(), lands_at: None, rendering: None, flat: Vec::new(), unducked: None, bounce_soloed: None, staging: None, server: None, revisions: mcp::Revisions::default(), rebanded: Vec::new(), prompted: Vec::new(), waits_on: None, pulse: Arc::default(), held: Arc::default(), status: mcp::Status::default() }
+        Agent { calls: None, arrived: std::collections::VecDeque::new(), browsing: Vec::new(), hearing: None, heard_before: Vec::new(), landing: Vec::new(), lands_at: None, rendering: None, flat: Vec::new(), unducked: None, bounce_soloed: None, staging: None, server: None, revisions: mcp::Revisions::default(), rebanded: Vec::new(), waits_on: None, pulse: Arc::default(), held: Arc::default(), status: mcp::Status::default() }
     }
 
     fn base(&self) -> String {
@@ -291,7 +268,7 @@ impl Agent {
         }
     }
 
-    pub(super) fn unland(&mut self, to: &mcp::Sink) {
+    pub(super) fn unland(&mut self, to: &Sink) {
         if let Some(at) = self.landing.iter().position(|landing| landing.path == to.key()) {
             let how = if to.written() { "into" } else { "held as" };
             self.landing.remove(at).call.answer(mcp::Reply::refused(format!("The export {how} {} was cancelled in the app", to.key())));
@@ -302,12 +279,8 @@ impl Agent {
         self.server.is_some()
     }
 
-    fn prompting(&self) -> bool {
-        self.prompted.iter().any(Prompted::unanswered)
-    }
-
-    fn tell(&self) {
-        let prompt = self.waits_on.or(self.prompting().then_some(Prompt::Folder));
+    pub(super) fn tell(&self, prompting: bool) {
+        let prompt = self.waits_on.or(prompting.then_some(Prompt::Folder));
         self.pulse.show(prompt.map(Prompt::name));
     }
 
@@ -336,14 +309,6 @@ fn writing(path: &str) -> String {
     format!("the write to {path}")
 }
 
-fn asking(asked: &Option<String>) -> String {
-    asked.as_ref().map_or_else(|| String::from("pick a folder"), |folder| format!("allow {folder}"))
-}
-
-fn granted(folders: &[String], folder: &str) -> bool {
-    folders.iter().any(|known| known == folder) && std::path::Path::new(folder).is_dir()
-}
-
 fn ago(seconds: u64) -> String {
     if seconds < 60 { format!("{seconds} S") } else { settings::age(seconds) }
 }
@@ -351,56 +316,7 @@ fn ago(seconds: u64) -> String {
 impl App {
     pub fn waits_on(&mut self, prompt: Option<Prompt>) {
         self.agent.waits_on = prompt;
-        self.agent.tell();
-    }
-
-    pub(super) fn prompt_folder(&mut self, at: Option<String>) -> String {
-        if let Some(folder) = at.as_ref().filter(|folder| granted(&self.browser.folders(), folder)) {
-            return format!("{folder} is already a browser folder, so no prompt was opened; library lists it");
-        }
-        let asks = asking(&at);
-        let open = self.agent.prompted.iter().find(|prompted| matches!(prompted.outcome, Outcome::Open)).map(Prompted::asks);
-        let known = self.agent.prompted.iter().find(|prompted| prompted.unanswered() && prompted.asked == at).map(|prompted| matches!(prompted.outcome, Outcome::Waiting));
-        match (known, &open) {
-            (Some(true), Some(open)) => return format!("A folder prompt asking the user to {asks} already waits behind the one open in the app, which asks them to {open}, so no second one was queued; {PROMPTS_READ}"),
-            (Some(_), _) => return format!("A folder prompt asking the user to {asks} is already open in the app and waits for the user, so no second one was opened; {PROMPTS_READ}"),
-            (None, _) => {}
-        }
-        self.agent.prompted.push(Prompted { asked: at.clone(), outcome: if open.is_some() { Outcome::Waiting } else { Outcome::Open } });
-        while self.agent.prompted.len() > MOST_PROMPTS
-            && let Some(answered) = self.agent.prompted.iter().position(|prompted| !prompted.unanswered())
-        {
-            self.agent.prompted.remove(answered);
-        }
-        self.agent.tell();
-        match open {
-            Some(open) => format!("A folder prompt asking the user to {open} is open in the app, and one asking them to {asks} follows it once that is answered; nothing is added until the user answers each there, and other calls are answered meanwhile. {PROMPTS_READ}"),
-            None => {
-                self.requests.push(Request::Folder { at });
-                format!("A folder prompt is now open in the app, asking the user to {asks}; nothing is added until the user answers it there, and other calls are answered meanwhile. {PROMPTS_READ}, and library lists a picked folder")
-            }
-        }
-    }
-
-    pub fn folder_picked(&mut self, picked: Option<String>) {
-        if let Some(open) = self.agent.prompted.iter_mut().find(|prompted| matches!(prompted.outcome, Outcome::Open)) {
-            open.outcome = picked.clone().map_or(Outcome::Cancelled, Outcome::Picked);
-        }
-        if let Some(path) = picked {
-            self.add_folder(path);
-        }
-        let folders = self.browser.folders();
-        for next in self.agent.prompted.iter_mut().filter(|prompted| matches!(prompted.outcome, Outcome::Waiting)) {
-            match &next.asked {
-                Some(asked) if granted(&folders, asked) => next.outcome = Outcome::Picked(asked.clone()),
-                _ => {
-                    next.outcome = Outcome::Open;
-                    self.requests.push(Request::Folder { at: next.asked.clone() });
-                    break;
-                }
-            }
-        }
-        self.agent.tell();
+        self.agent.tell(self.prompting());
     }
 
     pub(super) fn serve_calls(&mut self) -> bool {
@@ -455,12 +371,12 @@ impl App {
                 continue;
             }
             if call.tool == mcp::EXPORT && !reply.failed {
-                match mcp::Sink::of(&self.shelves(), &call.args, "path") {
+                match Sink::of(&self.shelves(), &call.args, "path") {
                     Ok(Some(to)) if to.written() || self.disk.exporting.is_some() => {
                         match (&to, self.disk.exporting.is_some()) {
                             (_, false) => call.lands(writing(to.key())),
-                            (mcp::Sink::File(path), true) => call.renders(&format!("the render into {path}"), "may yet land; library shows whether it has"),
-                            (mcp::Sink::Held { name }, true) => call.renders(&format!("the render of {name}"), UNHELD),
+                            (Sink::File(path), true) => call.renders(&format!("the render into {path}"), "may yet land; library shows whether it has"),
+                            (Sink::Held { name }, true) => call.renders(&format!("the render of {name}"), UNHELD),
                         }
                         self.agent.landing.push(Landing { call, path: String::from(to.key()), reply: mcp::Reply::ok(reply.text), unlanded: unwritten(to.key()) });
                     }
@@ -585,7 +501,7 @@ impl App {
 
     fn tick_held(&mut self) {
         let forsaken = match &self.disk.exporting {
-            Some(files::Exporting { rendering: files::Rendering::Sound(files::Bound::File(to @ mcp::Sink::Held { .. }), _), .. }) => self.agent.landing.iter().any(|landing| landing.path == to.key() && !landing.call.awaited()),
+            Some(files::Exporting { rendering: files::Rendering::Sound(files::Bound::File(to @ Sink::Held { .. }), _), .. }) => self.agent.landing.iter().any(|landing| landing.path == to.key() && !landing.call.awaited()),
             _ => false,
         };
         if forsaken {
@@ -682,7 +598,7 @@ impl App {
         let solos: Vec<Option<CoreSolo>> = (0..project.tracks.len()).map(|track| asked.core.filter(|_| asked.lineup.alone() == Some(track))).collect();
         match start_listen(&project, against, &self.pool.waves, self.analyses(), asked.ticks, asked.hosts.clone(), (asked.alone, solos), (kept.as_ref().map(|(_, difference)| *difference), preview)) {
             Some(listen) => {
-                if let Some((mcp::Sink::File(path), _)) = &kept
+                if let Some((Sink::File(path), _)) = &kept
                     && let Err(text) = mcp::housed(self, path)
                 {
                     listen.cancel();
@@ -772,13 +688,13 @@ impl App {
         if let Some(((to, difference), bytes)) = hearing.kept.zip(bytes) {
             let told = |wrote: Wrote| mcp::Reply { audio: remembered.previewed(hearing.preview), ..mcp::Reply::ok(report(&remembered, &hearing.spans, hearing.details, Some(wrote), hearing.preview)) };
             match to {
-                mcp::Sink::File(path) => {
+                Sink::File(path) => {
                     let reply = told(Wrote { at: &path, difference, held: None });
                     self.requests.push(Request::Exported { path: path.clone(), bytes });
                     hearing.call.lands(writing(&path));
                     self.agent.landing.push(Landing { call: hearing.call, unlanded: unwritten(&path), path, reply });
                 }
-                mcp::Sink::Held { name } => {
+                Sink::Held { name } => {
                     let fetch = self.agent.hold(&name, bytes);
                     self.note_export(&name, true);
                     hearing.call.answer(told(Wrote { at: &fetch.url, difference, held: Some(&fetch) }));
@@ -860,55 +776,6 @@ impl App {
         fields.list("shownBeats", vec![Json::Number(json::tidy(start + f64::from(from))), Json::Number(json::tidy(start + f64::from(until)))]);
     }
 
-    pub(super) fn session_manual(fields: &mut Fields) {
-        fields.push("revision", Json::from("whole number: the revision a whole read names, as a path read gives it after the value, to pass as unchangedSince, since, against or revision; read only"));
-        fields.push("outlined", Json::from("the size of a large read that outlined itself to fit a reply, its clips, racks, curves, LFOs and palette folded; read only"));
-        fields.push("projectPath", Json::from("absolute path of the open project's file, or null while it has never been saved; read only, and save with path sets it, but a save with copy or fetch leaves it"));
-        fields.push("projectName", Json::from("that file's name without its folder or .json, or null while it has never been saved; read only"));
-        fields.push("build",Json::from("debug when the app is a debug build; read only, left out for release"));
-        fields.push("playing", Json::from("true or false, default false: the transport is running; read only"));
-        fields.push("fuse", Json::from(format!("read only, left out until the fuse stops playback and again once play starts: by, the path of the track, return or master that tripped it; peakDb, the level the master reached past +{} dB, or broken true when it put out a sample that is not finite; beat and bar where it tripped, left out when the transport was stopped. The output fades over a second, the transport stops and every tail is cleared, settings kept; turn its feedback or gain down before playing again", audio::TRIP_DB)));
-        fields.push("endBeat", Json::from("number: the song end, firmEndBeat when set, else the beat where the last clip ends; read only, left out when empty"));
-        fields.push("latency", Json::from("read only: outputSamples and outputMs, how long after the playhead the sound leaves at sampleRate, delayMs included; tracks, each track's latency in samples, delayMs left out. Latency comes from lookahead, lookaheadMs under limiterOn without hardClip, Space, Time, a Suppressor row, a linear crossoverSlope with bandCount above 1, a flanger-n's thruZero at notch or peak, 15 ms whatever its centerMs, and Freak's oversample, multiplied by the highest times among its bands; a parallel row's group takes its crossover's plus its slowest on band's rows', held to half a second, and none while bypassed; limiterOn, hardClip, lookaheadMs, crossoverSlope, thruZero and times take no lanes"));
-        fields.push("selectedTrack", Json::from(format!("whole number 0 to {}: the selected track's index; read only", crate::project::TRACKS - 1)));
-        fields.push("selectedClips", Json::from("paths of the clips selected in the arrangement; read only, left out for none"));
-        fields.push("selectionStartBeat", Json::from("number: start of the time selection drawn on the arrangement; read only, left out for none"));
-        fields.push("selectionEndBeat", Json::from("number: end of that time selection; read only"));
-        fields.push("selectedTracks", Json::from("whole numbers: the tracks the time selection covers; read only, left out when it covers automation lanes alone"));
-        fields.push("openRow", Json::from("path of the rack row whose face the app shows, on a track, a return or the master; read only, left out when none shows, as under the piano roll, the chord palette or a big view"));
-        fields.push("openClip", Json::from("path of the MIDI clip open in the piano roll; read only, left out for none"));
-        fields.push("pickedNotes", Json::from("whole numbers: indices of the notes picked in openClip; read only, left out for none"));
-        fields.push("shownPitches", Json::from("two whole numbers: the lowest and highest pitches the piano roll shows; read only"));
-        fields.push("shownBeats", Json::from("two numbers: the song beats of openClip the piano roll shows; read only"));
-    }
-
-    pub(super) fn follow_rows(&mut self, landed: &Project, origins: &[Option<usize>], rebanded: &[(crate::project::Host, usize, Rebanded)]) -> Vec<usize> {
-        let rows = |owner: crate::project::Host, at: crate::project::Host| landings(self.project.rack(owner), landed.rack(at));
-        let generators = origins.iter().enumerate().map(|(at, from)| from.map_or_else(Generator::default, |from| {
-            let at = crate::project::Host::Track(at);
-            let rows = rows(crate::project::Host::Track(from), at);
-            followed(self.generator(from), &rows, |armed| armed_landed(landed, rebanded, &rows, at, armed))
-        })).collect();
-        let returns = std::array::from_fn(|send| {
-            let owner = if send < SEND_COUNT { crate::project::Host::Send(send) } else { crate::project::Host::Master };
-            self.armed_returns[send].clone().and_then(|armed| armed_landed(landed, rebanded, &rows(owner, owner), owner, armed))
-        });
-        let shown = self.host();
-        let (open, armed, picked) = match session::host_landed(origins, shown) {
-            Some(at) => {
-                let rows = rows(shown, at);
-                let lands = |row: usize| rows.get(row).copied().flatten();
-                let mut picked: Vec<usize> = self.picks().into_iter().filter_map(lands).collect();
-                picked.sort_unstable();
-                picked.dedup();
-                (self.open.and_then(lands), self.armed.clone().and_then(|armed| armed_landed(landed, rebanded, &rows, at, armed)), picked)
-            }
-            None => (self.open, self.armed.clone(), Vec::new()),
-        };
-        (self.generators, self.armed_returns, self.open, self.armed) = (generators, returns, open, armed);
-        picked
-    }
-
     fn within_song(&self, (from, until): (f64, f64)) -> Result<((i32, i32), Option<String>), String> {
         let (start, end) = (ticks(from.max(0.0)), ticks(until));
         if let Some(firm) = self.project.firm_end.filter(|firm| start >= *firm) {
@@ -929,31 +796,6 @@ impl App {
         let state = state.into_json();
         [("playheadBeat", 0.0), ("loopStartBeat", -1.0), ("loopEndBeat", -1.0)].iter().any(|(key, default)| number(Some(document), key, *default) != number(Some(&state), key, *default))
     }
-}
-
-fn rebanded_aim(landed: &Project, rebanded: &[(crate::project::Host, usize, Rebanded)], owner: crate::project::Host, armed: automation::Armed) -> Option<automation::Armed> {
-    let Some((row, moved)) = armed.aim.row().and_then(|row| rebanded.iter().find(|(host, at, _)| *host == owner && *at == row).map(|(.., moved)| (row, moved))) else {
-        return Some(armed);
-    };
-    let entry = landed.rack(owner).get(row)?;
-    armed.aim.rebanded(entry, moved).map(|aim| automation::Armed { aim, ..armed })
-}
-
-pub(super) fn armed_landed(landed: &Project, rebanded: &[(crate::project::Host, usize, Rebanded)], rows: &[Option<usize>], owner: crate::project::Host, mut armed: automation::Armed) -> Option<automation::Armed> {
-    armed.aim.remap(&|row| rows.get(row).copied().flatten()).then(|| rebanded_aim(landed, rebanded, owner, armed))?
-}
-
-fn followed(generator: Generator, rows: &[Option<usize>], armed: impl FnOnce(automation::Armed) -> Option<automation::Armed>) -> Generator {
-    let lands = |row: usize| rows.get(row).copied().flatten();
-    Generator { core: generator.core.and_then(|solo| lands(solo.row).map(|row| CoreSolo { row, ..solo })), open: generator.open.and_then(lands), armed: generator.armed.and_then(armed) }
-}
-
-pub(super) fn same_row(was: RowId, now: RowId) -> bool {
-    !was.is_none() && was.same(now)
-}
-
-pub(super) fn landings(old: &[Row], new: &[Row]) -> Vec<Option<usize>> {
-    old.iter().map(|was| new.iter().position(|now| same_row(was.id(), now.id()))).collect()
 }
 
 fn named(names: &[&str]) -> String {
@@ -1465,7 +1307,7 @@ impl Host for App {
         session.push("projectPath", file.map_or(Json::Null, Json::from));
         session.push("projectName", file.map_or(Json::Null, |file| Json::String(stem_of(file))));
         session.list("folders", self.browser.folders().into_iter().map(Json::String).collect());
-        session.list("folderPrompt", self.agent.prompted.iter().map(Prompted::to_json).collect());
+        session.list("folderPrompt", self.prompted.iter().map(Prompted::to_json).collect());
         self.session_fields(&mut session);
         let mut document = files::before_tracks(self.with_state(self.project.to_json()), session);
         let mut names = Vec::new();
@@ -1638,27 +1480,27 @@ impl Host for App {
         if own { format!("Saved to {path}, the project's own file") } else { format!("Saved to {path}, now the project's file") }
     }
 
-    fn save_copy(&mut self, to: mcp::Sink) -> String {
+    fn save_copy(&mut self, to: Sink) -> String {
         let own = if self.disk.path.is_some() { "the project keeps its own file" } else { "the project, never saved, still has no file of its own" };
         let json = self.copy_json();
         format!("Wrote a copy{}; {own}", self.keep(to, json))
     }
 
-    fn keep(&mut self, to: mcp::Sink, text: String) -> String {
+    fn keep(&mut self, to: Sink, text: String) -> String {
         match to {
-            mcp::Sink::File(path) => {
+            Sink::File(path) => {
                 self.agent.lands_at = Some((path.clone(), writing(&path), unwritten(&path)));
                 self.requests.push(Request::Exported { path: path.clone(), bytes: text.into_bytes() });
                 format!(" to {path}")
             }
-            mcp::Sink::Held { name } => {
+            Sink::Held { name } => {
                 self.note_export(&name, true);
                 format!(", {}", self.agent.hold(&name, text.into_bytes()).told())
             }
         }
     }
 
-    fn render(&mut self, to: mcp::Sink, mixdown: &mcp::Mixdown) -> Result<String, String> {
+    fn render(&mut self, to: Sink, mixdown: &mcp::Mixdown) -> Result<String, String> {
         if self.disk.exporting.is_some() {
             return Err(String::from("An export is rendering already; wait until it lands"));
         }
@@ -1690,7 +1532,7 @@ impl Host for App {
         if self.disk.exporting.is_none() {
             return Err(String::from("The render would not start"));
         }
-        if let mcp::Sink::File(path) = &to
+        if let Sink::File(path) = &to
             && let Err(text) = mcp::housed(self, path)
         {
             self.cancel_export();
@@ -1704,8 +1546,8 @@ impl Host for App {
             audio::Tail::Cut | audio::Tail::Swell => format!(", cut at beat {}", beats(end)),
         };
         let into = match &to {
-            mcp::Sink::File(path) => format!(", into {path}"),
-            mcp::Sink::Held { .. } => String::new(),
+            Sink::File(path) => format!(", into {path}"),
+            Sink::Held { .. } => String::new(),
         };
         Ok(format!("Rendered beats {} to {} {times}{ending}{held}{told}{header}{into}", beats(start), beats(end)))
     }
@@ -1816,7 +1658,7 @@ impl Host for App {
         Ok(format!("Reversed {at} as heard onto a wave of its own, {name}, in place of {was}: its trims, pitch, warp, level spans, ceilings and fades are in the sound, turned with it, and its wave keys are at their defaults{restored}; reverse it again to turn it back"))
     }
 
-    fn export_midi(&mut self, parts: &[(String, Vec<Json>)], bpm: Option<f64>, span: Option<(f64, f64)>, to: mcp::Sink) -> Result<String, String> {
+    fn export_midi(&mut self, parts: &[(String, Vec<Json>)], bpm: Option<f64>, span: Option<(f64, f64)>, to: Sink) -> Result<String, String> {
         let bpm = match bpm {
             Some(bpm) if (LEAST_BPM..=MOST_BPM).contains(&bpm) => bpm,
             Some(_) => return Err(format!("bpm is {LEAST_BPM} to {MOST_BPM}")),
@@ -1901,7 +1743,7 @@ impl Host for App {
         App::heard_until(self, clip)
     }
 
-    fn export_clip(&mut self, track: usize, index: usize, span: Option<(f64, f64)>, plain: bool, to: mcp::Sink) -> Result<String, String> {
+    fn export_clip(&mut self, track: usize, index: usize, span: Option<(f64, f64)>, plain: bool, to: Sink) -> Result<String, String> {
         let at = format!("tracks/{track}/clips/{index}");
         let clip = self.project.tracks.get(track).and_then(|owner| owner.clips.get(index)).cloned().ok_or_else(|| format!("No clip at {at}"))?;
         if clip.file.is_none() {
@@ -1973,14 +1815,14 @@ impl App {
         self.agent.rendered(Ok(format!("Bounced beats {} to {} into tracks/{at} {name}, a new audio track{inside}, as one clip, tracks/{at}/clips/0, from beat {} for {} beats; its sound {name} is kept in the song with no file{after}{soloed}", beats(start), beats(start + length), beats(start), beats(length))));
     }
 
-    fn sent(&mut self, to: mcp::Sink, bytes: Vec<u8>) -> Result<String, String> {
+    fn sent(&mut self, to: Sink, bytes: Vec<u8>) -> Result<String, String> {
         match to {
-            mcp::Sink::File(path) => {
+            Sink::File(path) => {
                 mcp::housed(self, &path)?;
                 self.requests.push(Request::Exported { path: path.clone(), bytes });
                 Ok(format!("into {path}"))
             }
-            mcp::Sink::Held { name } => {
+            Sink::Held { name } => {
                 self.note_export(&name, true);
                 Ok(self.agent.hold(&name, bytes).told())
             }

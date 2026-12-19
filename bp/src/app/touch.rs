@@ -1,7 +1,6 @@
 use super::*;
 use super::automation::Armed;
-use super::serve::{armed_landed, landings};
-use super::session::host_landed;
+use super::session::{armed_landed, host_landed, landings};
 use std::borrow::Cow;
 
 pub(super) struct Touch {

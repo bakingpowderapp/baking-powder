@@ -103,6 +103,8 @@ const VERSIONS_MANUAL: &str = "a save file's snapshots of the document, each wit
 const WAVES_MANUAL: &str = "wave pool: name, sampleRateHz, channels, sourcePath, and the samples, little-endian and interleaved, at their source's depth: pcm16Base64 for 8- or 16-bit, pcm24Base64 for 24, float32Base64 for float or 32-bit. Unloaded waves keep name/sourcePath; reads and audio-free exports give seconds and sampleFormat, pcm16, pcm24 or float32, in place of samples. Audio-free exports, and unloaded waves the app once held, add frames and hash, the FNV-1a 64 of the samples' f32 bits, little-endian, in 16 hex digits. Missing samples load from sourcePath, or from a WAV named for the wave in browser folders, searched only when frames and hash are given; either is taken only if it holds the same frames, sampleRateHz, channels and hash where given; resaving embeds them.";
 const FOLDERS_MANUAL: &str = "read only: absolute paths of the browser's folders, in order; left out for none; library with add true asks the user to add one";
 const FOLDER_PROMPT_MANUAL: &str = "read only: the app's folder prompts, asked by library with add true or the user's own add, oldest first: the last 8, and every unanswered one. Each holds asked, the folder it named, left out when it named none; state, waiting behind an earlier prompt, open while it waits for the user, picked once they chose a folder or cancelled once they closed it; and folder, the one picked, which joins folders and may differ from asked. Left out until one is asked";
+const MOST_PROMPTS: usize = 8;
+const PROMPTS_READ: &str = "read at folderPrompt lists each ask with its state: waiting, open, picked or cancelled";
 pub(super) type Fresh = fn() -> Track;
 pub(super) const ADD_ITEMS: [(Fresh, &str); 2] = [(Track::blank, MIDI), (Track::audio, AUDIO)];
 pub(super) const FOLLOW: &str = "FOLLOW";
@@ -147,6 +149,36 @@ impl Ask {
     }
 }
 
+pub(super) struct Prompted {
+    pub(super) asked: Option<String>,
+    pub(super) outcome: Outcome,
+}
+
+pub(super) enum Outcome {
+    Waiting,
+    Open,
+    Picked(String),
+    Cancelled,
+}
+
+impl Prompted {
+    fn unanswered(&self) -> bool {
+        matches!(self.outcome, Outcome::Waiting | Outcome::Open)
+    }
+
+    fn asks(&self) -> String {
+        asking(&self.asked)
+    }
+}
+
+fn asking(asked: &Option<String>) -> String {
+    asked.as_ref().map_or_else(|| String::from("pick a folder"), |folder| format!("allow {folder}"))
+}
+
+fn granted(folders: &[String], folder: &str) -> bool {
+    folders.iter().any(|known| known == folder) && std::path::Path::new(folder).is_dir()
+}
+
 pub(super) struct Flattening {
     pub(super) head: usize,
     start: i32,
@@ -174,8 +206,23 @@ impl Unflat {
     }
 }
 
+#[derive(Clone)]
+pub enum Sink {
+    File(String),
+    Held { name: String },
+}
+
+impl Sink {
+    pub fn key(&self) -> &str {
+        match self {
+            Sink::File(path) => path,
+            Sink::Held { name } => name,
+        }
+    }
+}
+
 pub(super) enum Bound {
-    File(mcp::Sink),
+    File(Sink),
     Track { at: usize, joins: bool, start: i32, length: i32 },
     Flatten { flattening: Flattening, rest: Vec<Flattening>, total: usize, unflattened: Box<Project> },
     Swell { track: usize, start: i32, end: i32 },
@@ -621,6 +668,59 @@ impl App {
         self.remember();
     }
 
+    pub(super) fn prompting(&self) -> bool {
+        self.prompted.iter().any(Prompted::unanswered)
+    }
+
+    pub(super) fn prompt_folder(&mut self, at: Option<String>) -> String {
+        if let Some(folder) = at.as_ref().filter(|folder| granted(&self.browser.folders(), folder)) {
+            return format!("{folder} is already a browser folder, so no prompt was opened; library lists it");
+        }
+        let asks = asking(&at);
+        let open = self.prompted.iter().find(|prompted| matches!(prompted.outcome, Outcome::Open)).map(Prompted::asks);
+        let known = self.prompted.iter().find(|prompted| prompted.unanswered() && prompted.asked == at).map(|prompted| matches!(prompted.outcome, Outcome::Waiting));
+        match (known, &open) {
+            (Some(true), Some(open)) => return format!("A folder prompt asking the user to {asks} already waits behind the one open in the app, which asks them to {open}, so no second one was queued; {PROMPTS_READ}"),
+            (Some(_), _) => return format!("A folder prompt asking the user to {asks} is already open in the app and waits for the user, so no second one was opened; {PROMPTS_READ}"),
+            (None, _) => {}
+        }
+        self.prompted.push(Prompted { asked: at.clone(), outcome: if open.is_some() { Outcome::Waiting } else { Outcome::Open } });
+        while self.prompted.len() > MOST_PROMPTS
+            && let Some(answered) = self.prompted.iter().position(|prompted| !prompted.unanswered())
+        {
+            self.prompted.remove(answered);
+        }
+        self.agent.tell(self.prompting());
+        match open {
+            Some(open) => format!("A folder prompt asking the user to {open} is open in the app, and one asking them to {asks} follows it once that is answered; nothing is added until the user answers each there, and other calls are answered meanwhile. {PROMPTS_READ}"),
+            None => {
+                self.requests.push(Request::Folder { at });
+                format!("A folder prompt is now open in the app, asking the user to {asks}; nothing is added until the user answers it there, and other calls are answered meanwhile. {PROMPTS_READ}, and library lists a picked folder")
+            }
+        }
+    }
+
+    pub fn folder_picked(&mut self, picked: Option<String>) {
+        if let Some(open) = self.prompted.iter_mut().find(|prompted| matches!(prompted.outcome, Outcome::Open)) {
+            open.outcome = picked.clone().map_or(Outcome::Cancelled, Outcome::Picked);
+        }
+        if let Some(path) = picked {
+            self.add_folder(path);
+        }
+        let folders = self.browser.folders();
+        for next in self.prompted.iter_mut().filter(|prompted| matches!(prompted.outcome, Outcome::Waiting)) {
+            match &next.asked {
+                Some(asked) if granted(&folders, asked) => next.outcome = Outcome::Picked(asked.clone()),
+                _ => {
+                    next.outcome = Outcome::Open;
+                    self.requests.push(Request::Folder { at: next.asked.clone() });
+                    break;
+                }
+            }
+        }
+        self.agent.tell(self.prompting());
+    }
+
     pub fn factory(&mut self, path: String) {
         self.factory = Some(path);
         self.show_factory();
@@ -808,6 +908,28 @@ impl App {
         let mut state = Fields::new();
         self.transport_fields(&mut state);
         before_tracks(document, state)
+    }
+
+    fn session_manual(fields: &mut Fields) {
+        fields.push("revision", Json::from("whole number: the revision a whole read names, as a path read gives it after the value, to pass as unchangedSince, since, against or revision; read only"));
+        fields.push("outlined", Json::from("the size of a large read that outlined itself to fit a reply, its clips, racks, curves, LFOs and palette folded; read only"));
+        fields.push("projectPath", Json::from("absolute path of the open project's file, or null while it has never been saved; read only, and save with path sets it, but a save with copy or fetch leaves it"));
+        fields.push("projectName", Json::from("that file's name without its folder or .json, or null while it has never been saved; read only"));
+        fields.push("build",Json::from("debug when the app is a debug build; read only, left out for release"));
+        fields.push("playing", Json::from("true or false, default false: the transport is running; read only"));
+        fields.push("fuse", Json::from(format!("read only, left out until the fuse stops playback and again once play starts: by, the path of the track, return or master that tripped it; peakDb, the level the master reached past +{} dB, or broken true when it put out a sample that is not finite; beat and bar where it tripped, left out when the transport was stopped. The output fades over a second, the transport stops and every tail is cleared, settings kept; turn its feedback or gain down before playing again", audio::TRIP_DB)));
+        fields.push("endBeat", Json::from("number: the song end, firmEndBeat when set, else the beat where the last clip ends; read only, left out when empty"));
+        fields.push("latency", Json::from("read only: outputSamples and outputMs, how long after the playhead the sound leaves at sampleRate, delayMs included; tracks, each track's latency in samples, delayMs left out. Latency comes from lookahead, lookaheadMs under limiterOn without hardClip, Space, Time, a Suppressor row, a linear crossoverSlope with bandCount above 1, a flanger-n's thruZero at notch or peak, 15 ms whatever its centerMs, and Freak's oversample, multiplied by the highest times among its bands; a parallel row's group takes its crossover's plus its slowest on band's rows', held to half a second, and none while bypassed; limiterOn, hardClip, lookaheadMs, crossoverSlope, thruZero and times take no lanes"));
+        fields.push("selectedTrack", Json::from(format!("whole number 0 to {}: the selected track's index; read only", crate::project::TRACKS - 1)));
+        fields.push("selectedClips", Json::from("paths of the clips selected in the arrangement; read only, left out for none"));
+        fields.push("selectionStartBeat", Json::from("number: start of the time selection drawn on the arrangement; read only, left out for none"));
+        fields.push("selectionEndBeat", Json::from("number: end of that time selection; read only"));
+        fields.push("selectedTracks", Json::from("whole numbers: the tracks the time selection covers; read only, left out when it covers automation lanes alone"));
+        fields.push("openRow", Json::from("path of the rack row whose face the app shows, on a track, a return or the master; read only, left out when none shows, as under the piano roll, the chord palette or a big view"));
+        fields.push("openClip", Json::from("path of the MIDI clip open in the piano roll; read only, left out for none"));
+        fields.push("pickedNotes", Json::from("whole numbers: indices of the notes picked in openClip; read only, left out for none"));
+        fields.push("shownPitches", Json::from("two whole numbers: the lowest and highest pitches the piano roll shows; read only"));
+        fields.push("shownBeats", Json::from("two numbers: the song beats of openClip the piano roll shows; read only"));
     }
 
     fn assemble(&self, mut document: Json, versions: &[&Version], waves: bool) -> (String, Vec<String>) {
@@ -1023,10 +1145,10 @@ impl App {
     }
 
     pub(super) fn export_between(&mut self, path: String, span: (i32, i32), tail: audio::Tail) {
-        self.export_with(mcp::Sink::File(path), span.1 - span.0, |app| audio::Export::start(&app.project, &app.pool.waves, app.analyses(), span, tail));
+        self.export_with(Sink::File(path), span.1 - span.0, |app| audio::Export::start(&app.project, &app.pool.waves, app.analyses(), span, tail));
     }
 
-    pub(super) fn export_with(&mut self, to: mcp::Sink, length: i32, start: impl FnOnce(&App) -> Option<audio::Export>) {
+    pub(super) fn export_with(&mut self, to: Sink, length: i32, start: impl FnOnce(&App) -> Option<audio::Export>) {
         if self.playing {
             self.stop();
         }
@@ -1264,12 +1386,12 @@ impl App {
                     let bytes = export.take();
                     match bound {
                         Bound::File(to) => match (bytes, to) {
-                            (Some(bytes), mcp::Sink::File(path)) => {
+                            (Some(bytes), Sink::File(path)) => {
                                 self.agent.timed(&path, export.frames());
                                 self.agent.writes(&path);
                                 self.requests.push(Request::Exported { path, bytes });
                             }
-                            (Some(bytes), mcp::Sink::Held { name }) => {
+                            (Some(bytes), Sink::Held { name }) => {
                                 self.agent.timed(&name, export.frames());
                                 self.agent.shelve(&name, bytes);
                                 self.exported(name, true);

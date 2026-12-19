@@ -1,6 +1,7 @@
 use super::{BOUNCE, DUCK, EXPORT, FLATTEN_TOOL, HEADROOM, LIBRARY, LISTEN, MOST_REPLY_BYTES, PURGE, SWELL, Reply, Shelf, bands, catalogue, counted, harmony, hold, library, notes, object, path, write};
 use super::catalogue::REVERSE_WAVE;
 use super::duck::duck_row;
+use crate::app::Sink;
 use crate::browser::{self, Kind};
 use crate::flatten::Sent;
 use sdk::json::{self, Json};
@@ -678,12 +679,6 @@ pub struct Mixdown {
     pub pcm: bool,
 }
 
-#[derive(Clone)]
-pub enum Sink {
-    File(String),
-    Held { name: String },
-}
-
 impl Sink {
     pub fn of(shelves: &[Shelf], args: &Json, key: &str) -> Result<Option<Sink>, String> {
         Sink::named(shelves, args, key, "loop.wav")
@@ -698,13 +693,6 @@ impl Sink {
         }
         let name = hold::named(asked).ok_or_else(|| format!("{asked} names no file; with fetch true, {key} gives the file's name, as {like}"))?;
         Ok(Some(Sink::Held { name }))
-    }
-
-    pub fn key(&self) -> &str {
-        match self {
-            Sink::File(path) => path,
-            Sink::Held { name } => name,
-        }
     }
 
     pub fn written(&self) -> bool {

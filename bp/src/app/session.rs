@@ -2,9 +2,9 @@ use super::*;
 use super::edit::Clipboard;
 use super::generator::Generator;
 use super::region::Covered;
-use super::serve::{armed_landed, landings, same_row};
 use super::settings::Settings;
 use super::sorry::Sorry;
+use crate::project::RowId;
 
 pub(super) fn pick_key(json: &Json) -> Option<(usize, i32)> {
     let pair = json.as_array()?;
@@ -26,6 +26,31 @@ pub(super) fn host_landed(origins: &[Option<usize>], host: Host) -> Option<Host>
         Host::Track(track) => landed(origins, track).map(Host::Track),
         Host::Send(_) | Host::Master => Some(host),
     }
+}
+
+fn rebanded_aim(landed: &Project, rebanded: &[(Host, usize, Rebanded)], owner: Host, armed: automation::Armed) -> Option<automation::Armed> {
+    let Some((row, moved)) = armed.aim.row().and_then(|row| rebanded.iter().find(|(host, at, _)| *host == owner && *at == row).map(|(.., moved)| (row, moved))) else {
+        return Some(armed);
+    };
+    let entry = landed.rack(owner).get(row)?;
+    armed.aim.rebanded(entry, moved).map(|aim| automation::Armed { aim, ..armed })
+}
+
+pub(super) fn armed_landed(landed: &Project, rebanded: &[(Host, usize, Rebanded)], rows: &[Option<usize>], owner: Host, mut armed: automation::Armed) -> Option<automation::Armed> {
+    armed.aim.remap(&|row| rows.get(row).copied().flatten()).then(|| rebanded_aim(landed, rebanded, owner, armed))?
+}
+
+fn followed(generator: Generator, rows: &[Option<usize>], armed: impl FnOnce(automation::Armed) -> Option<automation::Armed>) -> Generator {
+    let lands = |row: usize| rows.get(row).copied().flatten();
+    Generator { core: generator.core.and_then(|solo| lands(solo.row).map(|row| CoreSolo { row, ..solo })), open: generator.open.and_then(lands), armed: generator.armed.and_then(armed) }
+}
+
+fn same_row(was: RowId, now: RowId) -> bool {
+    !was.is_none() && was.same(now)
+}
+
+pub(super) fn landings(old: &[Row], new: &[Row]) -> Vec<Option<usize>> {
+    old.iter().map(|was| new.iter().position(|now| same_row(was.id(), now.id()))).collect()
 }
 
 impl App {
@@ -90,6 +115,7 @@ impl App {
             shift: false,
             browser: Browser::new(),
             factory: None,
+            prompted: Vec::new(),
             lanes: Lanes::new(),
             armed: None,
             armed_returns: Default::default(),
@@ -330,6 +356,33 @@ impl App {
             self.arrive();
             self.settle_armed();
         }
+        picked
+    }
+
+    fn follow_rows(&mut self, landed: &Project, origins: &[Option<usize>], rebanded: &[(Host, usize, Rebanded)]) -> Vec<usize> {
+        let rows = |owner: Host, at: Host| landings(self.project.rack(owner), landed.rack(at));
+        let generators = origins.iter().enumerate().map(|(at, from)| from.map_or_else(Generator::default, |from| {
+            let at = Host::Track(at);
+            let rows = rows(Host::Track(from), at);
+            followed(self.generator(from), &rows, |armed| armed_landed(landed, rebanded, &rows, at, armed))
+        })).collect();
+        let returns = std::array::from_fn(|send| {
+            let owner = if send < SEND_COUNT { Host::Send(send) } else { Host::Master };
+            self.armed_returns[send].clone().and_then(|armed| armed_landed(landed, rebanded, &rows(owner, owner), owner, armed))
+        });
+        let shown = self.host();
+        let (open, armed, picked) = match host_landed(origins, shown) {
+            Some(at) => {
+                let rows = rows(shown, at);
+                let lands = |row: usize| rows.get(row).copied().flatten();
+                let mut picked: Vec<usize> = self.picks().into_iter().filter_map(lands).collect();
+                picked.sort_unstable();
+                picked.dedup();
+                (self.open.and_then(lands), self.armed.clone().and_then(|armed| armed_landed(landed, rebanded, &rows, at, armed)), picked)
+            }
+            None => (self.open, self.armed.clone(), Vec::new()),
+        };
+        (self.generators, self.armed_returns, self.open, self.armed) = (generators, returns, open, armed);
         picked
     }
 

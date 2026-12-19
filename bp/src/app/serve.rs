@@ -1,6 +1,7 @@
 use super::*;
 use sdk::dsp::ears::{BANDS, Ear, FLOOR_DB, HOP_SECONDS, Heard, amplitude_db, hop_of};
 use crate::audio::{EXPORT_SAMPLE_RATE, Tail, frames_per_beat, render_span};
+use crate::browser::Sink;
 use crate::wav::Wav;
 use std::sync::atomic::AtomicUsize;
 use fx::Params;

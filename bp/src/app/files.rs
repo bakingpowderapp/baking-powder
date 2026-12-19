@@ -1,5 +1,6 @@
 use super::*;
 use super::settings::EDITS;
+use crate::browser::Sink;
 use crate::factory;
 use crate::wav::Print;
 use crate::project::{Return, TRACKS};
@@ -202,21 +203,6 @@ impl Unflat {
             Unflat::Tripped(_) => fuse::FUSE_TRIPPED,
             Unflat::Unreadable => UNREADABLE,
             Unflat::Gone => TRACK_GONE,
-        }
-    }
-}
-
-#[derive(Clone)]
-pub enum Sink {
-    File(String),
-    Held { name: String },
-}
-
-impl Sink {
-    pub fn key(&self) -> &str {
-        match self {
-            Sink::File(path) => path,
-            Sink::Held { name } => name,
         }
     }
 }

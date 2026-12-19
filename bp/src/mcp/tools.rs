@@ -1,8 +1,7 @@
 use super::{BOUNCE, DUCK, EXPORT, FLATTEN_TOOL, HEADROOM, LIBRARY, LISTEN, MOST_REPLY_BYTES, PURGE, SWELL, Reply, Shelf, bands, catalogue, counted, harmony, hold, library, notes, object, path, write};
 use super::catalogue::REVERSE_WAVE;
 use super::duck::duck_row;
-use crate::app::Sink;
-use crate::browser::{self, Kind};
+use crate::browser::{self, Kind, Sink};
 use crate::flatten::Sent;
 use sdk::json::{self, Json};
 use sdk::schema::{EMPTY, TEXT};

@@ -102,7 +102,6 @@ mod view;
 mod wave;
 
 use bands::*;
-pub use files::Sink;
 use layout::*;
 use parallel::Column;
 

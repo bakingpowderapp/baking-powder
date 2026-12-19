@@ -187,6 +187,21 @@ pub struct Ghost {
     pub grab: (i32, i32),
 }
 
+#[derive(Clone)]
+pub enum Sink {
+    File(String),
+    Held { name: String },
+}
+
+impl Sink {
+    pub fn key(&self) -> &str {
+        match self {
+            Sink::File(path) => path,
+            Sink::Held { name } => name,
+        }
+    }
+}
+
 pub struct Browser {
     w: i32,
     h: i32,
